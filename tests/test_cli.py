@@ -275,3 +275,17 @@ def test_check_shows_where_a_source_without_facts_looked(check, capsys):
 
     line = "  https://data.gov.ro/dataset/x (retrieved 4 December 2026, data of 3 December 2026)"
     assert line in capsys.readouterr().out
+
+
+def test_bot_runs_until_stopped(monkeypatch):
+    ran = []
+
+    async def run_bot():
+        ran.append(True)
+
+    monkeypatch.setattr(cli, "run_bot", run_bot)
+
+    cli.main(["bot"])
+
+    assert ran == [True]
+    assert logging.getLogger("httpx").level == logging.WARNING

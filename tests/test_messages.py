@@ -99,6 +99,18 @@ def test_the_sources_view():
     assert '<a href="https://source.example/page">source.example</a>' in "\n".join(lines)
 
 
+def test_a_page_is_listed_once_though_each_fact_has_its_own_time():
+    result = company()
+    facts = [
+        fact.model_copy(update={"retrieved_at": datetime(2026, 12, 23, 10, 0, 0, n, tzinfo=UTC)})
+        for n, fact in enumerate(result.facts)
+    ]
+
+    lines = messages.sources_view(make(results=[result.model_copy(update={"facts": facts})]), "en")
+
+    assert sum("<a href=" in line for line in lines) == 1
+
+
 def test_long_texts_are_split_between_lines():
     statuses = [(2000 + n, f"stare {n} " + "😀 cuvânt & <x> " * 30) for n in range(30)]
     report = make("N" * 9000, results=[company(), registry(*statuses)])

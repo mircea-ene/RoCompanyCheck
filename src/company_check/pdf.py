@@ -17,7 +17,9 @@ _SIZE = 10
 _LINE = 5
 # Room below the text for the disclaimer and the page number.
 _FOOTER = 20
-_DATE_KEYS = ("registration_date", "inactive_since", "deregistered_on", "searched_from")
+_DATE_KEYS = ("registration_date", "inactive_since", "deregistered_on", "searched_from", "case_date")
+# A block of up to this many lines is kept on one page.
+_BLOCK = 12
 _CASE_FIELDS = ("category", "stage", "role")
 
 # It reports every table of the font at INFO, each time a PDF is made.
@@ -49,11 +51,15 @@ class _Document(FPDF):
         height = _LINE * size / _SIZE
         self.multi_cell(0, height, printable(text), align="L", link=link, new_x="LMARGIN", new_y="NEXT")
 
+    def keep_together(self, lines: int) -> None:
+        """Start a new page if this one has no room for a block of so many lines."""
+        if self.will_page_break(min(lines, _BLOCK) * _LINE):
+            self.add_page()
+
     def heading(self, text: str, size: int = 12) -> None:
         self.ln(3)
         # Never alone at the foot of a page.
-        if self.will_page_break(4 * _LINE):
-            self.add_page()
+        self.keep_together(5)
         self.line_of_text(text, size=size, bold=True)
         self.ln(1)
 
@@ -82,6 +88,8 @@ def _write_case(document: _Document, case: dict[str, Fact], lang: Lang) -> None:
     title += [str(case["case_court"].value) if "case_court" in case else ""]
     title += [_value(case["case_date"], lang) if "case_date" in case else ""]
     document.ln(1)
+    # The title, then a line for each detail.
+    document.keep_together(len(case) - 1)
     document.line_of_text(" · ".join(filter(None, title)), bold=True, indent=4)
     for field in _CASE_FIELDS:
         if fact := case.get(f"case_{field}"):
@@ -92,6 +100,8 @@ def _write_case(document: _Document, case: dict[str, Fact], lang: Lang) -> None:
 
 def _write_page(document: _Document, source: str, page: Page, lang: Lang) -> None:
     document.ln(1)
+    # The link and the dates, then the facts. The court cases, which follow, keep themselves together.
+    document.keep_together(2 + sum(not fact.id[-1].isdigit() or source != "courts" for fact in page.facts))
     document.set_text_color(20, 60, 160)
     document.line_of_text(page.url, size=9, link=page.url)
     document.set_text_color(90)
@@ -113,6 +123,9 @@ def _write_page(document: _Document, source: str, page: Page, lang: Lang) -> Non
         name = status["status"].value if "status" in status else ""
         code = f" ({TEXTS[lang]['fact.status_code']}: {status['status_code'].value})" if "status_code" in status else ""
         document.line_of_text(f"{TEXTS[lang]['fact.status']}: {name}{code}", indent=4)
+    total = next((fact.value for fact in page.facts if fact.key == "case_count"), 0)
+    if cases and total > len(cases):
+        document.line_of_text(TEXTS[lang]["case.shown"].format(shown=len(cases), total=total), indent=4)
     for case in cases.values():
         _write_case(document, case, lang)
 

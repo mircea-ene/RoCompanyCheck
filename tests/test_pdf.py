@@ -106,3 +106,28 @@ def test_control_characters_from_a_source_do_not_reach_the_pdf():
 
     assert "‮" not in text and "\x1b" not in text
     assert "ABC DEF" in text
+
+
+def test_case_dates_are_written_like_every_other_date_and_a_cut_list_says_so():
+    found = courts(own_case("2025-05-05"))
+    facts = [f.model_copy(update={"value": 452}) if f.key == "case_count" else f for f in found.facts]
+
+    text = squashed(
+        " ".join(pages(render_pdf(make_report([company(), found.model_copy(update={"facts": facts})]), "en")))
+    )
+
+    assert squashed("TribunalulBUCURESTI · 5 May 2025") in text
+    assert squashed("Shown below: 1 of 452 cases") in text
+    assert squashed("Cases found: 452") in text
+
+
+def test_a_case_is_not_split_between_pages():
+    cases = [own_case("2025-05-05", f"{n}/3/2025") for n in range(1, 31)]
+
+    texts = pages(render_pdf(make_report([company(), courts(*cases)]), "en"))
+
+    assert len(texts) > 1
+    for text in texts:
+        titles = sum(text.count(f"Case {digit}") for digit in range(1, 10))
+        # The last line of each case is there with its title.
+        assert titles == text.count("Insolvency case with the company as debtor")

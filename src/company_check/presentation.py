@@ -30,10 +30,11 @@ def status_of(result: SourceResult) -> str:
 
 def pages(result: SourceResult) -> list[Page]:
     """The pages of a source, in the order of its facts. A source that found nothing may still have one."""
-    found: dict[tuple, Page] = {}
+    found: dict[str, Page] = {}
     for fact in result.facts:
-        key = (fact.source_url, fact.retrieved_at, fact.as_of)
-        found.setdefault(key, Page(*key, [])).facts.append(fact)
+        # Each fact has its own time of retrieval, a moment apart: the first one stands for the page.
+        page = found.setdefault(fact.source_url, Page(fact.source_url, fact.retrieved_at, fact.as_of, []))
+        page.facts.append(fact)
     if not found and result.url:
         return [Page(result.url, result.retrieved_at, result.as_of, [])]
     return list(found.values())

@@ -6,6 +6,7 @@ import logging
 
 import httpx
 
+from company_check.bot import run_bot
 from company_check.config import Settings
 from company_check.cui import InvalidCui, parse_cui
 from company_check.db import create_pool, init_schema
@@ -36,7 +37,7 @@ def _source_lines(result: SourceResult, lang: Lang) -> list[str]:
         # The registry is a monthly file, so its own date matters too.
         as_of = page.as_of if result.source == "registry" else None
         links.append(f"  {page.url} ({dates(page.retrieved_at, as_of, lang)})")
-    return [f"- {source_line(result.source, status_of(result), lang)}", *dict.fromkeys(links)]
+    return [f"- {source_line(result.source, status_of(result), lang)}", *links]
 
 
 def _report_text(report: Report, lang: Lang) -> str:
@@ -87,6 +88,7 @@ def main(argv: list[str] | None = None) -> None:
     check.add_argument("cui", help="the company's CUI, with or without RO")
     check.add_argument("--lang", choices=("ro", "en"), default="en")
     check.add_argument("--force", action="store_true", help="check again even if a recent report is stored")
+    commands.add_parser("bot", help="run the Telegram bot until Ctrl+C")
     commands.add_parser("graph", help="print the workflow diagram, the content of docs/graph.md")
     args = parser.parse_args(argv)
     if args.command is None:
@@ -98,7 +100,11 @@ def main(argv: list[str] | None = None) -> None:
 
     level = logging.WARNING if args.command == "check" else logging.INFO
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    if args.command == "check":
+    # It reports every request at INFO, which drowns the bot's own lines.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    if args.command == "bot":
+        action, run = "bot", run_bot()
+    elif args.command == "check":
         try:
             cui = parse_cui(args.cui)
         except InvalidCui as error:
