@@ -399,7 +399,7 @@ async def test_nothing_valid_fails_and_keeps_the_data(pool, datasets):
     portal = Portal()
     portal.datasets = datasets
 
-    await assert_import_fails_and_keeps_the_data(pool, portal, match="no dataset")
+    await assert_import_fails_and_keeps_the_data(pool, portal, match="no dataset .*Firme")
 
 
 async def test_logs_how_many_onrc_titles_could_not_be_read(pool, caplog):
