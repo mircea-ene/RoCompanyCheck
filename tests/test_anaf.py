@@ -62,11 +62,29 @@ def replies(*outcomes):
     return handler
 
 
-def balance(year: int, *rows: tuple[str, int]) -> dict:
-    indicators = [
-        {"indicator": f"I{n}", "val_indicator": v, "val_den_indicator": label} for n, (label, v) in enumerate(rows, 1)
-    ]
-    return {"an": year, "cui": CUI, "i": indicators}
+STANDARD_LABELS = [x["val_den_indicator"] for x in load("anaf_bilant_2024")["i"]]
+# OMV Petrom's answer labels the net loss "Pierdere bruta"; other companies' say "Pierdere neta".
+NET_LOSS_ROW = 18
+
+
+def balance(year: int, labels: list[str] = STANDARD_LABELS, cui: int = CUI) -> dict:
+    """A balance sheet where each row's value is its position, starting at 1."""
+    rows = [{"indicator": f"I{n}", "val_indicator": n, "val_den_indicator": label} for n, label in enumerate(labels, 1)]
+    return {"an": year, "cui": cui, "i": rows}
+
+
+def relabelled(row: int, label: str) -> list[str]:
+    return [*STANDARD_LABELS[:row], label, *STANDARD_LABELS[row + 1 :]]
+
+
+POSITIONS = {
+    "net_revenue.2024": 13,
+    "net_profit.2024": 18,
+    "net_loss.2024": 19,
+    "total_equity.2024": 10,
+    "total_debt.2024": 7,
+    "employees.2024": 20,
+}
 
 
 async def company(outcome):
@@ -144,10 +162,39 @@ async def test_legal_entity(organization, expected):
     assert found.is_legal_entity is expected
 
 
-async def test_company_not_found():
-    found, result = await company(load("anaf_tva_not_found"))
+def answer(status: int, **kwargs):
+    return lambda request: httpx.Response(status, **kwargs)
 
-    assert (found, result.status, result.facts) == (None, "not_found", [])
+
+async def test_company_not_found():
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(404, json=load("anaf_tva_not_found"))
+
+    async with client_for(handler) as client:
+        found, result = await anaf.fetch_company(client, 99999992)
+
+    assert (found, result.status, result.facts, len(requests)) == (None, "not_found", [], 1)
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        answer(404),
+        answer(404, text="<html>Not Found</html>"),
+        answer(404, json={"message": "no such page"}),
+        answer(404, json={"found": [], "notFound": []}),
+        answer(404, json={"found": [], "notFound": [14399840]}),
+        answer(200, html="<html><head><title>Request Rejected</title></head></html>"),
+    ],
+)
+async def test_company_other_error_answers_fail(handler):
+    async with client_for(handler) as client:
+        found, result = await anaf.fetch_company(client, CUI)
+
+    assert (found, result.status, result.facts) == (None, "failed", [])
 
 
 @pytest.mark.parametrize(
@@ -157,6 +204,7 @@ async def test_company_not_found():
         "[]",
         {},
         {"found": [], "notFound": []},
+        {"found": [], "notFound": [CUI]},
         {"found": [{"date_generale": {"cui": CUI}}], "notFound": []},
     ],
 )
@@ -276,31 +324,63 @@ async def test_financial_facts():
         assert (fact.source_url, fact.as_of) == (url, date(2024, 12, 31))
 
 
-async def test_net_loss_is_the_row_after_net_profit():
-    body = balance(2024, ("Pierdere bruta", 900), ("Profit net", 0), ("Pierdere  brută", 800))
-    result = await financials(replies(body), [2024])
+@pytest.mark.parametrize("label", ["Pierdere neta", "Pierdere  neta", "Pierdere bruta"])
+async def test_net_loss_is_the_row_after_net_profit(label):
+    result = await financials(replies(balance(2024, relabelled(NET_LOSS_ROW, label))), [2024])
 
-    assert values(result) == {"net_profit.2024": 0, "net_loss.2024": 800}
+    assert values(result) == POSITIONS
 
 
 async def test_labels_match_despite_spacing_diacritics_and_case():
-    body = balance(
-        2024,
-        ("  Cifra de afaceri  netă ", 1),
-        ("CAPITALURI-TOTAL , din care:", -2),
-        ("datorii", 3),
-        ("Număr mediu de salariaţi", 4),
-        ("Pierdere netă", 5),
-    )
+    labels = [f"  {label.upper().replace(' ', '  ')} " for label in STANDARD_LABELS]
+    labels[12] = "Cifra de afaceri netă"
+    labels[9] = "CAPITALURI-TOTAL , din care:"
+    labels[19] = "Număr mediu de salariaţi"
+    result = await financials(replies(balance(2024, labels)), [2024])
+
+    assert values(result) == POSITIONS
+
+
+async def test_extra_rows_do_not_change_the_form():
+    body = balance(2024)
+    body["i"].insert(3, {"indicator": "I99", "val_indicator": 5})
     result = await financials(replies(body), [2024])
 
-    assert values(result) == {
-        "net_revenue.2024": 1,
-        "total_equity.2024": -2,
-        "total_debt.2024": 3,
-        "employees.2024": 4,
-        "net_loss.2024": 5,
-    }
+    assert values(result) == POSITIONS
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        *([*STANDARD_LABELS[:row], *STANDARD_LABELS[row + 1 :]] for row in range(len(STANDARD_LABELS))),
+        [*STANDARD_LABELS[:11], STANDARD_LABELS[12], STANDARD_LABELS[11], *STANDARD_LABELS[13:]],
+        [*STANDARD_LABELS, "Profit net"],
+    ],
+    ids=[*(f"without row {row + 1}" for row in range(20)), "swapped rows", "repeated row"],
+)
+async def test_incomplete_or_reordered_form_yields_nothing(labels):
+    result = await financials(replies(balance(2024, labels)), [2024])
+
+    assert (result.status, result.facts) == ("failed", [])
+
+
+@pytest.mark.parametrize(("name", "cui"), [("anaf_bilant_insurer", 14360018), ("anaf_bilant_bank", 5022670)])
+async def test_other_forms_are_unsupported(name, cui, caplog):
+    async with client_for(replies(load(name))) as client:
+        result = await anaf.fetch_financials(client, cui, [2024])
+
+    assert (result.status, result.facts) == ("failed", [])
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == [
+        "anaf_financials fetch failed: UnsupportedFormError"
+    ]
+
+
+async def test_unsupported_form_in_one_year_makes_the_result_partial():
+    handler = replies(balance(2023, ["Cifra de afaceri neta"]), load("anaf_bilant_2024"))
+    result = await financials(handler, [2023, 2024])
+
+    assert (result.status, result.partial) == ("ok", True)
+    assert {fact.as_of.year for fact in result.facts} == {2024}
 
 
 async def test_year_without_figures_is_skipped():
@@ -336,9 +416,9 @@ async def test_all_years_failed():
         "not json",
         {},
         {"an": 2024, "cui": CUI},
-        balance(2024, ("Stocuri", 1)),
-        balance(2023, ("Profit net", 1)),
-        balance(2024, ("Profit net", "n/a")),
+        balance(2023),
+        balance(2024, cui=14399840),
+        {**balance(2024), "i": [{"val_den_indicator": "Profit net", "val_indicator": "n/a"}]},
     ],
 )
 async def test_financials_unexpected_body_fails(body):

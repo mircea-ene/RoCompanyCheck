@@ -20,7 +20,31 @@ _FINANCIALS_SOURCE = "anaf_financials"
 _TIMEOUT_SECONDS = 15
 _ATTEMPTS = 2
 
-# Balance sheet labels, reduced by _normalize. The net loss is handled separately.
+# The rows of the standard balance sheet form, in order, with labels reduced by _normalize. Other forms
+# (insurers, banks) reuse some of these labels for different figures, so only this form is read.
+_STANDARD_FORM = (
+    "activeimobilizatetotal",
+    "activecirculantetotaldincare",
+    "stocuri",
+    "creante",
+    "casasiconturilabanci",
+    "cheltuieliinavans",
+    "datorii",
+    "venituriinavans",
+    "provizioane",
+    "capitaluritotaldincare",
+    "capitalsubscrisvarsat",
+    "patrimoniulregiei",
+    "cifradeafacerineta",
+    "venituritotale",
+    "cheltuielitotale",
+    "profitbrut",
+    "pierderebruta",
+    "profitnet",
+    "pierdereneta",
+    "numarmediudesalariati",
+)
+# The rows that are published.
 _INDICATORS = {
     "cifradeafacerineta": "net_revenue",
     "profitnet": "net_profit",
@@ -31,6 +55,10 @@ _INDICATORS = {
 }
 
 logger = logging.getLogger(__name__)
+
+
+class UnsupportedFormError(ValueError):
+    """The balance sheet does not have the rows of the standard form."""
 
 
 class RateLimiter:
@@ -90,11 +118,12 @@ class _Found(BaseModel):
 
 class _CompanyAnswer(BaseModel):
     found: list[_Found]
-    notFound: list
+    notFound: list[int]
 
 
 class _Indicator(BaseModel):
-    val_den_indicator: str
+    # Some rows of the insurers' form have no label.
+    val_den_indicator: str = ""
     val_indicator: int
 
 
@@ -132,14 +161,23 @@ def _log_failure(source: str, error: Exception) -> None:
     logger.warning("%s fetch failed: %s", source, type(error).__name__)
 
 
+def _is_unknown(body: bytes, cui: int) -> bool:
+    answer = _CompanyAnswer.model_validate_json(body)
+    return not answer.found and cui in answer.notFound
+
+
 async def fetch_company(client: httpx.AsyncClient, cui: int) -> tuple[Company | None, SourceResult]:
     """Return the company's identity and tax status as of today."""
     today = datetime.now(ZoneInfo("Europe/Bucharest")).date()
     try:
-        body = await _request(client, "POST", COMPANY_URL, json=[{"cui": cui, "data": today.isoformat()}])
-        answer = _CompanyAnswer.model_validate_json(body)
-        if not answer.found and answer.notFound:
+        try:
+            body = await _request(client, "POST", COMPANY_URL, json=[{"cui": cui, "data": today.isoformat()}])
+        except httpx.HTTPStatusError as error:
+            # ANAF answers an unknown CUI with 404 and an ordinary answer body.
+            if error.response.status_code != 404 or not _is_unknown(error.response.content, cui):
+                raise
             return None, SourceResult(source=_COMPANY_SOURCE, status="not_found", facts=[])
+        answer = _CompanyAnswer.model_validate_json(body)
         if len(answer.found) != 1 or answer.found[0].date_generale.cui != cui:
             raise ValueError("the answer is not about the requested company")
     except (httpx.HTTPError, ValueError) as error:
@@ -182,17 +220,19 @@ def _normalize(label: str) -> str:
 
 
 def _year_facts(sheet: _BalanceSheet, url: str) -> list[Fact]:
-    values: dict[str, int] = {}
+    if not sheet.i:
+        return []
+    rows: list[tuple[str, int]] = []
     for indicator in sheet.i:
         label = _normalize(indicator.val_den_indicator)
-        key = _INDICATORS.get(label)
-        # ANAF labels both losses "Pierdere bruta"; the one after the net profit is the net loss.
-        if label == "pierderebruta" and "net_profit" in values:
-            key = "net_loss"
-        if key:
-            values[key] = indicator.val_indicator
-    if sheet.i and not values:
-        raise ValueError("no known indicator")
+        # The net loss, after the net profit, is sometimes mislabelled "Pierdere bruta".
+        if label == "pierderebruta" and any(seen == "profitnet" for seen, _ in rows):
+            label = "pierdereneta"
+        if label in _STANDARD_FORM:
+            rows.append((label, indicator.val_indicator))
+    if tuple(label for label, _ in rows) != _STANDARD_FORM:
+        raise UnsupportedFormError
+    values = {_INDICATORS[label]: value for label, value in rows if label in _INDICATORS}
     as_of = date(sheet.an, 12, 31)
     return [_fact(_FINANCIALS_SOURCE, key, value, url, as_of, sheet.an) for key, value in values.items()]
 
