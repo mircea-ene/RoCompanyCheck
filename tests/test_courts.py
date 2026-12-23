@@ -2,6 +2,7 @@ import asyncio
 import logging
 import re
 from datetime import date
+from itertools import pairwise
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -14,6 +15,8 @@ from company_check.sources.courts import fetch_cases, normalize_name
 
 FIXTURE = (Path(__file__).parent / "fixtures" / "courts_cases.xml").read_text(encoding="utf-8")
 TODAY = date(2026, 12, 23)
+NO_CASES = {"case_count": 0, "own_insolvency_count": 0, "unclear_match_count": 0, "searched_from": "2023-12-23"}
+TOO_SLOW = httpx.ReadTimeout("slow")
 
 
 @pytest.fixture(autouse=True)
@@ -134,7 +137,7 @@ async def test_status_suffix_is_matched(party):
 async def test_similar_names_are_not_matched(party):
     result, _ = await fetch(answer(case(parties=[(party, "Debitor")])))
     assert result.status == "ok"
-    assert values(result) == {"case_count": 0, "own_insolvency_count": 0}
+    assert values(result) == NO_CASES
 
 
 async def test_facts_from_the_fixture():
@@ -147,7 +150,8 @@ async def test_facts_from_the_fixture():
     assert [got[f"case_number.{n}"] for n in (1, 2, 3)] == ["100/3/2025", "300/211/2026", "200/3/2026"]
     assert got["case_court.1"] == "TribunalulBUCURESTI"
     assert got["case_date.1"] == "2025-03-10"
-    assert got["case_subject.1"] == "procedura insolvenţei"
+    assert got["case_category.1"] == "Faliment"
+    assert got["searched_from"] == "2023-12-23"
     assert got["case_stage.2"] == "Apel"
     assert got["case_role.3"] == "Creditor"
     assert got["case_insolvency.1"] == "own"
@@ -171,8 +175,9 @@ async def test_no_other_party_name_appears_anywhere(caplog):
     words -= {"PRIN", "ADMINISTRATOR", "JUDICIAR", "INSOLVENTA"}
     assert {"IONESCU", "DELTA", "BETA"} <= words
     assert not words & set(re.findall(r"\w+", text))
-    # The subject that named a party is left out.
-    assert "case_subject.2" not in values(result)
+    # Free text can name people who are not parties, so no subject is published.
+    assert not any(fact.key == "case_subject" for fact in result.facts)
+    assert "PRETENTII" not in text
 
 
 @pytest.mark.parametrize(
@@ -243,10 +248,10 @@ async def test_request():
     assert (request.method, str(request.url)) == ("POST", "http://portalquery.just.ro/query.asmx")
     assert request.headers["SOAPAction"] == '"portalquery.just.ro/CautareDosare"'
     assert request.headers["Content-Type"] == "text/xml; charset=utf-8"
-    assert request.extensions["timeout"]["read"] == 30
+    assert request.extensions["timeout"]["read"] == 40
     root = ElementTree.fromstring(request.content)
     search = root.find(".//{portalquery.just.ro}CautareDosare")
-    # No dates: the service takes minutes to answer a dated search.
+    # No dates: they are only used when this search is too slow.
     assert [child.tag.split("}")[1] for child in search] == ["numeParte", "institutie"]
     assert search[0].text == "Alfa & Fiii"
 
@@ -274,7 +279,7 @@ async def test_empty_answer_is_ok():
     # What the service sends when nothing matches: no result element at all.
     result, _ = await fetch(envelope('<CautareDosareResponse xmlns="portalquery.just.ro" />'))
     assert result.status == "ok"
-    assert values(result) == {"case_count": 0, "own_insolvency_count": 0}
+    assert values(result) == NO_CASES
 
 
 @pytest.mark.parametrize(
@@ -296,7 +301,7 @@ async def test_unusable_answer_fails(body, caplog):
     assert "courts fetch failed" in caplog.text
 
 
-@pytest.mark.parametrize("failure", [httpx.ReadTimeout("slow"), 500, 524])
+@pytest.mark.parametrize("failure", [httpx.ConnectError("down"), 429, 500])
 async def test_transient_failure_is_retried_once(failure):
     result, requests = await fetch(failure)
     assert (result.status, len(requests)) == ("failed", 2)
@@ -312,11 +317,160 @@ async def test_cancellation_passes_through():
         await fetch(asyncio.CancelledError())
 
 
-async def test_subject_is_checked_against_the_parties_of_every_duplicate():
+@pytest.mark.parametrize("day", ["2023-12-22", "2009-01-15"])
+async def test_own_insolvency_is_kept_at_any_age(day):
+    own = case("1/1", day=day, category="Faliment", parties=[("ALFA SRL", "Debitor")])
+    other = case("2/1", day=day, category="Faliment", parties=[("ALFA SRL", "Creditor")])
+    plain = case("3/1", day=day, parties=[("ALFA SRL", "Debitor")])
+    result, _ = await fetch(answer(own, other, plain))
+    got = values(result)
+    assert (got["case_count"], got["own_insolvency_count"], got["case_number.1"]) == (1, 1, "1/1")
+
+
+async def test_bare_name_matches_are_only_counted_as_unclear():
+    bare = [("ALFA", "Debitor")]
     result, _ = await fetch(
         answer(
-            case(subject="contestaţie Ionescu"),
-            case(parties=[("ALFA SRL", "Reclamant"), ("IONESCU VASILE", "Pârât")]),
+            case("1/1", category="Faliment", parties=bare),
+            case("1/1", category="Faliment", parties=bare),
+            case("2/1", parties=bare),
+            case("3/1", parties=[("ALFA", "Pârât"), ("ALFA SRL", "Reclamant")]),
+            case("4/1", day="2009-01-01", category="Faliment", parties=bare),
+            case("5/1", parties=[("ALFA SA", "Pârât")]),
+            case("6/1", parties=[("ALFA CONSTRUCT", "Pârât")]),
         )
     )
-    assert "case_subject.1" not in values(result)
+    got = values(result)
+    assert (got["case_count"], got["own_insolvency_count"], got["unclear_match_count"]) == (1, 0, 2)
+    assert got["case_number.1"] == "3/1"
+
+
+async def test_name_without_legal_form_has_no_unclear_matches():
+    result, _ = await fetch(answer(case(parties=[("ALFA", "Pârât")])), name="ALFA")
+    assert (values(result)["case_count"], values(result)["unclear_match_count"]) == (1, 0)
+
+
+def window_of(request: httpx.Request) -> tuple[str, str] | None:
+    """The dates a request asks for, or None for the undated search."""
+    search = ElementTree.fromstring(request.content).find(".//{portalquery.just.ro}CautareDosare")
+    if search.find("{portalquery.just.ro}dataStart") is None:
+        return None
+    assert [child.tag.split("}")[1] for child in search] == ["numeParte", "institutie", "dataStart", "dataStop"]
+    return tuple(search.findtext(f"{{portalquery.just.ro}}{tag}") for tag in ("dataStart", "dataStop"))
+
+
+async def fetch_large(window_reply, undated=TOO_SLOW):
+    """Fetch for a company whose undated search gets `undated`; `window_reply(start)` answers each window."""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        window = window_of(request)
+        outcome = undated if window is None else window_reply(window[0][:10])
+        if isinstance(outcome, BaseException):
+            raise outcome
+        if isinstance(outcome, int):
+            return httpx.Response(outcome)
+        return httpx.Response(200, text=outcome)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        return await fetch_cases(client, "ALFA SRL"), requests
+
+
+@pytest.mark.parametrize("undated", [httpx.ReadTimeout("slow"), 524])
+async def test_slow_undated_search_falls_back_to_twelve_months(undated):
+    result, requests = await fetch_large(lambda start: answer(), undated)
+    assert (result.status, result.partial) == ("ok", True)
+    assert values(result)["searched_from"] == "2025-12-23"
+    first, *windows = [window_of(r) for r in requests]
+    assert first is None
+    windows.sort()
+    assert len(windows) == 12
+    assert windows[0][0] == "2025-12-23T00:00:00"
+    assert windows[-1][1] == "2026-12-23T23:59:59"
+    # Neighbouring windows share the boundary day, so that nothing falls between them.
+    assert all(stop == start for (_, stop), (start, _) in pairwise(windows))
+    assert {r.extensions["timeout"]["read"] for r in requests[1:]} == {15}
+    assert requests[0].extensions["timeout"]["read"] == 40
+
+
+async def test_a_case_seen_in_two_windows_is_counted_once():
+    both = answer(case("1/1", day="2026-06-23"), case("2/1", day="2026-06-23", parties=[("ALFA", "Pârât")]))
+    result, _ = await fetch_large(lambda start: both)
+    assert (values(result)["case_count"], values(result)["unclear_match_count"]) == (1, 1)
+
+
+async def test_failed_windows_leave_the_others():
+    def reply(start: str):
+        return answer(case(start)) if start >= "2026-06" else httpx.ReadTimeout("slow")
+
+    result, requests = await fetch_large(reply)
+    assert (result.status, result.partial) == ("ok", True)
+    assert values(result)["case_count"] == 6
+    # A window that timed out is not asked again.
+    assert len(requests) == 13
+
+
+@pytest.mark.parametrize("failure", [httpx.ReadTimeout("slow"), 524, "<html></html>"])
+async def test_all_windows_failed(failure):
+    result, _ = await fetch_large(lambda start: failure)
+    assert (result.status, result.facts) == ("failed", [])
+
+
+async def test_window_is_retried_once_after_another_error():
+    _, requests = await fetch_large(lambda start: 500)
+    assert len(requests) == 25
+
+
+async def test_at_most_three_windows_run_at_once():
+    running = most = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal running, most
+        if window_of(request) is None:
+            raise httpx.ReadTimeout("slow")
+        running += 1
+        most = max(most, running)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        running -= 1
+        return httpx.Response(200, text=answer())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await fetch_cases(client, "ALFA SRL")
+    assert most == 3
+
+
+@pytest.mark.parametrize("cancel", ["the fetch", "one window"])
+async def test_cancellation_leaves_no_window_running(cancel):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    running = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal running
+        window = window_of(request)
+        if window is None:
+            raise httpx.ReadTimeout("slow")
+        running += 1
+        try:
+            if running == 3:
+                started.set()
+            if cancel == "one window" and window[0].startswith("2025-12"):
+                await started.wait()
+                release.set()
+                raise asyncio.CancelledError
+            await (release.wait() if cancel == "one window" else asyncio.Event().wait())
+            return httpx.Response(200, text=answer())
+        finally:
+            running -= 1
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        task = asyncio.create_task(fetch_cases(client, "ALFA SRL"))
+        async with asyncio.timeout(5):
+            await started.wait()
+            if cancel == "the fetch":
+                task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    assert running == 0

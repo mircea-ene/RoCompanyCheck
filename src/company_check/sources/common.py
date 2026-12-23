@@ -15,9 +15,10 @@ async def request(
     *,
     request_timeout: float,
     before_attempt: Callable[[], Awaitable[None]] | None = None,
+    give_up: Callable[[httpx.HTTPError], bool] | None = None,
     **kwargs,
 ) -> bytes:
-    """Return the response body, retrying once if the failure may be temporary."""
+    """Return the response body, retrying once if the failure may be temporary and `give_up` does not say no."""
     for attempt in range(1, _ATTEMPTS + 1):
         if before_attempt:
             await before_attempt()
@@ -25,13 +26,15 @@ async def request(
             response = await client.request(method, url, timeout=request_timeout, **kwargs)
             response.raise_for_status()
             return response.content
-        except httpx.TransportError:
-            if attempt == _ATTEMPTS:
+        except (httpx.TransportError, httpx.HTTPStatusError) as error:
+            if attempt == _ATTEMPTS or not _may_be_temporary(error) or (give_up and give_up(error)):
                 raise
-        except httpx.HTTPStatusError as error:
-            status = error.response.status_code
-            if attempt == _ATTEMPTS or not (status == 429 or status >= 500):
-                raise
+
+
+def _may_be_temporary(error: httpx.HTTPError) -> bool:
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code == 429 or error.response.status_code >= 500
+    return True
 
 
 def log_failure(logger: logging.Logger, source: str, error: Exception) -> None:
