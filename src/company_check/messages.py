@@ -121,11 +121,11 @@ def _change_line(change: "Change", lang: Lang) -> str:
             return texts["change.name"].format(old=code(old), new=code(new))
         case "balance_year":
             return texts["change.balance_year"].format(year=change.values[0])
-        case "first_check":
+        case "first_check" | "not_monitored":
             source = texts[f"source.{change.values[0]}"]
-            return texts["change.first_check"].format(source=f"{source[0].upper()}{source[1:]}")
-        case "courts_renamed":
-            return texts["change.courts_renamed"]
+            return texts[f"change.{change.kind}"].format(source=f"{source[0].upper()}{source[1:]}")
+        case "courts_renamed" | "found_again":
+            return texts[f"change.{change.kind}"]
         case "new_case" | "found_case":
             number, court, category, filed = change.values
             day_filed = format_date(date.fromisoformat(filed), lang) if filed else None

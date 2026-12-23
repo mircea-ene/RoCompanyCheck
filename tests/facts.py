@@ -28,6 +28,8 @@ def company(**values) -> SourceResult:
         "inactive": False,
         "address": "STR. SECRETA 9",
     } | values
+    # As from the source, a blank value is no fact.
+    values = {key: value for key, value in values.items() if value is not None}
     return SourceResult(
         source="anaf_company", status="ok", facts=[fact("anaf_company", key, value) for key, value in values.items()]
     )

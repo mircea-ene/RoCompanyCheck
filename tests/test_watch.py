@@ -11,6 +11,7 @@ from fakes import CUI, NOW, RISE, fake_bot, settings
 from company_check import db, messages, report, watch
 from company_check.models import Company, Report, SourceResult
 from company_check.rules import evaluate
+from company_check.texts import TEXTS
 from company_check.watch import Change, diff_reports, run_watch_cycle
 
 NEXT_SLOT = datetime(2026, 12, 24, 7, tzinfo=UTC)  # 09:00 in Romania
@@ -665,3 +666,39 @@ async def test_a_send_that_hangs_does_not_hold_up_the_stop(work, monkeypatch):
             await cycle
 
     assert (await work.baseline(1)).created_at == NOW
+
+
+async def test_a_company_that_is_found_again_is_told_once(work):
+    await work.add(1)
+    found = work.sources.results["anaf_company"]
+    work.sources.results["anaf_company"] = SourceResult(source="anaf_company", status="not_found", facts=[])
+    await work.run()
+    work.sources.results["anaf_company"] = found
+
+    await work.run(NEXT_SLOT + timedelta(days=1))
+
+    (message,) = work.bot.session.of(SendMessage)
+    assert TEXTS["en"]["change.found_again"] in message.text
+    await work.run(NEXT_SLOT + timedelta(days=2))
+    assert work.told() == []
+
+
+async def test_a_source_that_is_not_monitored_is_told_after_a_week(work):
+    await work.add(1)
+    work.sources.results["courts"] = failed("courts")
+    heard = []
+    for day in range(9):
+        await work.run(NEXT_SLOT + timedelta(days=day))
+        heard.append([message.text for message in work.bot.session.of(SendMessage)])
+
+    assert [len(texts) for texts in heard] == [0, 0, 0, 0, 0, 0, 1, 0, 0]
+    assert "Court cases" in heard[6][0] and "not monitored" in heard[6][0]
+
+
+async def test_a_watch_table_from_before_gets_the_new_column(pool):
+    await pool.execute("ALTER TABLE watch DROP COLUMN gaps")
+
+    await db.init_schema(pool)
+    await db.init_schema(pool)
+
+    assert await pool.fetchval("SELECT gaps FROM watch") is None

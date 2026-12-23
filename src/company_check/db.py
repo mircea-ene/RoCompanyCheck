@@ -37,11 +37,22 @@ CREATE TABLE IF NOT EXISTS daily_checks (day date PRIMARY KEY, used integer NOT 
 CREATE TABLE IF NOT EXISTS user_lang (user_id bigint PRIMARY KEY, lang text NOT NULL);
 -- Who is told about changes at which company. `baseline` is the watch's own copy of the report the user knows:
 -- the cache is overwritten by ordinary checks. `gone`: the user was told that ANAF no longer knows the company.
+-- `gaps`: the sources that are not checked in full, since when, and whether the user was told.
 CREATE TABLE IF NOT EXISTS watch (
     user_id bigint NOT NULL, cui bigint NOT NULL, lang text NOT NULL, baseline jsonb NOT NULL,
     created_at timestamptz NOT NULL, checked_at timestamptz NOT NULL, gone boolean NOT NULL DEFAULT false,
     PRIMARY KEY (user_id, cui)
 );
+-- Added after the table: ALTER TABLE locks it even when there is nothing to add, so look first.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT FROM pg_attribute WHERE attrelid = to_regclass('watch') AND attname = 'gaps' AND NOT attisdropped
+    ) THEN
+        ALTER TABLE watch ADD COLUMN gaps jsonb;
+    END IF;
+END
+$$;
 """
 
 
@@ -161,7 +172,7 @@ async def fetch_due_watchers(
 ) -> list[asyncpg.Record]:
     return await pool.fetch(
         """
-        SELECT user_id, baseline, created_at, gone FROM watch
+        SELECT user_id, baseline, created_at, gone, gaps FROM watch
         WHERE cui = $1 AND lang = $2 AND checked_at < $3 AND user_id = ANY($4::bigint[]) ORDER BY user_id
         """,
         cui,
@@ -179,11 +190,13 @@ async def mark_checked(
     now: datetime,
     baseline: str | None = None,
     gone: bool | None = None,
+    gaps: str | None = None,
 ) -> None:
     """Record a check of a watch, and what changed with it. A watch removed and started meanwhile is left as it is."""
     await pool.execute(
         """
-        UPDATE watch SET checked_at = $4, baseline = coalesce($5::jsonb, baseline), gone = coalesce($6, gone)
+        UPDATE watch SET checked_at = $4, baseline = coalesce($5::jsonb, baseline), gone = coalesce($6, gone),
+            gaps = coalesce($7::jsonb, gaps)
         WHERE user_id = $1 AND cui = $2 AND created_at = $3
         """,
         user_id,
@@ -192,4 +205,5 @@ async def mark_checked(
         now,
         baseline,
         gone,
+        gaps,
     )
