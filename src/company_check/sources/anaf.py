@@ -12,13 +12,13 @@ import httpx
 from pydantic import BaseModel, Field, StrictBool
 
 from company_check.models import Company, Fact, SourceResult
+from company_check.sources.common import log_failure, request
 
 COMPANY_URL = "https://webservicesp.anaf.ro/api/PlatitorTvaRest/v9/tva"
 BALANCE_URL = "https://webservicesp.anaf.ro/bilant"
 _COMPANY_SOURCE = "anaf_company"
 _FINANCIALS_SOURCE = "anaf_financials"
 _TIMEOUT_SECONDS = 15
-_ATTEMPTS = 2
 
 # The rows of the standard balance sheet form, in order, with labels reduced by _normalize. Other forms
 # (insurers, banks) reuse some of these labels for different figures, so only this form is read.
@@ -134,20 +134,7 @@ class _BalanceSheet(BaseModel):
 
 
 async def _request(client: httpx.AsyncClient, method: str, url: str, **kwargs) -> bytes:
-    """Return the response body, retrying once if the failure may be temporary."""
-    for attempt in range(1, _ATTEMPTS + 1):
-        await _limiter.wait()
-        try:
-            response = await client.request(method, url, timeout=_TIMEOUT_SECONDS, **kwargs)
-            response.raise_for_status()
-            return response.content
-        except httpx.TransportError:
-            if attempt == _ATTEMPTS:
-                raise
-        except httpx.HTTPStatusError as error:
-            status = error.response.status_code
-            if attempt == _ATTEMPTS or not (status == 429 or status >= 500):
-                raise
+    return await request(client, method, url, request_timeout=_TIMEOUT_SECONDS, before_attempt=_limiter.wait, **kwargs)
 
 
 def _fact(source: str, key: str, value: str | int | bool, url: str, as_of: date, year: int | None = None) -> Fact:
@@ -155,10 +142,6 @@ def _fact(source: str, key: str, value: str | int | bool, url: str, as_of: date,
     return Fact(
         id=fact_id, key=key, value=value, source=source, source_url=url, retrieved_at=datetime.now(UTC), as_of=as_of
     )
-
-
-def _log_failure(source: str, error: Exception) -> None:
-    logger.warning("%s fetch failed: %s", source, type(error).__name__)
 
 
 def _is_unknown(body: bytes, cui: int) -> bool:
@@ -181,7 +164,7 @@ async def fetch_company(client: httpx.AsyncClient, cui: int) -> tuple[Company | 
         if len(answer.found) != 1 or answer.found[0].date_generale.cui != cui:
             raise ValueError("the answer is not about the requested company")
     except (httpx.HTTPError, ValueError) as error:
-        _log_failure(_COMPANY_SOURCE, error)
+        log_failure(logger, _COMPANY_SOURCE, error)
         return None, SourceResult(source=_COMPANY_SOURCE, status="failed", facts=[])
 
     found = answer.found[0]
@@ -250,7 +233,7 @@ async def fetch_financials(client: httpx.AsyncClient, cui: int, years: list[int]
                 raise ValueError("the answer is not the requested balance sheet")
             facts += _year_facts(sheet, url)
         except (httpx.HTTPError, ValueError) as error:
-            _log_failure(_FINANCIALS_SOURCE, error)
+            log_failure(logger, _FINANCIALS_SOURCE, error)
             failures += 1
 
     if years and failures == len(years):

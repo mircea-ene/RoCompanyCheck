@@ -1,0 +1,322 @@
+import asyncio
+import logging
+import re
+from datetime import date
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+import httpx
+import pytest
+from defusedxml import ElementTree
+
+from company_check.sources import courts
+from company_check.sources.courts import fetch_cases, normalize_name
+
+FIXTURE = (Path(__file__).parent / "fixtures" / "courts_cases.xml").read_text(encoding="utf-8")
+TODAY = date(2026, 12, 23)
+
+
+@pytest.fixture(autouse=True)
+def today(monkeypatch):
+    monkeypatch.setattr(courts, "_today", lambda: TODAY)
+
+
+def envelope(body: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">'
+        f"<soap:Body>{body}</soap:Body></soap:Envelope>"
+    )
+
+
+def answer(*cases: str) -> str:
+    return envelope(
+        f'<CautareDosareResponse xmlns="portalquery.just.ro"><CautareDosareResult>{"".join(cases)}'
+        "</CautareDosareResult></CautareDosareResponse>"
+    )
+
+
+def case(
+    number="1/3/2026",
+    court="TribunalulCLUJ",
+    day="2026-01-01",
+    category="Civil",
+    subject="pretentii",
+    parties=(("ALFA SRL", "Reclamant"),),
+) -> str:
+    people = "".join(
+        f"<DosarParte><nume>{escape(name)}</nume><calitateParte>{role}</calitateParte></DosarParte>"
+        for name, role in parties
+    )
+    return (
+        f"<Dosar><parti>{people}</parti><numar>{number}</numar><data>{day}T00:00:00</data>"
+        f"<institutie>{court}</institutie><obiect>{escape(subject)}</obiect>"
+        f"<categorieCazNume>{category}</categorieCazNume><stadiuProcesualNume>Fond</stadiuProcesualNume></Dosar>"
+    )
+
+
+async def fetch(*outcomes, name="ALFA SRL"):
+    """Fetch with replies given in order, repeating the last one. Returns the result and the requests."""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        outcome = outcomes[min(len(requests), len(outcomes) - 1)]
+        requests.append(request)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        if isinstance(outcome, int):
+            return httpx.Response(outcome)
+        return httpx.Response(200, text=outcome)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        return await fetch_cases(client, name), requests
+
+
+def values(result) -> dict:
+    return {fact.id.removeprefix("courts."): fact.value for fact in result.facts}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "S.C. Alfa S.R.L.",
+        "SC ALFA SRL",
+        "S. C. ALFA S. R. L.",
+        "  alfa,  s.r.l ",
+        "Alfa Societate cu Răspundere Limitată",
+    ],
+)
+def test_spellings_of_one_company_are_equal(name):
+    assert normalize_name(name) == normalize_name("ALFA SRL")
+
+
+def test_sa_spellings_are_equal():
+    assert normalize_name("Alfa S.A.") == normalize_name("ALFA SOCIETATE PE ACŢIUNI") == "ALFA SA"
+
+
+def test_diacritics_are_ignored_in_both_forms():
+    assert normalize_name("Şantierul Ţiriac") == normalize_name("Șantierul Țiriac") == "SANTIERUL TIRIAC"
+
+
+@pytest.mark.parametrize("other", ["ALFA CONSTRUCT SRL", "ALFA SA", "ALFA", "ALFA SRL IN FALIMENT", "ALFA SRL-D"])
+def test_other_names_differ(other):
+    assert normalize_name(other) != normalize_name("ALFA SRL")
+
+
+@pytest.mark.parametrize(
+    "party",
+    [
+        "ALFA SRL - în faliment",
+        "SC ALFA SRL ÎN INSOLVENŢĂ",
+        "ALFA SRL (în reorganizare judiciară)",
+        "ALFA SRL - societate în insolvenţă",
+        "ALFA SRL in lichidare",
+        "ALFA SRL - în procedură de insolvenţă",
+        "ALFA SRL prin administrator judiciar BETA SPRL",
+        "ALFA SRL, prin lichidator BETA SPRL",
+    ],
+)
+async def test_status_suffix_is_matched(party):
+    result, _ = await fetch(answer(case(parties=[(party, "Debitor")])))
+    assert values(result)["case_count"] == 1
+
+
+@pytest.mark.parametrize(
+    "party",
+    [
+        "ALFA CONSTRUCT SRL",
+        "ALFA SA",
+        "ALFA SRL CONSTRUCT",
+        "BETA SPRL lichidator al ALFA SRL",
+        "ALFA CONSTRUCT SRL prin administrator",
+        "ALFA SRL-D",
+    ],
+)
+async def test_similar_names_are_not_matched(party):
+    result, _ = await fetch(answer(case(parties=[(party, "Debitor")])))
+    assert result.status == "ok"
+    assert values(result) == {"case_count": 0, "own_insolvency_count": 0}
+
+
+async def test_facts_from_the_fixture():
+    result, _ = await fetch(FIXTURE)
+    assert (result.source, result.status, result.partial) == ("courts", "ok", False)
+    got = values(result)
+    # The 2019 case is older than three years, and ALFA CONSTRUCT SRL is another company.
+    assert (got["case_count"], got["own_insolvency_count"]) == (3, 1)
+    # Own insolvency first, then newest.
+    assert [got[f"case_number.{n}"] for n in (1, 2, 3)] == ["100/3/2025", "300/211/2026", "200/3/2026"]
+    assert got["case_court.1"] == "TribunalulBUCURESTI"
+    assert got["case_date.1"] == "2025-03-10"
+    assert got["case_subject.1"] == "procedura insolvenţei"
+    assert got["case_stage.2"] == "Apel"
+    assert got["case_role.3"] == "Creditor"
+    assert got["case_insolvency.1"] == "own"
+    assert got["case_insolvency.3"] == "other"
+    assert "case_insolvency.2" not in got
+    fact = next(f for f in result.facts if f.id == "courts.case_number.1")
+    assert (fact.key, fact.source, fact.source_url, fact.as_of) == (
+        "case_number",
+        "courts",
+        "http://portal.just.ro",
+        TODAY,
+    )
+
+
+async def test_no_other_party_name_appears_anywhere(caplog):
+    caplog.set_level(logging.DEBUG)
+    result, _ = await fetch(FIXTURE)
+    text = normalize_name(" ".join(str(fact.value) for fact in result.facts) + caplog.text)
+    parties = [normalize_name(node.text) for node in ElementTree.fromstring(FIXTURE).iter("{portalquery.just.ro}nume")]
+    words = {word for party in parties for word in party.split()} - {"ALFA", "SC", "SRL", "SA", "IN"}
+    words -= {"PRIN", "ADMINISTRATOR", "JUDICIAR", "INSOLVENTA"}
+    assert {"IONESCU", "DELTA", "BETA"} <= words
+    assert not words & set(re.findall(r"\w+", text))
+    # The subject that named a party is left out.
+    assert "case_subject.2" not in values(result)
+
+
+@pytest.mark.parametrize(
+    ("category", "subject"),
+    [
+        ("Faliment", "cerere"),
+        ("Civil", "procedura insolvenței"),
+        ("Civil", "INSOLVENTA"),
+        ("Litigii cu profesioniştii", "faliment - angajare răspundere"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("role", "expected"),
+    [("Debitor", "own"), ("Intimat Debitor", "own"), ("Creditor", "other"), ("Intimat Creditor", "other")],
+)
+async def test_insolvency_is_own_only_for_the_debtor(category, subject, role, expected):
+    result, _ = await fetch(answer(case(category=category, subject=subject, parties=[("ALFA SRL", role)])))
+    assert values(result)["case_insolvency.1"] == expected
+    assert values(result)["own_insolvency_count"] == (expected == "own")
+
+
+async def test_debtor_in_another_kind_of_case_is_not_insolvent():
+    result, _ = await fetch(answer(case(subject="somaţie de plată", parties=[("ALFA SRL", "Debitor")])))
+    assert "case_insolvency.1" not in values(result)
+    assert values(result)["own_insolvency_count"] == 0
+
+
+async def test_duplicates_at_one_court_are_merged():
+    result, _ = await fetch(
+        answer(
+            case(category="Faliment", parties=[("ALFA SRL", "Creditor")]),
+            case(category="Faliment", parties=[("ALFA SRL", "Debitor")]),
+            case(court="CurteadeApelCLUJ"),
+        )
+    )
+    got = values(result)
+    assert (got["case_count"], got["own_insolvency_count"]) == (2, 1)
+    assert got["case_role.1"] == "Creditor, Debitor"
+
+
+async def test_three_year_boundary():
+    result, _ = await fetch(answer(case("1/1", day="2023-12-23"), case("2/1", day="2023-12-22")))
+    assert values(result)["case_count"] == 1
+    assert values(result)["case_number.1"] == "1/1"
+
+
+async def test_at_most_twenty_cases_are_listed_but_all_are_counted():
+    old = case("old/1", day="2024-01-01", category="Faliment", parties=[("ALFA SRL", "Debitor")])
+    newer = [case(f"{n}/1", day=f"2026-02-{n:02}") for n in range(1, 26)]
+    result, _ = await fetch(answer(*newer, old))
+    got = values(result)
+    assert got["case_count"] == 26
+    assert got["case_number.1"] == "old/1"
+    assert got["case_number.2"] == "25/1"
+    assert got["case_number.20"] == "7/1"
+    assert "case_number.21" not in got
+
+
+@pytest.mark.parametrize(("count", "partial"), [(999, False), (1000, True)])
+async def test_capped_answer_is_partial(count, partial):
+    other = case(parties=[("BETA SRL", "Reclamant")])
+    result, _ = await fetch(answer(*[other] * count))
+    assert result.partial is partial
+
+
+async def test_request():
+    _, [request] = await fetch(answer(), name="S.C. Alfa & Fiii S.R.L.")
+    assert (request.method, str(request.url)) == ("POST", "http://portalquery.just.ro/query.asmx")
+    assert request.headers["SOAPAction"] == '"portalquery.just.ro/CautareDosare"'
+    assert request.headers["Content-Type"] == "text/xml; charset=utf-8"
+    assert request.extensions["timeout"]["read"] == 30
+    root = ElementTree.fromstring(request.content)
+    search = root.find(".//{portalquery.just.ro}CautareDosare")
+    # No dates: the service takes minutes to answer a dated search.
+    assert [child.tag.split("}")[1] for child in search] == ["numeParte", "institutie"]
+    assert search[0].text == "Alfa & Fiii"
+
+
+@pytest.mark.parametrize(
+    ("name", "term"),
+    [
+        ("OLTCHIM SA", "OLTCHIM"),
+        ("SC ALFA-BETA SRL-D", "ALFA-BETA"),
+        ("ŞANTIERUL NAVAL S.A.", "ŞANTIERUL NAVAL"),
+        ("ALFA SOCIETATE CU RĂSPUNDERE LIMITATĂ", "ALFA"),
+    ],
+)
+async def test_search_term_is_the_name_without_legal_form(name, term):
+    _, [request] = await fetch(answer(), name=name)
+    assert ElementTree.fromstring(request.content).findtext(".//{portalquery.just.ro}numeParte") == term
+
+
+async def test_name_with_nothing_to_search_for_fails_without_a_request():
+    result, requests = await fetch(answer(), name="S.C. S.R.L.")
+    assert (result.status, requests) == ("failed", [])
+
+
+async def test_empty_answer_is_ok():
+    # What the service sends when nothing matches: no result element at all.
+    result, _ = await fetch(envelope('<CautareDosareResponse xmlns="portalquery.just.ro" />'))
+    assert result.status == "ok"
+    assert values(result) == {"case_count": 0, "own_insolvency_count": 0}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        envelope("<soap:Fault><faultcode>soap:Server</faultcode></soap:Fault>"),
+        "<!DOCTYPE html><html><body><br></body></html>",
+        "<html></html>",
+        "<soap:Envelope",
+        "",
+        envelope(""),
+        '<!DOCTYPE a [<!ENTITY b "c">]><a>&b;</a>',
+        answer("<Dosar><numar>1</numar></Dosar>"),
+    ],
+)
+async def test_unusable_answer_fails(body, caplog):
+    result, _ = await fetch(body)
+    assert (result.status, result.facts) == ("failed", [])
+    assert "courts fetch failed" in caplog.text
+
+
+@pytest.mark.parametrize("failure", [httpx.ReadTimeout("slow"), 500, 524])
+async def test_transient_failure_is_retried_once(failure):
+    result, requests = await fetch(failure)
+    assert (result.status, len(requests)) == ("failed", 2)
+
+
+async def test_retry_can_succeed():
+    result, _ = await fetch(524, answer())
+    assert result.status == "ok"
+
+
+async def test_cancellation_passes_through():
+    with pytest.raises(asyncio.CancelledError):
+        await fetch(asyncio.CancelledError())
+
+
+async def test_subject_is_checked_against_the_parties_of_every_duplicate():
+    result, _ = await fetch(
+        answer(
+            case(subject="contestaţie Ionescu"),
+            case(parties=[("ALFA SRL", "Reclamant"), ("IONESCU VASILE", "Pârât")]),
+        )
+    )
+    assert "case_subject.1" not in values(result)
