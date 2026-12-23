@@ -39,7 +39,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "that should be available by now.",
         "summary.inactive_anaf": "ANAF lists the company as inactive.",
         "summary.inactive_anaf.since": "ANAF lists the company as inactive since {inactive_since}.",
-        "summary.deregistered": "Official records show the company as deregistered.",
+        "summary.deregistered": "{source} shows the company as deregistered.",
         "summary.not_vat_payer": "The company is not registered for VAT.",
         "summary.insolvency_status": "The trade registry lists an insolvency-related status: “{status}”.",
         "summary.dissolution_status": "The trade registry lists a dissolution or liquidation status: “{status}”.",
@@ -59,10 +59,14 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "summary.no_flags": "None of the automatic checks raised a flag.",
         "summary.other_statuses": "The trade registry also lists the following, which did not raise a flag: "
         "{statuses}.",
-        "summary.moved": "The trade registry lists both “{operating}” and “{deregistered}”, "
-        "as it does after a company moves to another county.",
+        "summary.moved": "The trade registry lists both “{operating}” and “{deregistered}”. "
+        "The data does not show why.",
+        "summary.operating": "The trade registry lists the status “{operating}”.",
+        "summary.not_in_registry": "The company was not found in the trade registry file.",
         "summary.failed": "These sources could not be checked: {sources}.",
         "summary.partial": "These sources were checked only in part: {sources}.",
+        "name.anaf_company": "ANAF",
+        "name.registry": "The trade registry",
         "quoted": "“{text}”",
         "source.anaf_company": "ANAF company status",
         "source.anaf_financials": "ANAF balance sheets",
@@ -73,7 +77,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "financial.net_loss": "Net loss was {value}.",
         "financial.total_equity": "Total equity was {value}.",
         "financial.total_debt": "Total debt was {value}.",
-        "financial.employees": "The company had {value}.",
+        "financial.employees": "The company had an average of {value}.",
         "employee": "employee",
         "employees": "employees",
     },
@@ -108,7 +112,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "care ar trebui să fie deja disponibil.",
         "summary.inactive_anaf": "ANAF menționează compania ca inactivă.",
         "summary.inactive_anaf.since": "ANAF menționează compania ca inactivă din {inactive_since}.",
-        "summary.deregistered": "Evidențele oficiale arată compania ca radiată.",
+        "summary.deregistered": "{source} arată compania ca radiată.",
         "summary.not_vat_payer": "Compania nu este înregistrată în scopuri de TVA.",
         "summary.insolvency_status": "Registrul comerțului menționează o stare legată de insolvență: „{status}”.",
         "summary.dissolution_status": "Registrul comerțului menționează o stare de dizolvare sau lichidare: "
@@ -129,10 +133,14 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "summary.no_flags": "Niciuna dintre verificările automate nu a ridicat un semnal.",
         "summary.other_statuses": "Registrul comerțului mai menționează următoarele, care nu au ridicat un semnal: "
         "{statuses}.",
-        "summary.moved": "Registrul comerțului menționează atât „{operating}”, cât și „{deregistered}”, "
-        "ca după mutarea unei companii în alt județ.",
+        "summary.moved": "Registrul comerțului menționează atât „{operating}”, cât și „{deregistered}”. "
+        "Datele nu arată motivul.",
+        "summary.operating": "Registrul comerțului menționează starea „{operating}”.",
+        "summary.not_in_registry": "Compania nu a fost găsită în fișierul registrului comerțului.",
         "summary.failed": "Aceste surse nu au putut fi verificate: {sources}.",
         "summary.partial": "Aceste surse au fost verificate doar parțial: {sources}.",
+        "name.anaf_company": "ANAF",
+        "name.registry": "Registrul comerțului",
         "quoted": "„{text}”",
         "source.anaf_company": "starea companiei la ANAF",
         "source.anaf_financials": "bilanțurile de la ANAF",
@@ -143,7 +151,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "financial.net_loss": "Pierderea netă a fost de {value}.",
         "financial.total_equity": "Capitalurile proprii au fost de {value}.",
         "financial.total_debt": "Datoriile totale au fost de {value}.",
-        "financial.employees": "Compania a avut {value}.",
+        "financial.employees": "Compania a avut în medie {value}.",
         "employee": "salariat",
         "employees": "salariați",
     },
@@ -163,6 +171,8 @@ class Vocabulary(NamedTuple):
     # What stands before the earlier and the later figure of a comparison, and what always says an order.
     earlier: tuple[str, ...]
     later: tuple[str, ...]
+    # The same for a later figure after the word for a rise or a fall. "An increase of" would give its size instead.
+    later_after_change: tuple[str, ...]
     order: str
 
 
@@ -178,10 +188,10 @@ VOCABULARY: dict[Lang, Vocabulary] = {
             net_loss="net loss",
             total_equity="total equity, equity",
             total_debt="total debt, total debts",
-            employees="number of employees, average number of employees",
+            employees="average number of employees, an average of",
         ),
         other=frozenset(
-            "the company company's its it had has reported recorded posted showed was were is stood amounted came "
+            "the company company's its it had has reported recorded posted showed was were is stood amounted "
             "a an of at to in for and with while compared from against".split()
         ),
         rise=frozenset("rose rising increased increasing increase grew growing up".split()),
@@ -189,6 +199,7 @@ VOCABULARY: dict[Lang, Vocabulary] = {
         negative=frozenset({"negative"}),
         earlier=("from", "compared with", "compared to", "against"),
         later=("to", "at", "of", "was", "were"),
+        later_after_change=("to", "at"),
         order="from",
     ),
     "ro": Vocabulary(
@@ -199,19 +210,19 @@ VOCABULARY: dict[Lang, Vocabulary] = {
             total_equity="capitalurile proprii, capitaluri proprii, capitalurile proprii totale, "
             "capitaluri proprii totale, capitalurilor proprii",
             total_debt="datoriile totale, datorii totale, datoriile, datorii, datoriilor totale",
-            employees="numărul de salariați, numărul mediu de salariați, numărul salariaților, numărul de angajați, "
-            "numărul mediu de angajați, numărul angajaților",
+            employees="numărul mediu de salariați, numărul mediu de angajați, în medie",
         ),
         other=frozenset(
             "compania companiei societatea societății a au avut avea are aveau fost era erau este sunt fiind raportat "
-            "înregistrat ajuns ajungând ridicat situat s-a s-au se la de un o unei unui și iar cu în timp ce pentru "
+            "înregistrat situat s-a s-au se la de un o unei unui și iar cu în timp ce pentru "
             "față comparativ".split()
         ),
         rise=frozenset("crescut creștere crescând majorat".split()),
         fall=frozenset("scăzut scădere scăzând diminuat redus".split()),
         negative=frozenset("negativ negativă negative".split()),
         earlier=("de la", "față de", "comparativ cu"),
-        later=("la", "de", "fost", "era", "erau"),
+        later=("la", "de", "fost", "era", "erau", "în medie"),
+        later_after_change=("la",),
         order="de la",
     ),
 }

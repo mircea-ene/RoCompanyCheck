@@ -72,22 +72,29 @@ Use only these words, with correct diacritics, a comma or semicolon where needed
 - other words: {other}
 
 Rules:
-- Name each figure before its placeholder. Only the number of employees may go without its name: \
-{employees}
+- Start with a capital letter.
+- Name each figure before its placeholder. The employees are an average: {employees}
 - A name of a figure is always followed by its own placeholder before the next name.
 - A sentence with a word for a rise or a fall holds one such word and exactly two placeholders, of the same figure in \
 two years, with the earlier one marked: {comparison}
+- A placeholder is always a level, never the size of a change. After the word for a rise or a fall, the later figure \
+follows only {later}. Never write {size}.
+- A word for a value below 0 stands between the name of that figure and its placeholder.
 - To name figures without comparing them, use a separate sentence.
 - Leave out everything else: reasons, opinions, advice, sums and percentages."""
 
 _EXAMPLES: dict[Lang, dict[str, str]] = {
     "en": {
-        "employees": '"The company had {anaf_financials.employees.2024}."',
+        "employees": '"The company had an average of {anaf_financials.employees.2024}."',
+        "later": '"to" or "at"',
+        "size": '"an increase of"',
         "comparison": '"Net revenue rose from {anaf_financials.net_revenue.2023} '
         'to {anaf_financials.net_revenue.2024}."',
     },
     "ro": {
-        "employees": '"Compania a avut {anaf_financials.employees.2024}."',
+        "employees": '"Compania a avut în medie {anaf_financials.employees.2024}."',
+        "later": '"la"',
+        "size": '"o creștere de"',
         "comparison": '"Cifra de afaceri netă a crescut de la {anaf_financials.net_revenue.2023} '
         'la {anaf_financials.net_revenue.2024}."',
     },
@@ -164,8 +171,9 @@ def _tokens(text: str, lang: Lang) -> tuple[list[tuple[str, str]], list[str]]:
 
 
 def _check_names(tokens: list[tuple[str, str]], facts: dict[str, Fact], words: Vocabulary) -> str | None:
-    """Check that each figure stands after its own name, and that each name has a figure."""
-    name, waiting = None, False
+    """Check that each figure stands after its own name, that each name has a figure, and what is called negative."""
+    name, waiting, negative = None, False, False
+    all_negative = all(facts[text].value < 0 for kind, text in tokens if kind == "fact")
     for kind, text in tokens:
         if kind == "noun":
             if waiting:
@@ -173,22 +181,26 @@ def _check_names(tokens: list[tuple[str, str]], facts: dict[str, Fact], words: V
             name, waiting = words.nouns[text], True
         elif kind == "fact":
             key = facts[text].key
-            if key == name:
-                waiting = False
-            # "12 employees" names itself.
-            elif waiting or key != "employees":
+            waiting = False
+            if key != name:
                 return f"{{{text}}} must come right after its own name"
             if _says_nothing(facts[text]):
                 return f"{{{text}}} is 0, so there is none to report"
+            if negative and facts[text].value >= 0:
+                return f"{{{text}}} is not below 0"
+            negative = False
+        elif text in words.negative:
+            # Between a name and its figure the word is about that figure. Elsewhere it could be about any of them.
+            if not waiting and not all_negative:
+                return f"'{text}' must stand between the name and the placeholder of a figure below 0"
+            negative = waiting
     return "each name of a figure needs its own placeholder before the next name" if waiting else None
 
 
 def _check_comparison(tokens: list[tuple[str, str]], facts: dict[str, Fact], words: Vocabulary) -> str | None:
-    """Check words for a sign, a rise or a fall against the values and years."""
+    """Check the words for a rise or a fall against the values and years."""
     used = [facts[text] for kind, text in tokens if kind == "fact"]
     plain = [text for kind, text in tokens if kind == "word"]
-    if words.negative & set(plain) and any(fact.value >= 0 for fact in used):
-        return "a figure in this sentence is not below 0"
     changes = [word for word in plain if word in words.rise | words.fall]
     sequence = " ".join(text if kind == "word" else "|" for kind, text in tokens)
     if not changes:
@@ -197,12 +209,17 @@ def _check_comparison(tokens: list[tuple[str, str]], facts: dict[str, Fact], wor
 
     earlier, later = [], []
     for before, fact in zip(_texts_before_facts(tokens), used, strict=True):
+        after_change = not set(changes).isdisjoint(before.split())
+        later_markers = words.later_after_change if after_change else words.later
         if before.endswith(tuple(f" {marker}" for marker in words.earlier)):
             earlier.append(fact)
-        elif before.endswith(tuple(f" {marker}" for marker in words.later)):
+        elif before.endswith(tuple(f" {marker}" for marker in later_markers)):
             later.append(fact)
     if len(changes) != 1 or len(used) != 2 or len(earlier) != 1 or len(later) != 1 or earlier[0].key != later[0].key:
-        return "a rise or a fall needs one word for it and exactly two placeholders of the same figure, from and to"
+        return (
+            "a rise or a fall needs one word for it and exactly two placeholders of the same figure, as its start and "
+            "its end; a placeholder is never the size of the change"
+        )
     old, new = earlier[0], later[0]
     if old.as_of >= new.as_of:
         return "the earlier year must be the starting point"
@@ -238,6 +255,8 @@ def verify(drafts: Sequence[str], facts: Sequence[Fact], lang: Lang) -> tuple[li
             problem = f"not allowed: {', '.join(bad)}"
         elif not ids:
             problem = "no placeholder"
+        elif not text[0].isupper():
+            problem = "it must start with a capital letter"
         elif unknown := [fact_id for fact_id in ids if fact_id not in known]:
             problem = f"unknown placeholder: {', '.join(unknown)}"
         elif len(shown) > _MAX_LENGTH:
@@ -271,6 +290,11 @@ def _flag_sentences(flag: Flag, facts: dict[str, Fact], lang: Lang) -> list[Sent
     by_key = {fact.key: fact for fact in evidence}
     key = f"summary.{flag.code}"
     match flag.code:
+        case "deregistered":
+            by_source = {fact.source: [f for f in evidence if f.source == fact.source] for fact in evidence}
+            return [
+                _sentence(lang, key, shown, source=TEXTS[lang][f"name.{source}"]) for source, shown in by_source.items()
+            ]
         case "inactive_anaf" if since := _day(by_key.get("inactive_since"), lang):
             return [_sentence(lang, f"{key}.since", evidence, inactive_since=since)]
         case "inactive_anaf":
@@ -312,8 +336,12 @@ def _other_statuses(facts: dict[str, Fact], flags: Sequence[Flag], lang: Lang) -
     }
     sentences = []
     operating = names.pop(_OPERATING, None)
-    if operating and _DEREGISTERED in names and not any(flag.code == "deregistered" for flag in flags):
-        old = names.pop(_DEREGISTERED)
+    old = names.pop(_DEREGISTERED, None)
+    if any(flag.code == "deregistered" for flag in flags):
+        # Then only ANAF shows it as deregistered: the registry would not list it as operating too.
+        if operating:
+            sentences.append(_sentence(lang, "summary.operating", [operating], operating=operating.value))
+    elif operating and old:
         values = {"operating": operating.value, "deregistered": old.value}
         sentences.append(_sentence(lang, "summary.moved", [operating, old], **values))
     if names:
@@ -323,7 +351,7 @@ def _other_statuses(facts: dict[str, Fact], flags: Sequence[Flag], lang: Lang) -
 
 
 def _source_gaps(results: Sequence[SourceResult], lang: Lang) -> list[Sentence]:
-    """Name the sources that failed, gave no result at all, or were checked only in part."""
+    """Name the sources that failed, gave no result, were checked only in part, or do not know the company."""
     checked = {result.source: result for result in results if result.status != "failed"}
     failed = [source for source in _SOURCES if source not in checked]
     partial = [source for source in _SOURCES if source in checked and checked[source].partial]
@@ -331,6 +359,10 @@ def _source_gaps(results: Sequence[SourceResult], lang: Lang) -> list[Sentence]:
         _sentence(lang, key, sources=", ".join(TEXTS[lang][f"source.{source}"] for source in sources))
         for key, sources in (("summary.failed", failed), ("summary.partial", partial))
         if sources
+    ] + [
+        _sentence(lang, "summary.not_in_registry")
+        for result in results
+        if result.source == "registry" and result.status == "not_found"
     ]
 
 

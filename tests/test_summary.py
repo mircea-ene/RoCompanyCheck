@@ -72,8 +72,8 @@ def check(text: str, lang: str = "en") -> list[str]:
             "Cifra de afaceri netă a fost de {net_revenue.2024}.",
             "Cifra de afaceri netă a fost de 900.000 lei (2024).",
         ),
-        ("en", "The company had {employees.2024}.", "The company had 12 employees (2024)."),
-        ("ro", "Compania a avut {employees.2024}.", "Compania a avut 12 salariați (2024)."),
+        ("en", "The company had an average of {employees.2024}.", "The company had an average of 12 employees (2024)."),
+        ("ro", "Compania a avut în medie {employees.2024}.", "Compania a avut în medie 12 salariați (2024)."),
         (
             "en",
             "Total equity was negative, at {total_equity.2023}.",
@@ -94,12 +94,25 @@ def test_placeholders_become_figures(lang, text, shown):
         ("en", "Net revenue was {net_revenue.2024}, down from {net_revenue.2023}."),
         ("en", "The company's total debt rose to {total_debt.2024} from {total_debt.2023}."),
         ("en", "Total equity increased from {total_equity.2023} to {total_equity.2024}."),
-        ("en", "The number of employees decreased from {employees.2023} to {employees.2024}."),
+        ("en", "The average number of employees decreased from {employees.2023} to {employees.2024}."),
+        ("en", "The company had an average of {employees.2024}, down from {employees.2023}."),
+        ("en", "The company reported net revenue of {net_revenue.2024}, down from {net_revenue.2023}."),
+        ("en", "Total debt recorded an increase to {total_debt.2024} from {total_debt.2023}."),
+        ("en", "The company recorded an increase in total debt from {total_debt.2023} to {total_debt.2024}."),
         ("en", "The company reported a net profit of {net_profit.2024}, compared with a net loss of {net_loss.2023}."),
         ("en", "Total equity was {total_equity.2024} and total debt was {total_debt.2024}."),
-        ("en", "Net revenue was {net_revenue.2024}; the company had {employees.2024}."),
+        ("en", "The company had a net loss of {net_loss.2023}, and total equity was negative at {total_equity.2023}."),
+        (
+            "ro",
+            "Pierderea netă a fost de {net_loss.2023}, iar capitalurile proprii erau negative, la {total_equity.2023}.",
+        ),
+        ("en", "Net revenue was {net_revenue.2024}; the average number of employees was {employees.2024}."),
         ("ro", "Cifra de afaceri netă a scăzut de la {net_revenue.2023} la {net_revenue.2024}."),
         ("ro", "Datoriile totale au fost de {total_debt.2024}, în creștere față de {total_debt.2023}."),
+        ("ro", "Compania a avut o cifră de afaceri netă de {net_revenue.2024}, în scădere față de {net_revenue.2023}."),
+        ("ro", "Datoriile totale au înregistrat o creștere la {total_debt.2024}, de la {total_debt.2023}."),
+        ("ro", "Numărul mediu de salariați a scăzut de la {employees.2023} la {employees.2024}."),
+        ("ro", "Compania a avut în medie {employees.2024}, în scădere de la {employees.2023}."),
         ("ro", "Capitalurile proprii au crescut de la {total_equity.2023} la {total_equity.2024}."),
         (
             "ro",
@@ -147,7 +160,11 @@ def test_each_figure_needs_its_own_name():
         "Net revenue and net profit were {net_revenue.2024} and {net_profit.2024}.",
         "The company reported {net_revenue.2024}.",
         "Net revenue was {employees.2024}.",
-        "The number of employees was {total_debt.2024}.",
+        "The average number of employees was {total_debt.2024}.",
+        "The company had an average of {net_revenue.2024}.",
+        # ANAF gives the average of the year.
+        "The company had {employees.2024}.",
+        "The number of employees was {employees.2024}.",
         "Net revenue was {net_revenue.2024} with a net profit.",
         "The company had a net loss, a net profit of {net_profit.2024}.",
         "Total revenue was {net_revenue.2024}.",
@@ -155,6 +172,8 @@ def test_each_figure_needs_its_own_name():
     ):
         assert check(text), text
     assert check("Profitul net a fost de {net_revenue.2024}.", "ro")
+    assert check("Compania a avut {employees.2024}.", "ro")
+    assert check("Numărul de salariați a fost de {employees.2024}.", "ro")
     assert check("Datoriile au fost de {total_equity.2024}.", "ro")
 
 
@@ -182,7 +201,11 @@ def test_an_unchanged_figure_neither_rose_nor_fell():
 def test_negative_must_match_the_sign():
     for lang, text in (
         ("en", "Total equity was negative, at {total_equity.2024}."),
-        ("en", "Total equity was negative, at {total_equity.2023}, and total debt was {total_debt.2023}."),
+        ("en", "Total equity was {total_equity.2023} and total debt was negative, at {total_debt.2023}."),
+        ("en", "Total debt was {total_debt.2023}, negative, and total equity was {total_equity.2023}."),
+        ("en", "Total equity was negative, at {total_equity.2023}, compared with {total_equity.2024}, negative."),
+        ("en", "Total equity was {total_equity.2023}, with negative total debt of {total_debt.2023}."),
+        ("en", "Total equity rose from {total_equity.2023} to {total_equity.2024}, negative."),
         ("en", "Total equity was below zero, at {total_equity.2024}."),
         ("en", "Total equity was minus {total_equity.2023}."),
         ("en", "Total equity was positive, at {total_equity.2023}."),
@@ -219,6 +242,18 @@ def test_negative_must_match_the_sign():
         # The figure is the level, not the change.
         ("en", "Net revenue fell by {net_revenue.2024} from {net_revenue.2023}."),
         ("ro", "Cifra de afaceri netă a scăzut cu {net_revenue.2024} față de {net_revenue.2023}."),
+        ("en", "Total debt recorded an increase of {total_debt.2024} from {total_debt.2023}."),
+        ("en", "The company recorded an increase in total debt of {total_debt.2024} from {total_debt.2023}."),
+        ("en", "The increase in total debt was {total_debt.2024}, compared with {total_debt.2023}."),
+        ("en", "From {total_debt.2023}, the company had an increase in total debt of {total_debt.2024}."),
+        ("en", "The average number of employees fell from {employees.2023} an average of {employees.2024}."),
+        ("ro", "Datoriile totale au înregistrat o creștere de {total_debt.2024} față de {total_debt.2023}."),
+        ("ro", "Compania a înregistrat o creștere a datoriilor totale de {total_debt.2024} față de {total_debt.2023}."),
+        ("ro", "Creșterea datoriilor totale a fost de {total_debt.2024} față de {total_debt.2023}."),
+        # "Raised", and also "high", which would be an opinion.
+        ("ro", "Compania a ridicat cifra de afaceri netă la {net_revenue.2024}, față de {net_revenue.2023}."),
+        ("ro", "Compania a avut un profit net ridicat, de {net_profit.2024}."),
+        ("ro", "Cifra de afaceri netă a ajuns la {net_revenue.2024}, față de {net_revenue.2023}."),
     ],
 )
 def test_wrong_or_ambiguous_direction(lang, text):
@@ -232,8 +267,8 @@ def test_wrong_or_ambiguous_direction(lang, text):
 )
 def test_romanian_counts_of_employees(count, shown):
     facts = all_facts([financials({2025: {"employees": count}})])
-    kept, _ = verify(["Compania a avut {anaf_financials.employees.2025}."], facts, "ro")
-    assert kept[0].text == f"Compania a avut {shown} (2025)."
+    kept, _ = verify(["Compania a avut în medie {anaf_financials.employees.2025}."], facts, "ro")
+    assert kept[0].text == f"Compania a avut în medie {shown} (2025)."
 
 
 # Everything that is not about the figures. Each is a true sentence with a false or unsupported part.
@@ -343,6 +378,7 @@ def test_other_claims_are_rejected(lang, part):
         "Net revenue was {net_revenue.2024}..",
         "Net revenue was {net_revenue.2024}. Net profit was {net_profit.2024}.",
         "Net revenue was {net_revenue.2024}!",
+        "net revenue was {net_revenue.2024}.",
         "Net revenue was\n{net_revenue.2024}.",
         "Net revenue was {net_revenue.2024}.\n",
         "Net revenue was\u00a0{net_revenue.2024}.",
@@ -364,7 +400,10 @@ def test_a_sentence_in_the_other_language_is_rejected():
 
 
 def test_problems_name_the_sentence_and_the_words():
-    good, bad = expand("Net revenue was {net_revenue.2024}."), expand("The insolvent company had {employees.2024}.")
+    good, bad = (
+        expand("Net revenue was {net_revenue.2024}."),
+        expand("The insolvent company had an average of {employees.2024}."),
+    )
     kept, problems = verify([bad, good], FACTS, "en")
     assert [sentence.text for sentence in kept] == ["Net revenue was 900,000 lei (2024)."]
     assert len(problems) == 1
@@ -503,11 +542,58 @@ def test_registry_statuses_are_named_next_to_flags_and_only_once():
     assert sum("insolvență" in text for text in texts) == 1
 
 
-def test_a_company_that_moved_is_not_presented_as_deregistered():
+@pytest.mark.parametrize("lang", LANGS)
+def test_a_company_with_both_registry_statuses_is_not_presented_as_deregistered(lang):
     results = [*healthy()[:3], registry((1048, "funcțiune"), (1084, "radiată"))]
-    text = next(text for text in summary_texts(results) if "radiată" in text)
-    assert "“funcțiune”" in text
-    assert "another county" in text
+    assert [text for text in summary_texts(results, lang) if "radiată" in text] == [
+        {
+            "en": "The trade registry lists both “funcțiune” and “radiată”. The data does not show why.",
+            "ro": "Registrul comerțului menționează atât „funcțiune”, cât și „radiată”. Datele nu arată motivul.",
+        }[lang]
+    ]
+
+
+def test_a_deregistration_names_its_source():
+    gone = company(registration_status="RADIERE din data 01.02.2020")
+    by_anaf, by_registry = (
+        "ANAF shows the company as deregistered.",
+        "The trade registry shows the company as deregistered.",
+    )
+    operating = "The trade registry lists the status “funcțiune”."
+
+    def about_status(*results):
+        return [text for text in summary_texts(results) if "deregistered" in text or "registry lists" in text]
+
+    assert about_status(gone, registry((1084, "radiată"))) == [by_registry, by_anaf]
+    assert about_status(company(), registry((1084, "radiată"))) == [by_registry]
+    assert about_status(gone) == [by_anaf]
+    # The sources disagree.
+    assert about_status(gone, registry((1048, "funcțiune"))) == [by_anaf, operating]
+    assert about_status(gone, registry((1048, "funcțiune"), (1084, "radiată"))) == [by_anaf, operating]
+    assert "Registrul comerțului arată compania ca radiată." in summary_texts([registry((1084, "radiată"))], "ro")
+
+
+def test_each_deregistration_sentence_cites_its_own_source():
+    results = [company(registration_status="RADIERE"), registry((1084, "radiată"))]
+    sentences = template_summary(results, evaluate(results, TODAY), "en")
+    assert sentences[0].fact_ids == ["registry.status_code.1", "registry.status.1"]
+    assert sentences[1].fact_ids == ["anaf_company.registration_status"]
+
+
+@pytest.mark.parametrize(
+    ("lang", "text"),
+    [
+        ("en", "The company was not found in the trade registry file."),
+        ("ro", "Compania nu a fost găsită în fișierul registrului comerțului."),
+    ],
+)
+def test_a_company_missing_from_the_registry_is_mentioned(lang, text):
+    results = [*healthy()[:3], SourceResult(source="registry", status="not_found", facts=[])]
+    texts = summary_texts(results, lang)
+    assert text in texts
+    assert not any(TEXTS[lang]["source.registry"] in other for other in texts)
+    assert text not in summary_texts(healthy(), lang)
+    assert text not in summary_texts([SourceResult(source="registry", status="failed", facts=[])], lang)
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -548,7 +634,7 @@ def test_code_writes_the_financial_sentences_without_claude():
         "Net profit was 50,000 lei (2024).",
         "Total equity was 300,000 lei (2024).",
         "Total debt was 90,000 lei (2024).",
-        "The company had 12 employees (2024).",
+        "The company had an average of 12 employees (2024).",
     ]
     loss = [company(), financials({2023: YEARS[2023]}), courts(), registry((1048, "funcțiune"))]
     assert "Pierderea netă a fost de 70.000 lei (2023)." in [s.text for s in template_summary(loss, [], "ro")]

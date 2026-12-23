@@ -17,7 +17,8 @@ def test_status_words_are_in_no_vocabulary():
     """The words Claude may use must never grow to include these."""
     forbidden = (
         "not no never without active inactive insolvent bankrupt court case vat safe risk because over about by zero "
-        "nu fără activă inactivă insolventă faliment dosar tva sigură risc deoarece peste aproximativ zero minus"
+        "nu fără activă inactivă insolventă faliment dosar tva sigură risc deoarece peste aproximativ zero minus "
+        "ridicat ridicată ajuns ajungând mare mic high low large small good bad came"
     ).split()
     for vocabulary in VOCABULARY.values():
         words = {word for phrase in vocabulary.nouns for word in phrase.split()}
