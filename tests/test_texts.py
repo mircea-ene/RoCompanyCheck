@@ -3,7 +3,7 @@ from string import Formatter
 from typing import get_args
 
 from company_check.models import FlagCode
-from company_check.texts import TEXTS, fold, format_amount, format_date
+from company_check.texts import TEXTS, VOCABULARY, fold, format_amount, format_date
 
 
 def test_both_languages_have_the_same_texts_and_placeholders():
@@ -11,6 +11,18 @@ def test_both_languages_have_the_same_texts_and_placeholders():
         return {key: {name for _, name, _, _ in Formatter().parse(text) if name} for key, text in TEXTS[lang].items()}
 
     assert shape("ro") == shape("en")
+
+
+def test_status_words_are_in_no_vocabulary():
+    """The words Claude may use must never grow to include these."""
+    forbidden = (
+        "not no never without active inactive insolvent bankrupt court case vat safe risk because over about by zero "
+        "nu fără activă inactivă insolventă faliment dosar tva sigură risc deoarece peste aproximativ zero minus"
+    ).split()
+    for vocabulary in VOCABULARY.values():
+        words = {word for phrase in vocabulary.nouns for word in phrase.split()}
+        words |= vocabulary.other | vocabulary.rise | vocabulary.fall
+        assert not words & set(forbidden)
 
 
 def test_every_flag_has_its_texts():

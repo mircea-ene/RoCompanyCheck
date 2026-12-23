@@ -2,12 +2,12 @@
 
 import unicodedata
 from datetime import date
-from typing import Literal
+from typing import Literal, NamedTuple
 
 Lang = Literal["ro", "en"]
 
-# `flag.<code>.title` and `flag.<code>.explanation` describe a flag. `summary.<code>` states it about one company:
-# every one of these must pass `summary.verify`.
+# `flag.<code>.title` and `flag.<code>.explanation` describe a flag. `summary.<code>` states it about one company.
+# Balance sheet values are filled in with their unit and year.
 TEXTS: dict[Lang, dict[str, str]] = {
     "en": {
         "flag.inactive_anaf.title": "Inactive at ANAF",
@@ -38,22 +38,44 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "flag.no_recent_balance_sheet.explanation": "ANAF has no balance sheet for the latest year "
         "that should be available by now.",
         "summary.inactive_anaf": "ANAF lists the company as inactive.",
-        "summary.inactive_anaf.since": "ANAF lists the company as inactive since {date}.",
+        "summary.inactive_anaf.since": "ANAF lists the company as inactive since {inactive_since}.",
         "summary.deregistered": "Official records show the company as deregistered.",
         "summary.not_vat_payer": "The company is not registered for VAT.",
         "summary.insolvency_status": "The trade registry lists an insolvency-related status: “{status}”.",
         "summary.dissolution_status": "The trade registry lists a dissolution or liquidation status: “{status}”.",
-        "summary.insolvency_case": "Insolvency cases on record with the company as debtor, matched by name: {count}. "
-        "The newest is case {number}, filed on {date}. Cases on record may already be closed or rejected.",
-        "summary.similar_name_insolvency": "Insolvency cases on record for debtors with a similar name: {count}. "
-        "They may concern a different company.",
-        "summary.negative_equity": "Total equity was negative at the end of {year}: {amount} lei.",
-        "summary.net_loss": "The company reported a net loss of {amount} lei for {year}.",
-        "summary.revenue_drop": "Net revenue fell from {before} lei in {year_before} to {after} lei in {year}.",
+        "summary.insolvency_case": "Insolvency cases on record with the company as debtor, matched by name: "
+        "{own_insolvency_count}. Cases on record may already be closed or rejected.",
+        "summary.insolvency_case.newest": "Insolvency cases on record with the company as debtor, matched by name: "
+        "{own_insolvency_count}. The newest is case {case_number}, filed on {case_date}. "
+        "Cases on record may already be closed or rejected.",
+        "summary.similar_name_insolvency": "Insolvency cases on record for debtors with a similar name: "
+        "{unclear_insolvency_count}. They may concern a different company.",
+        "summary.negative_equity": "Total equity was negative: {total_equity}.",
+        "summary.net_loss": "The company reported a net loss of {net_loss}.",
+        "summary.revenue_drop": "Net revenue fell from {before} to {after}.",
         "summary.no_recent_balance_sheet": "No recent balance sheet was found at ANAF.",
         "summary.no_recent_balance_sheet.year": "The newest balance sheet found at ANAF is for {year}, "
         "older than expected by now.",
-        "summary.no_flags": "No warning signs were found in the sources that could be checked.",
+        "summary.no_flags": "None of the automatic checks raised a flag.",
+        "summary.other_statuses": "The trade registry also lists the following, which did not raise a flag: "
+        "{statuses}.",
+        "summary.moved": "The trade registry lists both “{operating}” and “{deregistered}”, "
+        "as it does after a company moves to another county.",
+        "summary.failed": "These sources could not be checked: {sources}.",
+        "summary.partial": "These sources were checked only in part: {sources}.",
+        "quoted": "“{text}”",
+        "source.anaf_company": "ANAF company status",
+        "source.anaf_financials": "ANAF balance sheets",
+        "source.courts": "court cases",
+        "source.registry": "trade registry statuses",
+        "financial.net_revenue": "Net revenue was {value}.",
+        "financial.net_profit": "Net profit was {value}.",
+        "financial.net_loss": "Net loss was {value}.",
+        "financial.total_equity": "Total equity was {value}.",
+        "financial.total_debt": "Total debt was {value}.",
+        "financial.employees": "The company had {value}.",
+        "employee": "employee",
+        "employees": "employees",
     },
     "ro": {
         "flag.inactive_anaf.title": "Inactivă la ANAF",
@@ -85,37 +107,119 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "flag.no_recent_balance_sheet.explanation": "La ANAF nu există bilanț pentru cel mai recent an "
         "care ar trebui să fie deja disponibil.",
         "summary.inactive_anaf": "ANAF menționează compania ca inactivă.",
-        "summary.inactive_anaf.since": "ANAF menționează compania ca inactivă din {date}.",
+        "summary.inactive_anaf.since": "ANAF menționează compania ca inactivă din {inactive_since}.",
         "summary.deregistered": "Evidențele oficiale arată compania ca radiată.",
         "summary.not_vat_payer": "Compania nu este înregistrată în scopuri de TVA.",
         "summary.insolvency_status": "Registrul comerțului menționează o stare legată de insolvență: „{status}”.",
         "summary.dissolution_status": "Registrul comerțului menționează o stare de dizolvare sau lichidare: "
         "„{status}”.",
         "summary.insolvency_case": "Dosare de insolvență înregistrate cu compania ca debitor, identificate după nume: "
-        "{count}. Cel mai nou este dosarul {number}, din {date}. Dosarele înregistrate pot fi deja închise sau "
-        "respinse.",
+        "{own_insolvency_count}. Dosarele înregistrate pot fi deja închise sau respinse.",
+        "summary.insolvency_case.newest": "Dosare de insolvență înregistrate cu compania ca debitor, identificate "
+        "după nume: {own_insolvency_count}. Cel mai nou este dosarul {case_number}, din {case_date}. "
+        "Dosarele înregistrate pot fi deja închise sau respinse.",
         "summary.similar_name_insolvency": "Dosare de insolvență înregistrate pentru debitori cu nume similar: "
-        "{count}. Pot privi o altă companie.",
-        "summary.negative_equity": "Capitalurile proprii erau negative la sfârșitul anului {year}: {amount} lei.",
-        "summary.net_loss": "Compania a raportat o pierdere netă de {amount} lei pentru anul {year}.",
-        "summary.revenue_drop": "Cifra de afaceri netă a scăzut de la {before} lei în {year_before} "
-        "la {after} lei în {year}.",
+        "{unclear_insolvency_count}. Pot privi o altă companie.",
+        "summary.negative_equity": "Capitalurile proprii erau negative: {total_equity}.",
+        "summary.net_loss": "Compania a raportat o pierdere netă de {net_loss}.",
+        "summary.revenue_drop": "Cifra de afaceri netă a scăzut de la {before} la {after}.",
         "summary.no_recent_balance_sheet": "La ANAF nu a fost găsit un bilanț recent.",
         "summary.no_recent_balance_sheet.year": "Cel mai nou bilanț găsit la ANAF este pentru anul {year}, "
         "mai vechi decât era de așteptat.",
-        "summary.no_flags": "Nu au fost găsite semnale de avertizare în sursele care au putut fi verificate.",
+        "summary.no_flags": "Niciuna dintre verificările automate nu a ridicat un semnal.",
+        "summary.other_statuses": "Registrul comerțului mai menționează următoarele, care nu au ridicat un semnal: "
+        "{statuses}.",
+        "summary.moved": "Registrul comerțului menționează atât „{operating}”, cât și „{deregistered}”, "
+        "ca după mutarea unei companii în alt județ.",
+        "summary.failed": "Aceste surse nu au putut fi verificate: {sources}.",
+        "summary.partial": "Aceste surse au fost verificate doar parțial: {sources}.",
+        "quoted": "„{text}”",
+        "source.anaf_company": "starea companiei la ANAF",
+        "source.anaf_financials": "bilanțurile de la ANAF",
+        "source.courts": "dosarele din instanțe",
+        "source.registry": "stările de la registrul comerțului",
+        "financial.net_revenue": "Cifra de afaceri netă a fost de {value}.",
+        "financial.net_profit": "Profitul net a fost de {value}.",
+        "financial.net_loss": "Pierderea netă a fost de {value}.",
+        "financial.total_equity": "Capitalurile proprii au fost de {value}.",
+        "financial.total_debt": "Datoriile totale au fost de {value}.",
+        "financial.employees": "Compania a avut {value}.",
+        "employee": "salariat",
+        "employees": "salariați",
     },
 }
 
 
-def without_accents(text: str) -> str:
-    """The text without diacritics, whether they are written with a cedilla or a comma."""
-    return "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char))
+class Vocabulary(NamedTuple):
+    """The only words that Claude's sentences about the balance sheets may use, in lowercase."""
+
+    # The names of the figures and the fact key each one means.
+    nouns: dict[str, str]
+    # Words that say nothing about the company by themselves.
+    other: frozenset[str]
+    rise: frozenset[str]
+    fall: frozenset[str]
+    negative: frozenset[str]
+    # What stands before the earlier and the later figure of a comparison, and what always says an order.
+    earlier: tuple[str, ...]
+    later: tuple[str, ...]
+    order: str
+
+
+def _nouns(**names: str) -> dict[str, str]:
+    return {name.strip(): key for key, text in names.items() for name in text.split(",")}
+
+
+VOCABULARY: dict[Lang, Vocabulary] = {
+    "en": Vocabulary(
+        nouns=_nouns(
+            net_revenue="net revenue, net turnover",
+            net_profit="net profit",
+            net_loss="net loss",
+            total_equity="total equity, equity",
+            total_debt="total debt, total debts",
+            employees="number of employees, average number of employees",
+        ),
+        other=frozenset(
+            "the company company's its it had has reported recorded posted showed was were is stood amounted came "
+            "a an of at to in for and with while compared from against".split()
+        ),
+        rise=frozenset("rose rising increased increasing increase grew growing up".split()),
+        fall=frozenset("fell falling decreased decreasing decrease declined declining dropped down".split()),
+        negative=frozenset({"negative"}),
+        earlier=("from", "compared with", "compared to", "against"),
+        later=("to", "at", "of", "was", "were"),
+        order="from",
+    ),
+    "ro": Vocabulary(
+        nouns=_nouns(
+            net_revenue="cifra de afaceri netă, cifră de afaceri netă, cifrei de afaceri nete",
+            net_profit="profitul net, profit net, profitului net",
+            net_loss="pierderea netă, pierdere netă, pierderi nete, pierderii nete",
+            total_equity="capitalurile proprii, capitaluri proprii, capitalurile proprii totale, "
+            "capitaluri proprii totale, capitalurilor proprii",
+            total_debt="datoriile totale, datorii totale, datoriile, datorii, datoriilor totale",
+            employees="numărul de salariați, numărul mediu de salariați, numărul salariaților, numărul de angajați, "
+            "numărul mediu de angajați, numărul angajaților",
+        ),
+        other=frozenset(
+            "compania companiei societatea societății a au avut avea are aveau fost era erau este sunt fiind raportat "
+            "înregistrat ajuns ajungând ridicat situat s-a s-au se la de un o unei unui și iar cu în timp ce pentru "
+            "față comparativ".split()
+        ),
+        rise=frozenset("crescut creștere crescând majorat".split()),
+        fall=frozenset("scăzut scădere scăzând diminuat redus".split()),
+        negative=frozenset("negativ negativă negative".split()),
+        earlier=("de la", "față de", "comparativ cu"),
+        later=("la", "de", "fost", "era", "erau"),
+        order="de la",
+    ),
+}
 
 
 def fold(text: str) -> str:
     """Reduce to lowercase without diacritics, for comparisons."""
-    return without_accents(text).casefold()
+    return "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char)).casefold()
 
 
 def format_amount(amount: int, lang: Lang) -> str:

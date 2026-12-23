@@ -18,6 +18,17 @@ _BALANCE_SHEET_MONTH = 10
 _SEVERITIES = ("serious", "warning", "info")
 
 
+def facts_by_id(results: list[SourceResult]) -> dict[str, Fact]:
+    """The facts that can be used: from sources that did not fail, and with a value."""
+    return {
+        fact.id: fact
+        for result in results
+        if result.status != "failed"
+        for fact in result.facts
+        if fact.value is not None
+    }
+
+
 def _years_before(day: date, years: int) -> date:
     try:
         return day.replace(year=day.year - years)
@@ -122,7 +133,7 @@ def _missing_balance_sheet(facts: dict[str, Fact], years: dict[int, dict[str, Fa
 
 def evaluate(results: list[SourceResult], today: date) -> list[Flag]:
     """Return the flags that the facts support, the most serious first. Failed sources support none."""
-    facts = {fact.id: fact for result in results if result.status != "failed" for fact in result.facts}
+    facts = facts_by_id(results)
     years = _figures(facts)
     deregistration = _deregistration_ids(facts)
 

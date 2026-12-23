@@ -196,6 +196,19 @@ def test_missing_facts_raise_no_flags():
     assert codes() == {}
 
 
+def test_empty_values_raise_no_flags():
+    results = [
+        company(registration_status=None, registration_date=None, vat_payer=None, inactive=None),
+        financials({2024: dict.fromkeys(HEALTHY_YEAR), 2025: dict.fromkeys(HEALTHY_YEAR)}),
+        financials({2025: {"employees": 1}}),
+        courts(own_case("2025-01-01") | {"insolvency": None, "date": None}, unclear_insolvencies=None),
+        registry((None, None)),
+    ]
+    assert codes(*results) == {}
+    # The case is still on record when only its date is missing.
+    assert codes(courts(own_case("2025-01-01") | {"date": None})) == {"insolvency_case": "warning"}
+
+
 def test_order_and_evidence():
     results = [
         company(vat_payer=False, inactive=True),
