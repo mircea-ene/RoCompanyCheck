@@ -39,36 +39,62 @@ _NAME_FORM = re.compile(r" (SRL D|SRL|SA|SNC|SCS|SCA|RA)$")
 _PARTY_SUFFIX = re.compile(
     r"((SOCIETATE )?IN (JUDICIAL )?(INSOLVENTA|FALIMENT|REORGANIZARE|LICHIDARE|PROCEDURA)|PRIN)\b"
 )
+# The company's own status at the end of its name as written, once diacritics are gone.
+_OWN_STATUS = re.compile(
+    r"[\s,(\-\u2013\u2014]+(SOCIETATE\s+)?IN\s+(JUDICIAL\s+)?(INSOLVENTA|INSOLVENCY|FALIMENT|REORGANIZARE|LICHIDARE|PROCEDURA)"
+    r"(\s+(DE|INSOLVENTA|REORGANIZARE|FALIMENT|JUDICIARA|SIMPLIFICATA|GENERALA))*[\s).]*$",
+    re.IGNORECASE,
+)
+_QUOTES = re.compile("''|[\"\u201c\u201d\u201e\u00ab\u00bb]")
 # Matched against names as written, to build the search term.
 _WRITTEN_PREFIX = re.compile(r"^\W*S\.?\s*C\b\.?", re.IGNORECASE)
 _WRITTEN_FORM = re.compile(
-    r"(^|[\s,]+)(S\.?\s?R\.?\s?L\.?(\s?-\s?D)?|S\.?\s?A\.?|S\.?N\.?C\.?|S\.?C\.?S\.?|S\.?C\.?A\.?|R\.?A\.?"
+    r"(^|[\s,]+)(S\.?\s?R\.?\s?L\.?(\s?-\s?D)?|S\.?\s?A\.?|S\.?\s?N\.?\s?C\.?|S\.?\s?C\.?\s?S\.?|S\.?\s?C\.?\s?A\.?|R\.?\s?A\.?"
     r"|SOCIETATEA? CU R[AĂ]SPUNDERE LIMITAT[AĂ]|SOCIETATEA? PE AC[TŢȚ]IUNI)\s*$",
     re.IGNORECASE,
 )
-# What a search or its answer can fail with. SyntaxError is what the XML parser raises.
-_FAILURES = (httpx.HTTPError, ValueError, SyntaxError)
+# Words that may stand with "debtor" in the debtor's own role. "Creditor al debitorului" is not one.
+_DEBTOR = frozenset({"DEBITOR", "DEBITOARE"})
+_PROCEDURAL = frozenset("INTIMAT APELANT RECURENT CONTESTATOR PETENT REVIZUENT INTERVENIENT PARAT RECLAMANT".split())
+# What a search or its answer can fail with.
+_FAILURES = (httpx.HTTPError, ValueError)
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass
+class _Record:
+    """One case as the service sends it, without its free text."""
+
+    number: str
+    court: str
+    day: date
+    category: str
+    stage: str
+    insolvency: bool
+    # Each party's normalized name and role. Only the company's own role may be published.
+    parties: list[tuple[str, str]]
+
+
+@dataclass
 class _Case:
+    """The company's case at one court, from all its records."""
+
     number: str
     court: str
     day: date
     category: str
     stage: str
     roles: list[str]
-    insolvency: bool
-
-    @property
-    def own_insolvency(self) -> bool:
-        return self.insolvency and any(map(_is_debtor, self.roles))
+    insolvency: bool = False
+    # One record shows both an insolvency and the company as the debtor.
+    own_insolvency: bool = False
 
 
 def _is_debtor(role: str) -> bool:
-    return "DEBITOR" in _fold(role)
+    # What follows "prin" says who acts for the party.
+    words = set(re.findall(r"\w+", _fold(role).partition(" PRIN ")[0]))
+    return bool(words & _DEBTOR) and words <= _DEBTOR | _PROCEDURAL
 
 
 def _today() -> date:
@@ -83,9 +109,20 @@ def _fold(text: str) -> str:
 def normalize_name(name: str) -> str:
     """Reduce the spellings of one company's name to the same text."""
     text = " ".join(re.findall(r"[^\W_]+", _fold(name)))
+    # First, so that "S.C. A.B." is not read as the legal form "S.C.A.".
+    text = re.sub(r"^(S C|SC)\b ?", "", text)
     text = re.sub(r"\bSOCIETATEA? CU RASPUNDERE LIMITATA\b|\bS R L\b", "SRL", text)
     text = re.sub(r"\bSOCIETATEA? PE ACTIUNI\b|\bS A\b", "SA", text)
-    return re.sub(r"^(S C|SC)\b ?", "", text)
+    return re.sub(r"\b(S N C|S C S|S C A|R A)\b", lambda form: form[0].replace(" ", ""), text)
+
+
+def _without_status(company_name: str) -> str:
+    """The name as written, without quotes and without a status such as "- in insolventa" at its end."""
+    name = " ".join(_QUOTES.sub(" ", unicodedata.normalize("NFC", company_name)).split())
+    # One character for one, so that a position in the folded name is the same position in the name.
+    plain = "".join(_fold(char)[:1] or char for char in name)
+    status = _OWN_STATUS.search(plain)
+    return name[: status.start()] if status else name
 
 
 def _search_term(company_name: str) -> str:
@@ -106,13 +143,13 @@ def _is_company(party: str, company: str) -> bool:
 def _is_unclear(party: str, company: str) -> bool:
     """Whether a normalized party name may be the company, though it is not one `_is_company` accepts.
 
-    Either the company's name without its legal form, or its name and form followed by other words,
-    such as a place.
+    Either the company's name without its legal form, possibly followed by a status, or its name and
+    form followed by other words, such as a place.
     """
     if _is_company(party, company):
         return False
     bare = _NAME_FORM.sub("", company)
-    if party == bare:
+    if bare != company and _is_company(party, bare):
         return True
     # "SRL D" is another legal form, not "SRL" followed by a word.
     return bare != company and party.startswith(f"{company} ") and not f"{party} ".startswith(f"{company} D ")
@@ -141,8 +178,38 @@ def _text(element: Element, tag: str) -> str:
     return (element.findtext(f"{{{_NAMESPACE}}}{tag}") or "").strip()
 
 
-def _dossiers(body: bytes) -> list[Element]:
-    response = ElementTree.fromstring(body).find(f".//{{{_NAMESPACE}}}CautareDosareResponse")
+def _record(dossier: Element) -> _Record:
+    number, court = _text(dossier, "numar"), _text(dossier, "institutie")
+    if not number or not court:
+        raise ValueError("a case has no number or court")
+    parties = [
+        (normalize_name(_text(party, "nume")), _text(party, "calitateParte"))
+        for party in dossier.iterfind(f"{{{_NAMESPACE}}}parti/{{{_NAMESPACE}}}DosarParte")
+    ]
+    # Every case seen live has parties: without them the company could not be found in it.
+    if not parties:
+        raise ValueError("a case has no parties")
+    category = _text(dossier, "categorieCazNume")
+    # The subject is free text that can name people, so it is only searched, never kept.
+    about = _fold(f"{category} {_text(dossier, 'obiect')}")
+    return _Record(
+        number=number,
+        court=court,
+        day=date.fromisoformat(_text(dossier, "data")[:10]),
+        category=category,
+        stage=_text(dossier, "stadiuProcesualNume"),
+        insolvency="FALIMENT" in about or "INSOLVENT" in about,
+        parties=parties,
+    )
+
+
+def _records(body: bytes) -> list[_Record]:
+    try:
+        root = ElementTree.fromstring(body)
+    # The parser raises more than its own error, such as LookupError for an unknown encoding.
+    except Exception as error:
+        raise ValueError("the answer is not readable XML") from error
+    response = root.find(f".//{{{_NAMESPACE}}}CautareDosareResponse")
     if response is None:
         raise ValueError("not an answer to the search")
     # With no matching case the response is empty, without even a result element.
@@ -151,18 +218,12 @@ def _dossiers(body: bytes) -> list[Element]:
         if len(response):
             raise ValueError("the answer has no result")
         return []
-    return result.findall(f"{{{_NAMESPACE}}}Dosar")
+    if any(child.tag != f"{{{_NAMESPACE}}}Dosar" for child in result):
+        raise ValueError("the result holds something else than cases")
+    return [_record(dossier) for dossier in result]
 
 
-def _parties(dossier: Element) -> list[tuple[str, str]]:
-    """Each party's normalized name and role. Only the company's own role may be published."""
-    return [
-        (normalize_name(_text(party, "nume")), _text(party, "calitateParte"))
-        for party in dossier.iter(f"{{{_NAMESPACE}}}DosarParte")
-    ]
-
-
-def _matched_cases(dossiers: list[Element], company: str, since: date) -> tuple[list[_Case], int, int]:
+def _matched_cases(records: list[_Record], company: str, since: date) -> tuple[list[_Case], int, int]:
     """The company's cases, and counts of other cases that only may be its own.
 
     A matched case older than `since` is kept only if it is the company's own insolvency.
@@ -172,38 +233,32 @@ def _matched_cases(dossiers: list[Element], company: str, since: date) -> tuple[
     cases: dict[tuple[str, str], _Case] = {}
     unclear: set[tuple[str, str]] = set()
     unclear_insolvencies: set[tuple[str, str]] = set()
-    for dossier in dossiers:
-        number, court = _text(dossier, "numar"), _text(dossier, "institutie")
-        day = date.fromisoformat(_text(dossier, "data")[:10])
-        if not number or not court:
-            raise ValueError("a case has no number or court")
-        parties = _parties(dossier)
-        category = _text(dossier, "categorieCazNume")
-        # The subject is free text that can name people, so it is only searched, never kept.
-        about = _fold(f"{category} {_text(dossier, 'obiect')}")
-        insolvency = "FALIMENT" in about or "INSOLVENT" in about
-        roles = [role for name, role in parties if _is_company(name, company)]
+    for record in records:
+        key = (record.number, record.court)
+        roles = [role for name, role in record.parties if _is_company(name, company)]
         if not roles:
-            unclear_roles = [role for name, role in parties if _is_unclear(name, company)]
-            if unclear_roles and day >= since:
-                unclear.add((number, court))
-            if insolvency and any(_is_debtor(role) for role in unclear_roles):
-                unclear_insolvencies.add((number, court))
+            unclear_roles = [role for name, role in record.parties if _is_unclear(name, company)]
+            if unclear_roles and record.day >= since:
+                unclear.add(key)
+            if record.insolvency and any(map(_is_debtor, unclear_roles)):
+                unclear_insolvencies.add(key)
             continue
         case = cases.setdefault(
-            (number, court),
+            key,
             _Case(
-                number=number,
-                court=court,
-                day=day,
-                category=category,
-                stage=_text(dossier, "stadiuProcesualNume"),
+                number=record.number,
+                court=record.court,
+                day=record.day,
+                category=record.category,
+                stage=record.stage,
                 roles=[],
-                insolvency=False,
             ),
         )
+        if record.day > case.day:
+            case.day, case.category, case.stage = record.day, record.category, record.stage
         case.roles = list(dict.fromkeys([*case.roles, *filter(None, roles)]))
-        case.insolvency |= insolvency
+        case.insolvency |= record.insolvency
+        case.own_insolvency |= record.insolvency and any(map(_is_debtor, roles))
     kept = [case for case in cases.values() if case.own_insolvency or case.day >= since]
     # Own insolvency cases first, then the newest.
     kept.sort(key=lambda case: (case.own_insolvency, case.day), reverse=True)
@@ -249,7 +304,7 @@ def _facts(cases: list[_Case], unclear: int, unclear_insolvencies: int, since: d
 
 async def _search(
     client: httpx.AsyncClient, term: str, seconds: float, window: tuple[date, str] | None = None
-) -> list[Element]:
+) -> list[_Record]:
     body = await request(
         client,
         "POST",
@@ -260,7 +315,7 @@ async def _search(
         content=_soap_request(term, window),
         headers={"Content-Type": "text/xml; charset=utf-8", "SOAPAction": f'"{_NAMESPACE}/CautareDosare"'},
     )
-    return _dossiers(body)
+    return _records(body)
 
 
 def _is_too_slow(error: Exception) -> bool:
@@ -270,14 +325,14 @@ def _is_too_slow(error: Exception) -> bool:
     return isinstance(error, httpx.TimeoutException)
 
 
-async def _search_months(client: httpx.AsyncClient, term: str, today: date) -> tuple[list[Element], bool]:
+async def _search_months(client: httpx.AsyncClient, term: str, today: date) -> tuple[list[_Record], bool]:
     """Search the last months one at a time. Return the cases found and whether any month was answered."""
     # Neighbouring windows share a day so that nothing falls between them; cases found twice are merged later.
     edges = [_months_before(today, months) for months in range(_WINDOW_MONTHS, -1, -1)]
     stops = [f"{edge}T00:00:00" for edge in edges[1:-1]] + [f"{today}T23:59:59"]
     slots = asyncio.Semaphore(_WINDOWS_AT_ONCE)
 
-    async def search(start: date, stop: str) -> list[Element] | None:
+    async def search(start: date, stop: str) -> list[_Record] | None:
         async with slots:
             try:
                 return await _search(client, term, _WINDOW_TIMEOUT_SECONDS, (start, stop))
@@ -289,7 +344,7 @@ async def _search_months(client: httpx.AsyncClient, term: str, today: date) -> t
     async with asyncio.TaskGroup() as group:
         tasks = [group.create_task(search(start, stop)) for start, stop in zip(edges, stops, strict=False)]
     answers = [task.result() for task in tasks]
-    return [dossier for answer in answers if answer for dossier in answer], any(a is not None for a in answers)
+    return [record for answer in answers if answer for record in answer], any(a is not None for a in answers)
 
 
 async def fetch_cases(client: httpx.AsyncClient, company_name: str) -> SourceResult:
@@ -301,25 +356,26 @@ async def fetch_cases(client: httpx.AsyncClient, company_name: str) -> SourceRes
     today = _today()
     failed = SourceResult(source=_SOURCE, status="failed", facts=[])
     try:
-        term = _search_term(company_name)
+        name = _without_status(company_name)
+        term = _search_term(name)
         if not term:
             raise ValueError("there is no name to search for")
         try:
-            dossiers = await _search(client, term, _TIMEOUT_SECONDS)
+            records = await _search(client, term, _TIMEOUT_SECONDS)
             since = _months_before(today, _YEARS * 12)
-            partial = len(dossiers) >= _CAP
+            partial = len(records) >= _CAP
         except httpx.HTTPError as error:
             if not _is_too_slow(error):
                 raise
             log_failure(logger, _SOURCE, error)
-            dossiers, answered = await _search_months(client, term, today)
+            records, answered = await _search_months(client, term, today)
             if not answered:
                 return failed
             # Accepted gap: own insolvency cases filed before this are missed, unlike in the undated search.
             # `partial` and `searched_from` say that the period is shorter.
             since = _months_before(today, _WINDOW_MONTHS)
             partial = True
-        cases, unclear, unclear_insolvencies = _matched_cases(dossiers, normalize_name(company_name), since)
+        cases, unclear, unclear_insolvencies = _matched_cases(records, normalize_name(name), since)
     except _FAILURES as error:
         log_failure(logger, _SOURCE, error)
         return failed

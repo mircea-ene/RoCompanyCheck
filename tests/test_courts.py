@@ -314,8 +314,8 @@ async def test_transient_failure_is_retried_once(failure):
 
 
 async def test_retry_can_succeed():
-    result, _ = await fetch(524, answer())
-    assert result.status == "ok"
+    result, requests = await fetch(500, answer())
+    assert (result.status, result.partial, len(requests)) == ("ok", False, 2)
 
 
 async def test_cancellation_passes_through():
@@ -524,3 +524,157 @@ async def test_a_matched_case_is_never_unclear():
     got = values(result)
     assert (got["case_count"], got["own_insolvency_count"], got["case_insolvency.1"]) == (1, 0, "other")
     assert (got["unclear_match_count"], got["unclear_insolvency_count"]) == (0, 0)
+
+
+def term_of(request: httpx.Request) -> str:
+    return ElementTree.fromstring(request.content).findtext(".//{portalquery.just.ro}numeParte")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ALFA SRL - ÎN INSOLVENŢĂ",
+        "ALFA SRL ÎN INSOLVENȚĂ",
+        "ALFA SRL (în reorganizare judiciară)",
+        "ALFA SRL - societate în insolvenţă",
+        "ALFA SRL IN FALIMENT",
+        "ALFA SRL - în procedură de insolvenţă",
+        "ALFA SRL, in lichidare",
+        'S.C. "ALFA" S.R.L.',
+        "SC „ALFA” SRL",
+        '"ALFA SRL"',
+        "S.C. ''ALFA'' S.R.L. - in insolventa",
+    ],
+)
+async def test_status_and_quotes_in_the_company_name_are_left_out(name):
+    result, [request] = await fetch(answer(case()), name=name)
+    assert term_of(request) == "ALFA"
+    assert values(result)["case_count"] == 1
+
+
+@pytest.mark.parametrize("form", ["SNC", "SCS", "SCA", "RA"])
+@pytest.mark.parametrize("separator", [".", ". "])
+async def test_dotted_legal_forms_are_the_same_company(form, separator):
+    dotted = separator.join(form) + "."
+    assert normalize_name(f"S.C. ALFA {dotted}") == f"ALFA {form}"
+    result, [request] = await fetch(answer(case(parties=[(f"ALFA {form}", "Reclamant")])), name=f"ALFA {dotted}")
+    assert term_of(request) == "ALFA"
+    assert values(result)["case_count"] == 1
+
+
+def test_sc_before_initials_is_not_read_as_a_legal_form():
+    assert normalize_name("S.C. A.B. SRL") == normalize_name("A.B. SRL")
+
+
+BAD_ENCODING = '<?xml version="1.0" encoding="no-such-encoding"?><a/>'
+
+
+async def test_unknown_encoding_fails():
+    result, _ = await fetch(BAD_ENCODING)
+    assert result.status == "failed"
+
+
+async def test_unknown_encoding_in_every_window_fails():
+    result, _ = await fetch_large(lambda start: BAD_ENCODING)
+    assert result.status == "failed"
+
+
+async def test_unknown_encoding_in_one_window_leaves_the_others():
+    result, _ = await fetch_large(lambda start: BAD_ENCODING if start.startswith("2025") else answer(case(start)))
+    assert (result.status, values(result)["case_count"]) == ("ok", 11)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        answer("<Other />"),
+        answer(case(), "<Other />"),
+        answer("some<Error>text</Error>"),
+        answer(case().replace("parti>", "other>")),
+        answer(case(parties=[])),
+    ],
+)
+async def test_unexpected_structure_fails(body):
+    result, _ = await fetch(body)
+    assert (result.status, result.facts) == ("failed", [])
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        case().replace("<data>2026-01-01T00:00:00</data>", ""),
+        case(day="soon"),
+        case(number=""),
+        case(court=""),
+        case(parties=[]),
+    ],
+)
+async def test_a_bad_record_fails_only_its_window(broken):
+    result, _ = await fetch_large(lambda start: answer(broken) if start.startswith("2025") else answer(case(start)))
+    assert (result.status, result.partial) == ("ok", True)
+    assert values(result)["case_count"] == 11
+
+
+@pytest.mark.parametrize(
+    "role",
+    [
+        "Debitor",
+        "Debitoare",
+        "DEBITOR",
+        "Intimat debitoare",
+        "Intimat DEBITOR",
+        "Apelant Debitor",
+        "Recurent Debitor",
+        "Contestator Debitor",
+        "Debitor Debitor",
+        "Debitor prin administrator special",
+    ],
+)
+async def test_debtor_roles(role):
+    result, _ = await fetch(answer(case(category="Faliment", parties=[("ALFA SRL", role)])))
+    assert values(result)["case_insolvency.1"] == "own"
+    unclear, _ = await fetch(answer(case(category="Faliment", parties=[("ALFA SRL CLUJ", role)])))
+    assert values(unclear)["unclear_insolvency_count"] == 1
+
+
+@pytest.mark.parametrize(
+    "role",
+    [
+        "Codebitor",
+        "Creditor al debitorului",
+        "Administrator judiciar al debitorului",
+        "Lichidator debitoare",
+        "Debitor COMITETUL CREDITORILOR",
+        "Intimat",
+    ],
+)
+async def test_other_roles_are_not_the_debtor(role):
+    result, _ = await fetch(answer(case(category="Faliment", parties=[("ALFA SRL", role)])))
+    assert values(result)["case_insolvency.1"] == "other"
+    unclear, _ = await fetch(answer(case(category="Faliment", parties=[("ALFA SRL CLUJ", role)])))
+    assert values(unclear)["unclear_insolvency_count"] == 0
+
+
+async def test_insolvency_and_debtor_role_from_different_records_are_not_own():
+    result, _ = await fetch(
+        answer(
+            case(category="Faliment", parties=[("ALFA SRL", "Creditor")]),
+            case(parties=[("ALFA SRL", "Debitor")]),
+        )
+    )
+    assert (values(result)["own_insolvency_count"], values(result)["case_insolvency.1"]) == (0, "other")
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+async def test_the_newest_record_gives_the_date_and_stage(newest_first):
+    old = case(day="2009-01-01")
+    new = case(day="2026-05-05").replace(">Fond<", ">Apel<")
+    result, _ = await fetch(answer(*((new, old) if newest_first else (old, new))))
+    got = values(result)
+    assert (got["case_count"], got["case_date.1"], got["case_stage.1"]) == (1, "2026-05-05", "Apel")
+
+
+@pytest.mark.parametrize("party", ["ALFA - în faliment", "ALFA IN INSOLVENTA", "ALFA prin lichidator BETA SPRL"])
+async def test_name_without_form_but_with_status_is_unclear(party):
+    result, _ = await fetch(answer(case(category="Faliment", parties=[(party, "Debitor")])))
+    assert values(result) == NO_CASES | {"unclear_match_count": 1, "unclear_insolvency_count": 1}
