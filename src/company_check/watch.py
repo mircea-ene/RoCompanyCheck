@@ -97,7 +97,7 @@ def _new_cases(before: Report, after: Report) -> list[Change]:
     return [
         Change("new_case", (number, court, case["case_category"], case["case_date"]))
         for (number, court), case in found.items()
-        if (number, court) not in known and (case["case_insolvency"] == "own" or str(case["case_date"]) >= oldest)
+        if (number, court) not in known and (case["case_insolvency"] == "own" or str(case["case_date"]) > oldest)
     ]
 
 

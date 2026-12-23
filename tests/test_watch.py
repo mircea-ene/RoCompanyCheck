@@ -115,7 +115,9 @@ def test_an_old_case_that_enters_a_cut_list_is_not_new():
     old = make(healthy_results(courts=cut))
     entering = creditor_case("2024-01-01") | {"number": "8/3/2024"}
     filed = creditor_case("2026-12-23") | {"number": "9/3/2026"}
-    new = make(healthy_results(courts=courts(filed, *listed[:2], entering)))
+    # The service may give cases of the same day in another order, so one of those at the cut can change places.
+    tied = creditor_case("2025-05-05") | {"number": "10/3/2025"}
+    new = make(healthy_results(courts=courts(filed, *listed[:2], entering, tied)))
 
     assert [c.values[0] for c in diff_reports(old, new)] == ["9/3/2026"]
 
