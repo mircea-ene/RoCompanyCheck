@@ -460,6 +460,13 @@ async def test_all_years_failed():
     assert (result.status, result.facts) == ("failed", [])
 
 
+async def test_a_failed_year_without_any_figure_is_failed_not_empty():
+    handler = replies(500, 500, load("anaf_bilant_no_figures"))
+    result = await financials(handler, [2023, 2030])
+
+    assert (result.status, result.partial, result.facts) == ("failed", False, [])
+
+
 @pytest.mark.parametrize(
     "body",
     [

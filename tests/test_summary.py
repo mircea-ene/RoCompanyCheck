@@ -203,6 +203,8 @@ def test_profit_and_loss_need_an_amount():
         ("ro", "Capitalurile proprii au fost negative, de {A}, {B}."),
         ("ro", "Capitalurile proprii au fost negative, crescând de la {A} la {B}."),
         ("ro", "Capitalurile proprii negative au crescut de la {A} la {B}."),
+        ("en", "Total equity was negative, rising from {A} and total equity to {B}."),
+        ("ro", "Capitalurile proprii au fost negative, crescând de la {A} și capitaluri proprii la {B}."),
         (
             "ro",
             "Capitalurile proprii au fost negative, de {A} și de {B}, iar datoriile totale au fost de "
@@ -645,6 +647,20 @@ def test_failed_partial_and_missing_sources_are_named(lang):
     assert name["courts"] not in partial
     for source in name.values():
         assert not any(source in text for text in summary_texts(healthy(), lang))
+
+
+def test_figures_are_written_by_code_when_every_verified_sentence_repeats_a_flag():
+    year = HEALTHY_YEAR | {"net_profit": 0, "net_loss": 812_400}
+    results = [company(), financials({2025: year}), courts(), registry((1048, "funcțiune"))]
+    written, problems = verify(
+        [expand("The company reported a net loss of {net_loss.2025}.")], all_facts(results), "en"
+    )
+    assert not problems
+
+    texts = summary_texts(results, financial=written)
+
+    assert "Total debt was 90,000 lei (2025)." in texts
+    assert sum("812,400 lei (2025)" in text for text in texts) == 1
 
 
 def test_without_any_source_no_check_is_claimed():

@@ -257,11 +257,12 @@ async def fetch_financials(client: httpx.AsyncClient, cui: int, years: list[int]
             log_failure(logger, _FINANCIALS_SOURCE, error)
             failures += 1
 
-    if years and failures == len(years):
+    # Without a single figure, a year that failed could be the one that has them.
+    if failures and not facts:
         return SourceResult(source=_FINANCIALS_SOURCE, status="failed", facts=[])
     return SourceResult(
         source=_FINANCIALS_SOURCE,
-        status="ok" if facts or failures else "not_found",
+        status="ok" if facts else "not_found",
         facts=facts,
         partial=failures > 0,
         url=answered,

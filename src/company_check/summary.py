@@ -179,13 +179,15 @@ def _tokens(text: str, lang: Lang) -> tuple[list[tuple[str, str]], list[str]]:
 
 def _check_names(tokens: list[tuple[str, str]], facts: dict[str, Fact], words: Vocabulary) -> str | None:
     """Check that each figure stands after its own name, that each name has a figure, and what is called negative."""
-    name, waiting, negative = None, False, False
+    name, waiting = None, False
+    # The keys of the figures whose name got a word for a value below 0, anywhere in the sentence.
+    negative: set[str] = set()
     all_negative = all(facts[text].value < 0 for kind, text in tokens if kind == "fact")
     for kind, text in tokens:
         if kind == "noun":
             if waiting:
                 break
-            name, waiting, negative = words.nouns[text], True, False
+            name, waiting = words.nouns[text], True
         elif kind == "fact":
             key = facts[text].key
             waiting = False
@@ -193,15 +195,19 @@ def _check_names(tokens: list[tuple[str, str]], facts: dict[str, Fact], words: V
                 return f"{{{text}}} must come right after its own name"
             if _says_nothing(facts[text]):
                 return f"{{{text}}} is 0, so there is none to report"
-            if negative and facts[text].value >= 0:
-                return f"{{{text}}} is not below 0"
         elif text in words.negative:
             # Between a name and its figure the word is about every figure up to the next name. Elsewhere, such as
             # before a name, it could be about any figure in the sentence.
             if not waiting and not all_negative:
                 return f"'{text}' must stand between the name and the placeholder of a figure below 0"
-            negative = True
-    return "each name of a figure needs its own placeholder before the next name" if waiting else None
+            if name:
+                negative.add(name)
+    if waiting:
+        return "each name of a figure needs its own placeholder before the next name"
+    for kind, text in tokens:
+        if kind == "fact" and facts[text].key in negative and facts[text].value >= 0:
+            return f"{{{text}}} is not below 0"
+    return None
 
 
 def _check_comparison(tokens: list[tuple[str, str]], facts: dict[str, Fact], words: Vocabulary) -> str | None:
@@ -393,8 +399,8 @@ def template_summary(
 ) -> list[Sentence]:
     """Return the whole summary: what code says about flags, statuses and sources, then the figures.
 
-    `financial` are the sentences that `verify` kept. Without any, code writes the newest figures. One that says no
-    more than the figures a flag sentence already gave is left out.
+    `financial` are the sentences that `verify` kept. One that says no more than the figures a flag sentence already
+    gave is left out. If none is left, code writes the newest figures, leaving out the same ones.
     """
     facts = facts_by_id(results)
     sentences = [sentence for flag in flags for sentence in _flag_sentences(flag, facts, lang)]
@@ -403,5 +409,8 @@ def template_summary(
     sentences += _other_statuses(facts, flags, lang)
     sentences += _source_gaps(results, lang)
     stated = {fact_id for flag in flags if flag.code in _FLAGS_WITH_FIGURES for fact_id in flag.fact_ids}
-    figures = list(financial) or _newest_figures(facts, lang)
-    return sentences + [sentence for sentence in figures if not set(sentence.fact_ids) <= stated]
+
+    def unsaid(figures: Sequence[Sentence]) -> list[Sentence]:
+        return [sentence for sentence in figures if not set(sentence.fact_ids) <= stated]
+
+    return sentences + (unsaid(financial) or unsaid(_newest_figures(facts, lang)))
