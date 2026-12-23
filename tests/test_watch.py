@@ -1,0 +1,426 @@
+import asyncio
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.methods import SendMessage
+from facts import HEALTHY_YEAR, TODAY, company, courts, creditor_case, financials, own_case, registry
+from fakes import CUI, NOW, RISE, fake_bot, settings
+
+from company_check import db, messages, report, watch
+from company_check.models import Company, Report, SourceResult
+from company_check.rules import evaluate
+from company_check.watch import Change, diff_reports, run_watch_cycle
+
+NEXT_SLOT = datetime(2026, 12, 24, 7, tzinfo=UTC)  # 09:00 in Romania
+
+
+def healthy_results(**changed) -> list[SourceResult]:
+    results = {
+        "anaf_company": company(),
+        "anaf_financials": financials({2024: HEALTHY_YEAR, 2025: HEALTHY_YEAR}),
+        "courts": courts(),
+        "registry": registry((1048, "funcțiune")),
+    } | changed
+    return list(results.values())
+
+
+def make(results=None, name="EXEMPLU SRL", created_at=NOW) -> Report:
+    results = results or healthy_results()
+    return Report(
+        company=Company(cui=CUI, name=name, reg_no="J40/1/1997", is_legal_entity=True),
+        results=results,
+        flags=evaluate(results, created_at.date()),
+        sentences=[],
+        created_at=created_at,
+    )
+
+
+def failed(source) -> SourceResult:
+    return SourceResult(source=source, status="failed", facts=[])
+
+
+def kinds(changes: list[Change]) -> list[tuple]:
+    return [(change.kind, *change.values) for change in changes]
+
+
+# --- What counts as a change ---
+
+
+def test_retrieval_dates_wording_and_order_are_not_changes():
+    old = make(healthy_results(courts=courts(own_case("2025-05-05"), creditor_case())))
+    results = healthy_results(courts=courts(creditor_case(), own_case("2025-05-05")))
+    later = [
+        r.model_copy(update={"facts": [f.model_copy(update={"retrieved_at": NEXT_SLOT}) for f in r.facts[::-1]]})
+        for r in results
+    ]
+    new = make(later, created_at=NEXT_SLOT)
+
+    assert diff_reports(old, new) == []
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [
+        failed("courts"),
+        courts(own_case("2025-05-05"), partial=True),
+    ],
+)
+def test_a_source_that_failed_or_was_partial_is_compared_when_it_can_be_checked_again(gap):
+    old = make(healthy_results(courts=courts(creditor_case())))
+    gapped = make(healthy_results(courts=gap))
+
+    assert diff_reports(old, gapped) == []
+    baseline = watch.merge(old, gapped)[1]
+    again = make(healthy_results(courts=courts(creditor_case(), own_case("2025-05-05"))))
+    changes = kinds(diff_reports(baseline, again))
+    assert ("flag_raised", "insolvency_case") in changes
+    assert [c for c in changes if c[0] == "new_case"] == [
+        ("new_case", "1234/3/2025", "TribunalulBUCURESTI", "Faliment", "2025-05-05")
+    ]
+    assert diff_reports(watch.merge(baseline, again)[1], again) == []
+
+
+def test_a_source_that_the_baseline_lacks_is_taken_over_without_a_message():
+    old = make(healthy_results(registry=failed("registry"), courts=failed("courts")))
+    new = make(healthy_results(registry=registry((1070, "insolvență")), courts=courts(own_case("2025-05-05"))))
+
+    assert diff_reports(old, new) == []
+    assert diff_reports(watch.merge(old, new)[1], new) == []
+
+
+def test_flags_raised_and_cleared():
+    loss = HEALTHY_YEAR | {"net_profit": 0, "net_loss": 5}
+    old = make(healthy_results(anaf_financials=financials({2025: loss})))
+    new = make(healthy_results(anaf_financials=financials({2025: HEALTHY_YEAR | {"total_equity": -1}})))
+
+    assert kinds(diff_reports(old, new)) == [("flag_raised", "negative_equity"), ("flag_cleared", "net_loss")]
+
+
+def test_a_new_case_is_known_by_its_number_and_court():
+    old = make(healthy_results(courts=courts(creditor_case())))
+    elsewhere = creditor_case() | {"court": "TribunalulIASI"}
+    new = make(healthy_results(courts=courts(elsewhere, creditor_case())))
+
+    assert kinds(diff_reports(old, new)) == [("new_case", "77/3/2025", "TribunalulIASI", "Faliment", "2025-05-05")]
+
+
+def test_an_old_case_that_enters_a_cut_list_is_not_new():
+    listed = [creditor_case("2025-05-05") | {"number": f"{n}/3/2025"} for n in range(3)]
+    cut = courts(*listed)
+    cut = cut.model_copy(
+        update={"facts": [f.model_copy(update={"value": 30}) if f.key == "case_count" else f for f in cut.facts]}
+    )
+    old = make(healthy_results(courts=cut))
+    entering = creditor_case("2024-01-01") | {"number": "8/3/2024"}
+    filed = creditor_case("2026-12-23") | {"number": "9/3/2026"}
+    new = make(healthy_results(courts=courts(filed, *listed[:2], entering)))
+
+    assert [c.values[0] for c in diff_reports(old, new)] == ["9/3/2026"]
+
+
+def test_registry_statuses():
+    old = make(healthy_results(registry=registry((1048, "funcțiune"), (9001, "veche"))))
+    new = make(healthy_results(registry=registry((9002, "nouă"), (1048, "funcțiune"))))
+
+    assert kinds(diff_reports(old, new)) == [("status_added", "nouă"), ("status_removed", "veche")]
+
+
+def test_vat_inactivity_and_name():
+    new = make(healthy_results(anaf_company=company(vat_payer=False, inactive=True)), name="ALT SRL")
+
+    assert kinds(diff_reports(make(), new)) == [
+        ("name", "EXEMPLU SRL", "ALT SRL"),
+        ("vat", False),
+        ("inactive", True),
+    ]
+    assert kinds(diff_reports(new, make())) == [
+        ("name", "ALT SRL", "EXEMPLU SRL"),
+        ("vat", True),
+        ("inactive", False),
+    ]
+
+
+def test_a_new_balance_sheet_year():
+    old = make(healthy_results(anaf_financials=financials({2023: HEALTHY_YEAR, 2024: HEALTHY_YEAR})))
+    new = make(healthy_results(anaf_financials=financials({2024: HEALTHY_YEAR, 2025: HEALTHY_YEAR})))
+
+    assert kinds(diff_reports(old, new)) == [("flag_cleared", "no_recent_balance_sheet"), ("balance_year", 2025)]
+    # The oldest year leaves the three that are asked for, which is not news.
+    three = make(healthy_results(anaf_financials=financials(dict.fromkeys([2023, 2024, 2025], HEALTHY_YEAR))))
+    assert diff_reports(three, new) == []
+
+
+def test_dates_that_pass_are_not_changes():
+    # By 2028 the case is older than three years, and the balance sheet for 2026 is expected.
+    later = datetime(2028, 12, 24, 7, tzinfo=UTC)
+    results = healthy_results(courts=courts(own_case("2025-05-05")))
+    old = make(results)
+    new = make(results, created_at=later)
+    assert old.flags != new.flags
+
+    assert diff_reports(old, new) == []
+
+
+# --- The daily cycle ---
+
+
+class Clockwork:
+    """A watched company, the bot that tells about it, and the cycle run at a given time."""
+
+    def __init__(self, deps, sources, claude, clock):
+        self.sources, self.claude, self.clock = sources, claude, clock
+        self.claude.answers = [[RISE] for _ in range(50)]
+        self.deps = replace(deps, settings=settings(allowed_user_ids=[1, 2, 3]))
+        self.bot = fake_bot()
+
+    async def add(self, user_id, lang="en", cui=CUI):
+        built = await report.build_report(cui, lang, self.deps, _no_progress, force=True)
+        await db.save_watch(self.deps.pool, user_id, cui, lang, built.model_dump_json(), self.clock.now)
+
+    async def run(self, at=NEXT_SLOT):
+        self.clock.now = at
+        self.sources.calls.clear()
+        self.bot.session.requests.clear()
+        await run_watch_cycle(self.bot, self.deps)
+
+    def told(self) -> list[int]:
+        return [message.chat_id for message in self.bot.session.of(SendMessage)]
+
+    def checks(self) -> int:
+        return self.sources.called().count("anaf_company")
+
+    async def baseline(self, user_id) -> Report:
+        rows = await db.fetch_watches(self.deps.pool, user_id)
+        return Report.model_validate_json(rows[0]["baseline"])
+
+    def lose_money(self):
+        loss = HEALTHY_YEAR | {"net_profit": 0, "net_loss": 5}
+        self.sources.results["anaf_financials"] = financials({2024: HEALTHY_YEAR, 2025: loss})
+
+
+async def _no_progress(event):
+    pass
+
+
+@pytest.fixture
+def work(deps, sources, claude, clock):
+    return Clockwork(deps, sources, claude, clock)
+
+
+async def test_a_change_is_told_once(work):
+    await work.add(1)
+    work.lose_money()
+
+    await work.run()
+
+    assert work.told() == [1]
+    message = work.bot.session.of(SendMessage)[0]
+    assert "Net loss" in message.text and "EXEMPLU" in message.text
+    assert message.link_preview_options.is_disabled
+    await work.run(NEXT_SLOT + timedelta(days=1))
+    assert work.checks() == 1 and work.told() == []
+
+
+async def test_without_a_change_nothing_is_sent_and_the_baseline_moves_on(work):
+    await work.add(1)
+
+    await work.run()
+
+    assert work.told() == []
+    assert (await work.baseline(1)).created_at == NEXT_SLOT
+
+
+async def test_each_watch_is_checked_once_a_day_from_nine_o_clock(work):
+    await work.add(1)
+
+    await work.run(NEXT_SLOT - timedelta(minutes=1))
+    assert work.checks() == 0
+    await work.run(NEXT_SLOT)
+    assert work.checks() == 1
+    await work.run(NEXT_SLOT + timedelta(hours=23))
+    assert work.checks() == 0
+    # After days of downtime it is one check, not one for each day missed.
+    await work.run(NEXT_SLOT + timedelta(days=5, hours=2))
+    assert work.checks() == 1
+    await work.run(NEXT_SLOT + timedelta(days=5, hours=3))
+    assert work.checks() == 0
+
+
+async def test_the_nine_o_clock_is_romanian_in_summer_too(work):
+    work.clock.now = datetime(2027, 6, 1, 12, tzinfo=UTC)
+    await work.add(1)
+
+    await work.run(datetime(2027, 6, 2, 5, 59, tzinfo=UTC))
+    assert work.checks() == 0
+    await work.run(datetime(2027, 6, 2, 6, tzinfo=UTC))
+    assert work.checks() == 1
+
+
+async def test_a_company_is_built_once_per_language(work):
+    await work.add(1)
+    await work.add(2)
+    await work.add(3, "ro")
+    work.lose_money()
+
+    await work.run()
+
+    assert work.checks() == 2
+    assert sorted(work.told()) == [1, 2, 3]
+    assert "Pierdere netă" in next(m.text for m in work.bot.session.of(SendMessage) if m.chat_id == 3)
+
+
+async def test_a_user_who_blocked_the_bot_loses_their_watches_and_the_others_are_told(work):
+    await work.add(1)
+    await work.add(1, cui=1590082)
+    await work.add(2)
+    work.lose_money()
+    work.bot.session.fail = lambda method: (
+        TelegramForbiddenError(method, "bot was blocked by the user") if method.chat_id == 1 else None
+    )
+
+    await work.run()
+
+    assert 2 in work.told()
+    assert await db.fetch_watches(work.deps.pool, 1) == []
+    assert len(await db.fetch_watches(work.deps.pool, 2)) == 1
+
+
+async def test_a_message_that_could_not_be_sent_is_tried_again_the_next_day(work):
+    await work.add(1)
+    work.lose_money()
+    work.bot.session.fail = lambda method: TelegramBadRequest(method, "Bad Request: chat not found")
+
+    await work.run()
+    assert (await work.baseline(1)).created_at == NOW
+    await work.run(NEXT_SLOT + timedelta(minutes=30))
+    assert work.checks() == 0
+
+    work.bot.session.fail = lambda method: None
+    await work.run(NEXT_SLOT + timedelta(days=1))
+    assert work.told() == [1]
+
+
+async def test_the_flood_limit_is_waited_out(work, monkeypatch):
+    waited = []
+
+    async def sleep(seconds):
+        waited.append(seconds)
+
+    monkeypatch.setattr(messages.asyncio, "sleep", sleep)
+    await work.add(1)
+    work.lose_money()
+    errors = [TelegramRetryAfter(SendMessage(chat_id=1, text="x"), "Too Many Requests", 7)]
+    work.bot.session.fail = lambda method: errors.pop() if errors else None
+
+    await work.run()
+
+    assert waited == [7]
+    assert work.told() == [1, 1]
+    assert (await work.baseline(1)).created_at == NEXT_SLOT
+
+
+@pytest.mark.parametrize("failure", ["refusal", "error"])
+async def test_a_check_without_a_report_leaves_the_baseline(work, failure, monkeypatch):
+    await work.add(1)
+    if failure == "refusal":
+        work.sources.results["anaf_company"] = failed("anaf_company")
+    else:
+
+        async def build_report(*args, **kwargs):
+            raise OSError
+
+        monkeypatch.setattr(watch, "build_report", build_report)
+
+    await work.run()
+
+    assert work.told() == []
+    assert (await work.baseline(1)).created_at == NOW
+
+
+async def test_at_the_daily_limit_the_cycle_stops_and_goes_on_later(work):
+    await work.add(1)
+    work.clock.now += timedelta(minutes=1)
+    await work.add(2, cui=1590082)
+    work.deps = replace(work.deps, settings=settings(allowed_user_ids=[1, 2], daily_reports_total=1))
+    work.clock.today = TODAY + timedelta(days=1)
+
+    await work.run()
+    assert work.checks() == 1
+    await work.run(NEXT_SLOT + timedelta(minutes=15))
+    assert work.checks() == 0
+
+    work.clock.today = TODAY + timedelta(days=2)
+    await work.run(NEXT_SLOT + timedelta(hours=1))
+    assert work.checks() == 1
+    assert work.sources.calls[0][1] == 1590082
+
+
+async def test_users_who_are_no_longer_allowed_are_skipped(work):
+    await work.add(1)
+    await work.add(4, cui=1590082)
+    work.lose_money()
+
+    await work.run()
+
+    assert work.checks() == 1
+    assert work.told() == [1]
+    assert len(await db.fetch_watches(work.deps.pool, 4)) == 1
+
+
+async def test_a_company_that_is_gone_is_told_once(work):
+    await work.add(1)
+    work.sources.results["anaf_company"] = SourceResult(source="anaf_company", status="not_found", facts=[])
+
+    await work.run()
+    assert work.told() == [1]
+    assert (await work.baseline(1)).created_at == NOW
+    await work.run(NEXT_SLOT + timedelta(days=1))
+    assert work.checks() == 1 and work.told() == []
+
+
+async def test_a_stored_baseline_that_no_longer_parses_is_replaced(work):
+    await work.add(1)
+    await work.deps.pool.execute("""UPDATE watch SET baseline = '{"old": "shape"}'""")
+
+    await work.run()
+
+    assert work.told() == []
+    assert (await work.baseline(1)).created_at == NEXT_SLOT
+
+
+async def test_the_scheduler_runs_again_and_outlives_an_error(monkeypatch):
+    ran = []
+
+    async def cycle(bot, deps):
+        ran.append(True)
+        if len(ran) == 1:
+            raise OSError
+        if len(ran) == 3:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(watch, "run_watch_cycle", cycle)
+    monkeypatch.setattr(watch, "_TICK_SECONDS", 0)
+
+    with pytest.raises(asyncio.CancelledError):
+        await watch.watch_forever(None, None)
+    assert len(ran) == 3
+
+
+def test_a_change_message_is_dated_labelled_and_escaped():
+    new = make(healthy_results(courts=courts(own_case("2025-05-05"))), name="<b>ALT</b>")
+
+    text = "\n".join(messages.change_lines(new, diff_reports(make(), new), "en"))
+
+    assert "&lt;b&gt;" in text and "<b>ALT" not in text
+    assert "Matched by name." in text and "Fetched over an unencrypted connection." in text
+    assert "Informational only." in text
+    assert "23 December 2026" in text
+
+
+def test_the_registry_date_is_not_a_change():
+    moved = registry((1048, "funcțiune"))
+    moved = moved.model_copy(update={"facts": [f.model_copy(update={"as_of": date(2027, 1, 3)}) for f in moved.facts]})
+
+    assert diff_reports(make(), make(healthy_results(registry=moved))) == []

@@ -33,6 +33,15 @@ CREATE TABLE IF NOT EXISTS report_cache (
 );
 -- How many new checks were made on each day.
 CREATE TABLE IF NOT EXISTS daily_checks (day date PRIMARY KEY, used integer NOT NULL);
+-- The language an allowed user chose.
+CREATE TABLE IF NOT EXISTS user_lang (user_id bigint PRIMARY KEY, lang text NOT NULL);
+-- Who is told about changes at which company. `baseline` is the watch's own copy of the report the user knows:
+-- the cache is overwritten by ordinary checks. `gone`: the user was told that ANAF no longer knows the company.
+CREATE TABLE IF NOT EXISTS watch (
+    user_id bigint NOT NULL, cui bigint NOT NULL, lang text NOT NULL, baseline jsonb NOT NULL,
+    created_at timestamptz NOT NULL, checked_at timestamptz NOT NULL, gone boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (user_id, cui)
+);
 """
 
 
@@ -86,3 +95,96 @@ async def count_check(pool: asyncpg.Pool, day: date, limit: int) -> bool:
         limit,
     )
     return used is not None
+
+
+async def fetch_lang(pool: asyncpg.Pool, user_id: int) -> str | None:
+    return await pool.fetchval("SELECT lang FROM user_lang WHERE user_id = $1", user_id)
+
+
+async def save_lang(pool: asyncpg.Pool, user_id: int, lang: str) -> None:
+    await pool.execute(
+        "INSERT INTO user_lang VALUES ($1, $2) ON CONFLICT (user_id) DO UPDATE SET lang = excluded.lang", user_id, lang
+    )
+
+
+async def save_watch(pool: asyncpg.Pool, user_id: int, cui: int, lang: str, baseline: str, now: datetime) -> None:
+    """Start watching, or start again with a new baseline."""
+    await pool.execute(
+        """
+        INSERT INTO watch (user_id, cui, lang, baseline, created_at, checked_at) VALUES ($1, $2, $3, $4, $5, $5)
+        ON CONFLICT (user_id, cui) DO UPDATE SET lang = excluded.lang, baseline = excluded.baseline,
+            created_at = excluded.created_at, checked_at = excluded.checked_at, gone = false
+        """,
+        user_id,
+        cui,
+        lang,
+        baseline,
+        now,
+    )
+
+
+async def delete_watch(pool: asyncpg.Pool, user_id: int, cui: int) -> None:
+    await pool.execute("DELETE FROM watch WHERE user_id = $1 AND cui = $2", user_id, cui)
+
+
+async def delete_watches(pool: asyncpg.Pool, user_id: int) -> None:
+    await pool.execute("DELETE FROM watch WHERE user_id = $1", user_id)
+
+
+async def is_watched(pool: asyncpg.Pool, user_id: int, cui: int) -> bool:
+    return await pool.fetchval("SELECT EXISTS (SELECT FROM watch WHERE user_id = $1 AND cui = $2)", user_id, cui)
+
+
+async def fetch_watches(pool: asyncpg.Pool, user_id: int) -> list[asyncpg.Record]:
+    return await pool.fetch("SELECT cui, baseline FROM watch WHERE user_id = $1 ORDER BY created_at, cui", user_id)
+
+
+async def fetch_due(pool: asyncpg.Pool, before: datetime, user_ids: list[int]) -> list[asyncpg.Record]:
+    """The companies and languages with a watch of these users not checked since `before`, the longest waiting first."""
+    return await pool.fetch(
+        """
+        SELECT cui, lang FROM watch WHERE checked_at < $1 AND user_id = ANY($2::bigint[])
+        GROUP BY cui, lang ORDER BY min(checked_at), cui, lang
+        """,
+        before,
+        user_ids,
+    )
+
+
+async def fetch_due_watchers(
+    pool: asyncpg.Pool, cui: int, lang: str, before: datetime, user_ids: list[int]
+) -> list[asyncpg.Record]:
+    return await pool.fetch(
+        """
+        SELECT user_id, baseline, created_at, gone FROM watch
+        WHERE cui = $1 AND lang = $2 AND checked_at < $3 AND user_id = ANY($4::bigint[]) ORDER BY user_id
+        """,
+        cui,
+        lang,
+        before,
+        user_ids,
+    )
+
+
+async def mark_checked(
+    pool: asyncpg.Pool,
+    user_id: int,
+    cui: int,
+    created_at: datetime,
+    now: datetime,
+    baseline: str | None = None,
+    gone: bool | None = None,
+) -> None:
+    """Record a check of a watch, and what changed with it. A watch started again meanwhile is left as it is."""
+    await pool.execute(
+        """
+        UPDATE watch SET checked_at = $4, baseline = coalesce($5::jsonb, baseline), gone = coalesce($6, gone)
+        WHERE user_id = $1 AND cui = $2 AND created_at = $3
+        """,
+        user_id,
+        cui,
+        created_at,
+        now,
+        baseline,
+        gone,
+    )

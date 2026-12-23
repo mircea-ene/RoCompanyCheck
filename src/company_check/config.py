@@ -1,7 +1,9 @@
 """Application settings, read from environment variables and `.env`."""
 
-from pydantic import SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing import Annotated
+
+from pydantic import SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -23,7 +25,15 @@ class Settings(BaseSettings):
     postgres_db: str = "company_check"
     postgres_password: SecretStr
 
-    daily_reports_per_user: int = 10
+    # The Telegram users who may use the bot, comma-separated in the environment. Empty means nobody.
+    allowed_user_ids: Annotated[frozenset[int], NoDecode] = frozenset()
+
     daily_reports_total: int = 200
-    watches_per_user: int = 5
     cache_hours: int = 24
+
+    @field_validator("allowed_user_ids", mode="before")
+    @classmethod
+    def _split_ids(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        return value

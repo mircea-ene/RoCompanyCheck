@@ -26,9 +26,8 @@ def test_defaults():
     assert settings.claude_model == "eu.anthropic.claude-sonnet-5-5"
     assert (settings.postgres_host, settings.postgres_port) == ("127.0.0.1", 5434)
     assert (settings.postgres_user, settings.postgres_db) == ("company_check", "company_check")
-    assert settings.daily_reports_per_user == 10
+    assert settings.allowed_user_ids == frozenset()
     assert settings.daily_reports_total == 200
-    assert settings.watches_per_user == 5
     assert settings.cache_hours == 24
 
 
@@ -45,7 +44,7 @@ def test_reads_variables_from_an_env_file(tmp_path):
     env_file = tmp_path / ".env"
     env_file.write_text(
         "TELEGRAM_BOT_TOKEN=file-token\nPOSTGRES_PASSWORD=file-password\nPOSTGRES_PORT=6000\n"
-        "AWS_PROFILE=someone\nWATCHES_PER_USER=2\nUNRELATED=ignored\n"
+        "AWS_PROFILE=someone\nALLOWED_USER_IDS=11,22\nUNRELATED=ignored\n"
     )
 
     settings = Settings(_env_file=env_file)
@@ -53,7 +52,22 @@ def test_reads_variables_from_an_env_file(tmp_path):
     assert settings.telegram_bot_token.get_secret_value() == "file-token"
     assert settings.postgres_port == 6000
     assert settings.aws_profile == "someone"
-    assert settings.watches_per_user == 2
+    assert settings.allowed_user_ids == {11, 22}
+
+
+@pytest.mark.parametrize(("text", "ids"), [("", set()), ("11", {11}), (" 11, 22,\n", {11, 22})])
+def test_allowed_user_ids_are_read_from_a_comma_separated_list(monkeypatch, text, ids):
+    monkeypatch.setenv("ALLOWED_USER_IDS", text)
+
+    assert build().allowed_user_ids == ids
+
+
+@pytest.mark.parametrize("text", ["11;22", "@someone", "11,x"])
+def test_allowed_user_ids_that_are_not_numbers_are_refused(monkeypatch, text):
+    monkeypatch.setenv("ALLOWED_USER_IDS", text)
+
+    with pytest.raises(ValidationError):
+        build()
 
 
 def test_secrets_are_required():

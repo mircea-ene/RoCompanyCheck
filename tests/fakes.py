@@ -1,0 +1,153 @@
+"""A bot that talks to no one, and stand-ins for the sources and Claude."""
+
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+from aiogram import Bot
+from aiogram.client.session.base import BaseSession
+from aiogram.methods import GetMe, GetUpdates, SendDocument, SendMessage, TelegramMethod
+from aiogram.types import Chat, Message, User
+from facts import HEALTHY_YEAR, TODAY, company, courts, financials, registry
+
+from company_check import graph
+from company_check.config import Settings
+from company_check.models import Company
+
+TOKEN = "42:" + "a" * 35
+
+CUI = 14399840
+RISE = "Net revenue rose from {anaf_financials.net_revenue.2024} to {anaf_financials.net_revenue.2025}."
+NOW = datetime(2026, 12, 23, 10, tzinfo=UTC)
+
+
+class FakeSession(BaseSession):
+    """Records every request. `fail(method)` may return an exception to raise for it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.requests: list[TelegramMethod] = []
+        self.fail = lambda method: None
+
+    async def close(self) -> None:
+        pass
+
+    async def stream_content(self, *args, **kwargs) -> AsyncGenerator[bytes, None]:
+        raise NotImplementedError
+        yield
+
+    async def make_request(self, bot, method, timeout=None):  # noqa: ASYNC109 - aiogram's signature
+        self.requests.append(method)
+        if error := self.fail(method):
+            raise error
+        if isinstance(method, (SendMessage, SendDocument)):
+            chat = Chat(id=method.chat_id, type="private")
+            return Message(message_id=len(self.requests), date=datetime.now(UTC), chat=chat).as_(bot)
+        if isinstance(method, GetMe):
+            return User(id=42, is_bot=True, first_name="Test", username="test_bot")
+        if isinstance(method, GetUpdates):
+            return []
+        return True
+
+    def of(self, kind: type) -> list:
+        return [request for request in self.requests if isinstance(request, kind)]
+
+
+def fake_bot() -> Bot:
+    return Bot(TOKEN, session=FakeSession())
+
+
+class FakeSources:
+    """Stands in for the four fetchers. Set a result, an exception, or a coroutine function to run."""
+
+    def __init__(self):
+        self.company = Company(cui=CUI, name="EXEMPLU SRL", reg_no="J40/1/1997", is_legal_entity=True)
+        self.results = {
+            "anaf_company": company(),
+            "anaf_financials": financials({2024: HEALTHY_YEAR, 2025: HEALTHY_YEAR | {"net_revenue": 1_200_000}}),
+            "courts": courts(),
+            "registry": registry((1048, "funcțiune")),
+        }
+        self.behaviour = {}
+        self.calls = []
+
+    async def _fetch(self, source, *args):
+        self.calls.append((source, *args))
+        if behaviour := self.behaviour.get(source):
+            await behaviour()
+        return self.results[source]
+
+    async def fetch_company(self, client, cui):
+        result = await self._fetch("anaf_company", cui)
+        return (self.company.model_copy(update={"cui": cui}) if result.status == "ok" else None), result
+
+    async def fetch_financials(self, client, cui, years):
+        return await self._fetch("anaf_financials", cui, years)
+
+    async def fetch_cases(self, client, name):
+        return await self._fetch("courts", name)
+
+    async def fetch_status(self, pool, cui):
+        return await self._fetch("registry", cui)
+
+    def called(self):
+        return [call[0] for call in self.calls]
+
+
+class FakeClaude:
+    """Answers each request with the next of `answers`: sentences, or an exception."""
+
+    def __init__(self):
+        self.answers = [[RISE]]
+        self.requests = []
+        self.messages = self
+
+    async def parse(self, **request):
+        self.requests.append(request)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return SimpleNamespace(stop_reason="end_turn", parsed_output=SimpleNamespace(sentences=answer))
+
+
+@pytest.fixture
+def sources(monkeypatch):
+    sources = FakeSources()
+    monkeypatch.setattr(graph.anaf, "fetch_company", sources.fetch_company)
+    monkeypatch.setattr(graph.anaf, "fetch_financials", sources.fetch_financials)
+    monkeypatch.setattr(graph.courts, "fetch_cases", sources.fetch_cases)
+    monkeypatch.setattr(graph.onrc, "fetch_status", sources.fetch_status)
+    return sources
+
+
+@pytest.fixture
+def claude():
+    return FakeClaude()
+
+
+class Clock:
+    def __init__(self):
+        self.now = NOW
+        self.today = TODAY
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+def settings(**values):
+    return Settings(_env_file=None, telegram_bot_token="test", postgres_password="test", **values)
+
+
+@pytest.fixture
+def deps(pool, sources, claude, clock):
+    return graph.Deps(
+        http=None,
+        pool=pool,
+        claude=claude,
+        settings=settings(),
+        today=lambda: clock.today,
+        now=lambda: clock.now,
+    )

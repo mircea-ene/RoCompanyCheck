@@ -8,24 +8,21 @@ import asyncpg
 import httpx
 import pytest
 from facts import HEALTHY_YEAR, TODAY, company, courts, financials, registry
+from fakes import CUI, NOW, RISE, settings
 from langchain_core.tracers.context import tracing_v2_enabled
 from langchain_core.tracers.langchain import LangChainTracer
 from langsmith import utils as langsmith_utils
 
 from company_check import graph, report
-from company_check.config import Settings
 from company_check.models import Company, Refusal, Report, SourceResult
 from company_check.summary import SummaryUnavailable
 
-CUI = 14399840
 SOURCES = ["anaf_company", "anaf_financials", "courts", "registry"]
-RISE = "Net revenue rose from {anaf_financials.net_revenue.2024} to {anaf_financials.net_revenue.2025}."
 EQUITY = "Total equity was {anaf_financials.total_equity.2025}."
 DEBT = "Total debt was {anaf_financials.total_debt.2025}."
 BAD = "The company is excellent."
 RISE_SHOWN = "Net revenue rose from 1,000,000 lei (2024) to 1,200,000 lei (2025)."
 EQUITY_SHOWN = "Total equity was 300,000 lei (2025)."
-NOW = datetime(2026, 12, 23, 10, tzinfo=UTC)
 
 
 class FakeSources:
@@ -105,22 +102,6 @@ class Clock:
 @pytest.fixture
 def clock():
     return Clock()
-
-
-def settings(**values):
-    return Settings(_env_file=None, telegram_bot_token="test", postgres_password="test", **values)
-
-
-@pytest.fixture
-def deps(pool, sources, claude, clock):
-    return graph.Deps(
-        http=None,
-        pool=pool,
-        claude=claude,
-        settings=settings(),
-        today=lambda: clock.today,
-        now=lambda: clock.now,
-    )
 
 
 async def build(deps, lang="en", force=False, events=None):
@@ -678,3 +659,11 @@ async def test_a_report_that_needed_no_claude_or_rejected_it_is_reused_all_day(d
     clock.now += timedelta(hours=23)
 
     assert await build(deps) == first
+
+
+async def test_the_201st_new_report_of_a_day_is_blocked(deps, claude, pool):
+    claude.answers = [[RISE]]
+    await pool.execute("INSERT INTO daily_checks VALUES ($1, 199)", TODAY)
+
+    assert isinstance(await build(deps, force=True), Report)
+    assert await build(deps, force=True) == Refusal(reason="daily_limit")
