@@ -3,8 +3,6 @@
 import argparse
 import asyncio
 import logging
-from datetime import date, datetime
-from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -13,9 +11,10 @@ from company_check.cui import InvalidCui, parse_cui
 from company_check.db import create_pool, init_schema
 from company_check.graph import Progress, mermaid_document, open_deps
 from company_check.models import Report, SourceResult
+from company_check.presentation import dates, identifiers, pages, source_line, status_of
 from company_check.report import build_report
 from company_check.sources.onrc import ImportFailedError, import_latest
-from company_check.texts import TEXTS, Lang, format_date, printable
+from company_check.texts import TEXTS, Lang, printable
 
 logger = logging.getLogger(__name__)
 
@@ -30,32 +29,14 @@ async def _import_onrc(force: bool) -> None:
         await pool.close()
 
 
-def _source_line(source: str, status: str, lang: Lang) -> str:
-    name = TEXTS[lang][f"source.{source}"]
-    return f"{name[0].upper()}{name[1:]}: {TEXTS[lang][f'status.{status}']}"
-
-
-def _day(moment: datetime, lang: Lang) -> str:
-    return format_date(moment.astimezone(ZoneInfo("Europe/Bucharest")).date(), lang)
-
-
-def _checked_line(url: str, retrieved_at: datetime | None, as_of: date | None, source: str, lang: Lang) -> str:
-    dates = []
-    if retrieved_at:
-        dates.append(TEXTS[lang]["report.retrieved"].format(date=_day(retrieved_at, lang)))
-    # The registry is a monthly file, so its own date matters too.
-    if source == "registry" and as_of:
-        dates.append(TEXTS[lang]["report.file_date"].format(date=format_date(as_of, lang)))
-    return f"  {url} ({', '.join(dates)})"
-
-
 def _source_lines(result: SourceResult, lang: Lang) -> list[str]:
     """A source's status, then each page it was checked at, with the dates."""
-    status = "partial" if result.partial and result.status != "failed" else result.status
-    links = [_checked_line(f.source_url, f.retrieved_at, f.as_of, result.source, lang) for f in result.facts]
-    if not links and result.url:
-        links = [_checked_line(result.url, result.retrieved_at, result.as_of, result.source, lang)]
-    return [f"- {_source_line(result.source, status, lang)}", *dict.fromkeys(links)]
+    links = []
+    for page in pages(result):
+        # The registry is a monthly file, so its own date matters too.
+        as_of = page.as_of if result.source == "registry" else None
+        links.append(f"  {page.url} ({dates(page.retrieved_at, as_of, lang)})")
+    return [f"- {source_line(result.source, status_of(result), lang)}", *dict.fromkeys(links)]
 
 
 def _report_text(report: Report, lang: Lang) -> str:
@@ -65,7 +46,7 @@ def _report_text(report: Report, lang: Lang) -> str:
     lines = [
         "",
         company.name,
-        ", ".join(filter(None, [f"CUI {company.cui}", company.reg_no])),
+        identifiers(company),
         "",
         texts["report.summary"],
         *(f"- {sentence.text}" for sentence in report.sentences),
@@ -86,7 +67,7 @@ async def _check(cui: int, lang: Lang, force: bool) -> bool:
     """Print the progress and the report, or why there is none. Return whether there is a report."""
 
     async def on_progress(event: Progress) -> None:
-        print(_source_line(event.source, event.status, lang), flush=True)
+        print(source_line(event.source, event.status, lang), flush=True)
 
     async with open_deps() as deps:
         outcome = await build_report(cui, lang, deps, on_progress, force=force)

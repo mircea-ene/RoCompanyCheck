@@ -47,7 +47,7 @@ def _says_nothing(fact: Fact) -> bool:
     return fact.key in ("net_profit", "net_loss") and fact.value <= 0
 
 
-def _shown(fact: Fact, lang: Lang) -> str:
+def shown_figure(fact: Fact, lang: Lang) -> str:
     """A balance sheet value with its unit and year."""
     unit = "lei"
     if fact.key == "employees":
@@ -262,7 +262,9 @@ def verify(drafts: Sequence[str], facts: Sequence[Fact], lang: Lang) -> tuple[li
     for draft in drafts:
         text = unicodedata.normalize("NFC", draft)
         ids = _PLACEHOLDER.findall(text)
-        shown = _PLACEHOLDER.sub(lambda match: _shown(known[match[1]], lang) if match[1] in known else match[0], text)
+        shown = _PLACEHOLDER.sub(
+            lambda match: shown_figure(known[match[1]], lang) if match[1] in known else match[0], text
+        )
         tokens, bad = _tokens(text.lower(), lang)
         if bad:
             problem = f"not allowed: {', '.join(bad)}"
@@ -329,10 +331,10 @@ def _flag_sentences(flag: Flag, facts: dict[str, Fact], lang: Lang) -> list[Sent
         case "similar_name_insolvency":
             return [_sentence(lang, key, evidence, unclear_insolvency_count=evidence[0].value)]
         case "negative_equity" | "net_loss":
-            return [_sentence(lang, key, evidence, **{evidence[0].key: _shown(evidence[0], lang)})]
+            return [_sentence(lang, key, evidence, **{evidence[0].key: shown_figure(evidence[0], lang)})]
         case "revenue_drop":
             before, after = evidence
-            return [_sentence(lang, key, evidence, before=_shown(before, lang), after=_shown(after, lang))]
+            return [_sentence(lang, key, evidence, before=shown_figure(before, lang), after=shown_figure(after, lang))]
         case "no_recent_balance_sheet" if evidence:
             return [_sentence(lang, f"{key}.year", evidence[:1], year=evidence[0].as_of.year)]
     return [_sentence(lang, key, evidence)]
@@ -388,7 +390,7 @@ def _newest_figures(facts: dict[str, Fact], lang: Lang) -> list[Sentence]:
     newest = max((fact.as_of for fact in figures), default=None)
     by_key = {fact.key: fact for fact in figures if fact.as_of == newest and not _says_nothing(fact)}
     return [
-        _sentence(lang, f"financial.{key}", [by_key[key]], value=_shown(by_key[key], lang))
+        _sentence(lang, f"financial.{key}", [by_key[key]], value=shown_figure(by_key[key], lang))
         for key in _FINANCIAL_KEYS
         if key in by_key
     ]
