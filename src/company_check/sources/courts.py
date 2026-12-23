@@ -64,7 +64,11 @@ class _Case:
 
     @property
     def own_insolvency(self) -> bool:
-        return self.insolvency and any("DEBITOR" in _fold(role) for role in self.roles)
+        return self.insolvency and any(map(_is_debtor, self.roles))
+
+
+def _is_debtor(role: str) -> bool:
+    return "DEBITOR" in _fold(role)
 
 
 def _today() -> date:
@@ -97,6 +101,21 @@ def _is_company(party: str, company: str) -> bool:
     if party == company:
         return True
     return party.startswith(f"{company} ") and _PARTY_SUFFIX.match(party, len(company) + 1) is not None
+
+
+def _is_unclear(party: str, company: str) -> bool:
+    """Whether a normalized party name may be the company, though it is not one `_is_company` accepts.
+
+    Either the company's name without its legal form, or its name and form followed by other words,
+    such as a place.
+    """
+    if _is_company(party, company):
+        return False
+    bare = _NAME_FORM.sub("", company)
+    if party == bare:
+        return True
+    # "SRL D" is another legal form, not "SRL" followed by a word.
+    return bare != company and party.startswith(f"{company} ") and not f"{party} ".startswith(f"{company} D ")
 
 
 def _months_before(day: date, months: int) -> date:
@@ -143,29 +162,34 @@ def _parties(dossier: Element) -> list[tuple[str, str]]:
     ]
 
 
-def _matched_cases(dossiers: list[Element], company: str, since: date) -> tuple[list[_Case], int]:
-    """The company's cases, and how many more cases since `since` only may be its own.
+def _matched_cases(dossiers: list[Element], company: str, since: date) -> tuple[list[_Case], int, int]:
+    """The company's cases, and counts of other cases that only may be its own.
 
-    A case older than `since` is kept only if it is the company's own insolvency.
-    The others name a party that is the company's name without a legal form, which another company may share.
+    A matched case older than `since` is kept only if it is the company's own insolvency.
+    The counts are of the unclear matches since `since`, and of the insolvencies of any age in which
+    an unclear match is the debtor.
     """
-    bare = _NAME_FORM.sub("", company)
     cases: dict[tuple[str, str], _Case] = {}
     unclear: set[tuple[str, str]] = set()
+    unclear_insolvencies: set[tuple[str, str]] = set()
     for dossier in dossiers:
         number, court = _text(dossier, "numar"), _text(dossier, "institutie")
         day = date.fromisoformat(_text(dossier, "data")[:10])
         if not number or not court:
             raise ValueError("a case has no number or court")
         parties = _parties(dossier)
-        roles = [role for name, role in parties if _is_company(name, company)]
-        if not roles:
-            if day >= since and any(name == bare for name, _ in parties):
-                unclear.add((number, court))
-            continue
         category = _text(dossier, "categorieCazNume")
         # The subject is free text that can name people, so it is only searched, never kept.
         about = _fold(f"{category} {_text(dossier, 'obiect')}")
+        insolvency = "FALIMENT" in about or "INSOLVENT" in about
+        roles = [role for name, role in parties if _is_company(name, company)]
+        if not roles:
+            unclear_roles = [role for name, role in parties if _is_unclear(name, company)]
+            if unclear_roles and day >= since:
+                unclear.add((number, court))
+            if insolvency and any(_is_debtor(role) for role in unclear_roles):
+                unclear_insolvencies.add((number, court))
+            continue
         case = cases.setdefault(
             (number, court),
             _Case(
@@ -179,14 +203,14 @@ def _matched_cases(dossiers: list[Element], company: str, since: date) -> tuple[
             ),
         )
         case.roles = list(dict.fromkeys([*case.roles, *filter(None, roles)]))
-        case.insolvency |= "FALIMENT" in about or "INSOLVENT" in about
+        case.insolvency |= insolvency
     kept = [case for case in cases.values() if case.own_insolvency or case.day >= since]
     # Own insolvency cases first, then the newest.
     kept.sort(key=lambda case: (case.own_insolvency, case.day), reverse=True)
-    return kept, len(unclear - cases.keys())
+    return kept, len(unclear - cases.keys()), len(unclear_insolvencies - cases.keys())
 
 
-def _facts(cases: list[_Case], unclear: int, since: date, today: date) -> list[Fact]:
+def _facts(cases: list[_Case], unclear: int, unclear_insolvencies: int, since: date, today: date) -> list[Fact]:
     retrieved_at = datetime.now(UTC)
 
     def fact(key: str, value: str | int, number: int | None = None) -> Fact:
@@ -206,6 +230,7 @@ def _facts(cases: list[_Case], unclear: int, since: date, today: date) -> list[F
         fact("case_count", len(cases)),
         fact("own_insolvency_count", sum(case.own_insolvency for case in cases)),
         fact("unclear_match_count", unclear),
+        fact("unclear_insolvency_count", unclear_insolvencies),
         fact("searched_from", since.isoformat()),
     ]
     for number, case in enumerate(cases[:_LISTED_CASES], 1):
@@ -290,11 +315,13 @@ async def fetch_cases(client: httpx.AsyncClient, company_name: str) -> SourceRes
             dossiers, answered = await _search_months(client, term, today)
             if not answered:
                 return failed
+            # Accepted gap: own insolvency cases filed before this are missed, unlike in the undated search.
+            # `partial` and `searched_from` say that the period is shorter.
             since = _months_before(today, _WINDOW_MONTHS)
             partial = True
-        cases, unclear = _matched_cases(dossiers, normalize_name(company_name), since)
+        cases, unclear, unclear_insolvencies = _matched_cases(dossiers, normalize_name(company_name), since)
     except _FAILURES as error:
         log_failure(logger, _SOURCE, error)
         return failed
-    facts = _facts(cases, unclear, since, today)
+    facts = _facts(cases, unclear, unclear_insolvencies, since, today)
     return SourceResult(source=_SOURCE, status="ok", facts=facts, partial=partial)

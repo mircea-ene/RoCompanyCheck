@@ -15,7 +15,13 @@ from company_check.sources.courts import fetch_cases, normalize_name
 
 FIXTURE = (Path(__file__).parent / "fixtures" / "courts_cases.xml").read_text(encoding="utf-8")
 TODAY = date(2026, 12, 23)
-NO_CASES = {"case_count": 0, "own_insolvency_count": 0, "unclear_match_count": 0, "searched_from": "2023-12-23"}
+NO_CASES = {
+    "case_count": 0,
+    "own_insolvency_count": 0,
+    "unclear_match_count": 0,
+    "unclear_insolvency_count": 0,
+    "searched_from": "2023-12-23",
+}
 TOO_SLOW = httpx.ReadTimeout("slow")
 
 
@@ -128,9 +134,9 @@ async def test_status_suffix_is_matched(party):
     [
         "ALFA CONSTRUCT SRL",
         "ALFA SA",
-        "ALFA SRL CONSTRUCT",
         "BETA SPRL lichidator al ALFA SRL",
         "ALFA CONSTRUCT SRL prin administrator",
+        "ALFA SA BUCURESTI",
         "ALFA SRL-D",
     ],
 )
@@ -474,3 +480,47 @@ async def test_cancellation_leaves_no_window_running(cancel):
             with pytest.raises(asyncio.CancelledError):
                 await task
     assert running == 0
+
+
+@pytest.mark.parametrize("party", ["ALFA", "ALFA SRL CLUJ", "S.C. ALFA S.R.L. Cluj-Napoca", "ALFA SRL CONSTRUCT"])
+async def test_possible_own_insolvency_is_only_counted_as_unclear(party):
+    result, _ = await fetch(answer(case(category="Faliment", parties=[(party, "Intimat Debitor")])))
+    assert values(result) == NO_CASES | {"unclear_match_count": 1, "unclear_insolvency_count": 1}
+
+
+@pytest.mark.parametrize(
+    ("party", "company"),
+    [("ALFA SA BUCURESTI", "ALFA SRL"), ("ALFA SA", "ALFA SRL"), ("ALFA SRL-D", "ALFA SRL"), ("ALFA NORD", "ALFA")],
+)
+async def test_another_legal_form_or_name_is_not_even_unclear(party, company):
+    result, _ = await fetch(answer(case(category="Faliment", parties=[(party, "Debitor")])), name=company)
+    assert values(result) == NO_CASES
+
+
+@pytest.mark.parametrize(
+    ("category", "role"),
+    [("Faliment", "Creditor"), ("Civil", "Debitor")],
+)
+async def test_unclear_insolvency_needs_an_insolvency_case_and_the_debtor_role(category, role):
+    parties = [("ALFA SRL CLUJ", role), ("BETA SRL", "Debitor")]
+    result, _ = await fetch(answer(case(category=category, parties=parties)))
+    assert values(result) == NO_CASES | {"unclear_match_count": 1}
+
+
+async def test_unclear_insolvency_is_counted_at_any_age_and_once_per_case():
+    old = case("1/1", day="2009-01-01", category="Faliment", parties=[("ALFA SRL CLUJ", "Debitor")])
+    result, _ = await fetch(answer(old, old))
+    assert values(result) == NO_CASES | {"unclear_insolvency_count": 1}
+
+
+async def test_a_matched_case_is_never_unclear():
+    parties = [("ALFA SRL", "Creditor"), ("ALFA SRL CLUJ", "Debitor")]
+    result, _ = await fetch(
+        answer(
+            case("1/1", category="Faliment", parties=parties),
+            case("2/1", day="2009-01-01", category="Faliment", parties=parties),
+        )
+    )
+    got = values(result)
+    assert (got["case_count"], got["own_insolvency_count"], got["case_insolvency.1"]) == (1, 0, "other")
+    assert (got["unclear_match_count"], got["unclear_insolvency_count"]) == (0, 0)
