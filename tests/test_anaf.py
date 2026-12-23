@@ -150,6 +150,20 @@ async def test_inactive_and_deregistration_dates():
     assert (facts["inactive"], facts["inactive_since"], facts["deregistered_on"]) == (True, "2020-01-02", "2021-03-04")
 
 
+async def test_reactivated_company_has_no_inactive_since():
+    body = load("anaf_tva")
+    body["found"][0]["stare_inactiv"] |= {
+        "statusInactivi": False,
+        "dataInactivare": "2020-01-02",
+        "dataReactivare": "2020-05-06",
+    }
+    _, result = await company(body)
+
+    facts = values(result)
+    assert facts["inactive"] is False
+    assert "inactive_since" not in facts
+
+
 @pytest.mark.parametrize(
     ("organization", "expected"),
     [(" persoana juridica ", True), ("PERSOANA FIZICA", False), ("PERSOANA JURIDICA STRAINA", False), ("", False)],

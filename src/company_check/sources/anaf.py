@@ -194,7 +194,8 @@ async def fetch_company(client: httpx.AsyncClient, cui: int) -> tuple[Company | 
         "legal_form": general.forma_juridica,
         "vat_payer": found.inregistrare_scop_Tva.scpTVA,
         "inactive": inactive.statusInactivi,
-        "inactive_since": inactive.dataInactivare,
+        # The date may outlive the inactivity, as after a reactivation.
+        "inactive_since": inactive.dataInactivare if inactive.statusInactivi else "",
         "deregistered_on": inactive.dataRadiere,
         "address": general.adresa,
         "caen_code": general.cod_CAEN,
