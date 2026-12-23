@@ -60,3 +60,15 @@ def test_reads_variables_from_an_env_file(tmp_path):
 def test_secrets_are_required():
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+def test_validation_errors_do_not_show_env_file_values(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("POSTGRES_PASSWORD=fake-password\nOTHER_KEY=fake-other\n")
+
+    with pytest.raises(ValidationError) as error:
+        Settings(_env_file=env_file)
+
+    assert "telegram_bot_token" in str(error.value)
+    assert "fake-password" not in str(error.value)
+    assert "fake-other" not in str(error.value)
