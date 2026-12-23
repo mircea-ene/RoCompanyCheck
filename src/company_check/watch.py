@@ -1,7 +1,7 @@
 """Watches: the daily check of watched companies, and what counts as a change.
 
-A watch keeps its own copy of the report its user knows, the baseline. Only what a source says now, and said
-before, is compared: a source that could not be checked keeps its old data in the baseline.
+A watch keeps its own copy of the report its user knows, the baseline. What a source cannot say now contradicts
+nothing: the baseline keeps the old data.
 """
 
 import asyncio
@@ -16,10 +16,11 @@ from pydantic import ValidationError
 
 from company_check import db, messages
 from company_check.graph import SOURCES, Deps, Progress
-from company_check.models import Refusal, Report, SourceResult
+from company_check.models import Fact, Flag, Refusal, Report, SourceResult
 from company_check.presentation import BUCHAREST
 from company_check.report import build_report
-from company_check.rules import evaluate
+from company_check.rules import evaluate, expected_balance_year
+from company_check.sources.courts import name_searched
 from company_check.texts import Lang
 
 # Every watch is checked once a day, from this hour in Romania.
@@ -44,20 +45,96 @@ def _comparable(result: SourceResult) -> bool:
     return result.status != "failed" and not result.partial
 
 
+def _number(fact: Fact) -> str:
+    """What numbers the facts of one court case, registry status or balance sheet year."""
+    return fact.id.rpartition(".")[2]
+
+
+def _is_case_fact(fact: Fact) -> bool:
+    return fact.key.startswith("case_") and fact.key != "case_count"
+
+
+def _cases(result: SourceResult) -> dict[tuple, dict[str, Fact]]:
+    """The listed court cases by number and court, each as its facts by key."""
+    listed: dict[str, dict[str, Fact]] = {}
+    for fact in result.facts:
+        if _is_case_fact(fact):
+            listed.setdefault(_number(fact), {})[fact.key] = fact
+    return {(case["case_number"].value, case["case_court"].value): case for case in listed.values()}
+
+
+def _is_own(case: dict[str, Fact]) -> bool:
+    fact = case.get("case_insolvency")
+    return fact is not None and fact.value == "own"
+
+
+def _with_partial_cases(was: SourceResult, now: SourceResult) -> SourceResult:
+    """What was known about the cases, with what a partial search found added. Nothing is taken away.
+
+    The date of the data stays that of `was`: the months that could not be searched may hold cases filed since.
+    """
+    cases = _cases(was)
+    for key, case in _cases(now).items():
+        if key not in cases or (_is_own(case) and not _is_own(cases[key])):
+            cases[key] = case
+    counts = {fact.key: fact.value for fact in now.facts if not _is_case_fact(fact)}
+    at_least = {
+        "case_count": len(cases),
+        "own_insolvency_count": sum(map(_is_own, cases.values())),
+        "unclear_insolvency_count": counts.get("unclear_insolvency_count", 0),
+    }
+    facts = [
+        fact.model_copy(update={"value": max(fact.value, at_least.get(fact.key, 0))}) if fact.key in at_least else fact
+        for fact in was.facts
+        if not _is_case_fact(fact)
+    ]
+    for number, case in enumerate(cases.values(), 1):
+        facts += [f.model_copy(update={"id": f"courts.{f.key}.{number}"}) for f in case.values()]
+    return was.model_copy(update={"facts": facts})
+
+
+def _kept(was: SourceResult, now: SourceResult) -> SourceResult:
+    """What is known of a source from now on. Data that is not there any more contradicts nothing, so it is kept."""
+    if now.status == "failed":
+        return was
+    if was.status == "failed":
+        # Of a partial result only the courts are worth keeping: an own insolvency case must not wait.
+        return now if _comparable(now) or now.source == "courts" else was
+    if now.source == "anaf_financials":
+        # The years asked for move on each January, and a year may stop being answered.
+        found = {fact.id for fact in now.facts}
+        facts = now.facts + [fact for fact in was.facts if fact.id not in found]
+        status = "ok" if facts else now.status
+        return was if now.partial else now.model_copy(update={"facts": facts, "status": status})
+    if now.partial:
+        return _with_partial_cases(was, now) if now.source == "courts" else was
+    if now.source == "registry" and was.facts and not now.facts:
+        return was
+    return now
+
+
+def _renamed(old: Report, new: Report) -> bool:
+    """Whether the courts are now searched under another name, so that their answers cannot be compared."""
+    return name_searched(old.company.name) != name_searched(new.company.name)
+
+
 def merge(old: Report, new: Report) -> tuple[Report, Report]:
     """The two reports made comparable: what was known, and what is known now, which is the next baseline.
 
-    A source that cannot be checked now keeps its old data on both sides. One that could not be checked before is
-    taken over on both sides, because there is nothing to compare it with. The flags of both are judged on the same
-    day, so that time passing is not a change at the company.
+    What cannot be checked now keeps its old data. A source that is checked in full for the first time is taken
+    over on both sides, because there is nothing to compare it with, and so are the courts after a change of name.
+    The flags of both are judged on the same day, so that time passing is not a change at the company.
     """
     known = {result.source: result for result in old.results}
     found = {result.source: result for result in new.results}
     before, after = [], []
     for source in SOURCES:
         was, now = known[source], found[source]
-        after.append(now if _comparable(now) else was)
-        before.append(was if _comparable(was) or not _comparable(now) else now)
+        if source == "courts" and _renamed(old, new):
+            was = now
+        kept = _kept(was, now)
+        after.append(kept)
+        before.append(kept if _comparable(now) and not _comparable(was) else was)
     day = new.created_at.astimezone(BUCHAREST).date()
     return (
         old.model_copy(update={"results": before, "flags": evaluate(before, day)}),
@@ -65,55 +142,88 @@ def merge(old: Report, new: Report) -> tuple[Report, Report]:
     )
 
 
+def _result(report: Report, source: str) -> SourceResult:
+    return next(result for result in report.results if result.source == source)
+
+
 def _values(report: Report, source: str, key: str) -> dict[str, object]:
     """The values of one kind of fact, by the number or year in their ids."""
-    return {
-        fact.id.rpartition(".")[2]: fact.value
-        for result in report.results
-        if result.source == source
-        for fact in result.facts
-        if fact.key == key
-    }
+    return {_number(fact): fact.value for fact in _result(report, source).facts if fact.key == key}
 
 
-def _cases(report: Report) -> dict[tuple, dict[str, object]]:
-    """The listed court cases by number and court."""
-    keys = ("case_number", "case_court", "case_category", "case_date", "case_insolvency")
-    by_key = {key: _values(report, "courts", key) for key in keys}
-    cases = {}
-    for position, number in by_key["case_number"].items():
-        case = {key: values.get(position) for key, values in by_key.items()}
-        cases[number, case["case_court"]] = case
-    return cases
+def _sources_of(flag: Flag) -> set[str]:
+    # Only a missing balance sheet may rest on no fact.
+    return {fact_id.split(".")[0] for fact_id in flag.fact_ids} or {"anaf_financials"}
 
 
-def _new_cases(before: Report, after: Report) -> list[Change]:
-    known, found = _cases(before), _cases(after)
-    total = _values(before, "courts", "case_count").get("case_count", 0)
-    # A list cut short shows the own insolvency cases and then the newest. An older case that moves into it,
-    # as others leave, is not new.
-    dated = [str(c["case_date"]) for c in known.values() if c["case_insolvency"] != "own" and c["case_date"]]
-    oldest = min(dated, default="") if total > len(known) else ""
-    return [
-        Change("new_case", (number, court, case["case_category"], case["case_date"]))
-        for (number, court), case in found.items()
-        if (number, court) not in known and (case["case_insolvency"] == "own" or str(case["case_date"]) > oldest)
-    ]
+def _years(report: Report) -> dict[int, set[str]]:
+    """The figures of each balance sheet year."""
+    years: dict[int, set[str]] = {}
+    for fact in _result(report, "anaf_financials").facts:
+        if fact.as_of:
+            years.setdefault(fact.as_of.year, set()).add(fact.key)
+    return years
 
 
-def _years(report: Report) -> set[int]:
-    return {
-        fact.as_of.year
-        for result in report.results
-        if result.source == "anaf_financials"
-        for fact in result.facts
-        if fact.as_of
-    }
+def _contradicted(flag: Flag, after: Report) -> bool:
+    """Whether what is known now speaks against a flag that is no longer raised, rather than just lacking."""
+    facts = {fact.id for result in after.results for fact in result.facts}
+    if any(i.startswith("anaf_company.") and i not in facts for i in flag.fact_ids):
+        return False
+    years = _years(after)
+    newest = max(years, default=0)
+    match flag.code:
+        case "negative_equity":
+            return "total_equity" in years.get(newest, ())
+        case "net_loss":
+            return "net_loss" in years.get(newest, ())
+        case "revenue_drop":
+            return all("net_revenue" in years.get(year, ()) for year in (newest, newest - 1))
+        case "no_recent_balance_sheet":
+            return newest >= expected_balance_year(after.created_at.astimezone(BUCHAREST).date())
+    return True
+
+
+def _oldest_of_cut_list(result: SourceResult) -> str:
+    """The date before which a case that was not listed may just have been beyond the end of the list."""
+    cases = _cases(result).values()
+    total = next((fact.value for fact in result.facts if fact.key == "case_count"), 0)
+    # A list cut short shows the own insolvency cases and then the newest.
+    dated = [str(case["case_date"].value) for case in cases if not _is_own(case) and "case_date" in case]
+    return min(dated, default="") if total > len(cases) else ""
+
+
+def _case_changes(was: SourceResult, now: SourceResult, after: SourceResult) -> list[Change]:
+    """The cases to tell about, given what was known, what was just found and what is known now."""
+    complete = _comparable(was) and _comparable(now)
+    # Taken over silently: there was nothing before.
+    if now.status == "failed" or (was.status == "failed" and _comparable(now)):
+        return []
+    known = _cases(was)
+    searched = max((fact.as_of.isoformat() for fact in was.facts if fact.as_of), default="")
+    oldest = _oldest_of_cut_list(was) if complete else ""
+    changes = []
+    for (number, court), case in _cases(after).items():
+        if (number, court) in known:
+            continue
+        filed = str(case["case_date"].value) if "case_date" in case else ""
+        category = case["case_category"].value if "case_category" in case else None
+        values = (number, court, category, filed)
+        older = bool(searched) and filed < searched
+        if _is_own(case):
+            changes.append(Change("found_case" if older or was.status == "failed" else "new_case", values))
+        elif complete and filed > oldest:
+            changes.append(Change("new_case", values))
+        # Without two complete results, only the date shows that a case was not there before.
+        elif not complete and searched and not older:
+            changes.append(Change("new_case", values))
+    return changes
 
 
 def diff_reports(old: Report, new: Report) -> list[Change]:
     """What changed at the company. Retrieval dates, wording and order are not changes."""
     before, after = merge(old, new)
+    renamed = _renamed(old, new)
     changes = []
     if before.company.name != after.company.name:
         changes.append(Change("name", (before.company.name, after.company.name)))
@@ -123,10 +233,29 @@ def diff_reports(old: Report, new: Report) -> list[Change]:
         if was is not None and now is not None and was != now:
             changes.append(Change(kind, (now,)))
 
-    raised = {flag.code for flag in after.flags} - _FLAGS_OF_FACTS
-    cleared = {flag.code for flag in before.flags} - _FLAGS_OF_FACTS
-    changes += [Change("flag_raised", (f.code,)) for f in after.flags if f.code in raised - cleared]
-    changes += [Change("flag_cleared", (f.code,)) for f in before.flags if f.code in cleared - raised]
+    # What the user has not seen, from the sources that are checked in full for the first time.
+    seen = {flag.code for flag in old.flags} | _FLAGS_OF_FACTS
+    for source in SOURCES:
+        if source == "courts" and renamed:
+            continue
+        if not _comparable(_result(old, source)) and _comparable(_result(new, source)):
+            unseen = [f.code for f in after.flags if source in _sources_of(f) and f.code not in seen]
+            if unseen:
+                changes.append(Change("first_check", (source,)))
+                changes += [Change("flag_present", (code,)) for code in unseen]
+                seen |= set(unseen)
+    if renamed:
+        changes.append(Change("courts_renamed", ()))
+        changes += [Change("flag_present", (f.code,)) for f in after.flags if f.code == "insolvency_case"]
+
+    raised = {flag.code for flag in after.flags}
+    known = {flag.code for flag in before.flags}
+    changes += [Change("flag_raised", (f.code,)) for f in after.flags if f.code not in known | _FLAGS_OF_FACTS]
+    changes += [
+        Change("flag_cleared", (f.code,))
+        for f in before.flags
+        if f.code not in raised | _FLAGS_OF_FACTS and _contradicted(f, after)
+    ]
 
     statuses = []
     for report in (before, after):
@@ -135,11 +264,12 @@ def diff_reports(old: Report, new: Report) -> list[Change]:
     was, now = statuses
     changes += [Change("status_added", (name,)) for code, name in now.items() if code not in was]
     changes += [Change("status_removed", (name,)) for code, name in was.items() if code not in now]
-    changes += _new_cases(before, after)
+    if not renamed:
+        changes += _case_changes(_result(old, "courts"), _result(new, "courts"), _result(after, "courts"))
 
-    known = _years(before)
-    newest = max(known, default=0)
-    changes += [Change("balance_year", (year,)) for year in sorted(_years(after) - known) if year > newest]
+    years = _years(before)
+    newest = max(years, default=0)
+    changes += [Change("balance_year", (year,)) for year in sorted(_years(after).keys() - years) if year > newest]
     return changes
 
 
@@ -172,14 +302,14 @@ async def _tell(
         if isinstance(outcome, Refusal) and outcome.reason == "not_found":
             if not watch["gone"]:
                 name = old.company.name if old else str(cui)
-                keyboard = messages.report_keyboard(cui, lang, watched=True)
+                keyboard = messages.report_keyboard(cui, lang, watched=True, stamp=messages.stamp(old) if old else 0)
                 await messages.send(bot, user_id, messages.gone_lines(name, cui, lang), keyboard)
                 gone = True
         elif isinstance(outcome, Report):
             next_baseline = outcome
             if old:
                 if changes := diff_reports(old, outcome):
-                    keyboard = messages.report_keyboard(cui, lang, watched=True)
+                    keyboard = messages.report_keyboard(cui, lang, watched=True, stamp=messages.stamp(outcome))
                     await messages.send(bot, user_id, messages.change_lines(outcome, changes, lang), keyboard)
                 next_baseline = merge(old, outcome)[1]
             baseline, gone = next_baseline.model_dump_json(), False

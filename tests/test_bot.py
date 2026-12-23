@@ -1,10 +1,11 @@
 import asyncio
 import logging
 import os
+import re
 import signal
 import threading
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import count
 
 import pytest
@@ -19,6 +20,7 @@ from aiogram.methods import (
     SetMyCommands,
 )
 from aiogram.types import Update
+from facts import HEALTHY_YEAR, courts, financials
 from fakes import CUI, RISE, fake_bot, settings
 
 from company_check import bot as app
@@ -125,6 +127,11 @@ async def until(done):
             await asyncio.sleep(0.01)
 
 
+def stamped(chat, action) -> str:
+    """The data of the button under the last brief."""
+    return next(data for data in reversed(chat.buttons()) if data.startswith(f"{action}:"))
+
+
 def assert_no_previews(requests):
     for request in requests:
         if isinstance(request, (SendMessage, EditMessageText)):
@@ -135,7 +142,12 @@ def assert_no_previews(requests):
 # --- Who may use the bot ---
 
 _ATTEMPTS = ["/start", f"/check {CUI}", "/watches", str(CUI), "secret words"]
-_BUTTONS = [f"{a}:{CUI}:en" for a in ("check", "pdf", "src", "watch", "unwatch", "remove")] + ["lang:0:ro", "junk"]
+_BUTTONS = [f"{a}:{CUI}:en" for a in ("check", "pdf", "src", "remove")] + [
+    f"watch:{CUI}:en:1",
+    f"unwatch:{CUI}:en:1",
+    "lang:0:ro",
+    "junk",
+]
 
 
 @pytest.mark.parametrize("text", _ATTEMPTS)
@@ -259,7 +271,9 @@ async def test_a_check_shows_progress_then_the_brief(chat, text):
     assert "ANAF company status: checked" in edits[0].text
     assert "EXEMPLU SRL" in edits[-1].text and TEXTS["en"]["report.disclaimer"] in edits[-1].text
     assert edits[-1].reply_markup
-    assert chat.buttons() == [f"pdf:{CUI}:en", f"src:{CUI}:en", f"watch:{CUI}:en"]
+    pdf, sources_button, watch_button = chat.buttons()
+    assert (pdf, sources_button) == (f"pdf:{CUI}:en", f"src:{CUI}:en")
+    assert re.fullmatch(rf"watch:{CUI}:en:\d+", watch_button)
     assert_no_previews(chat.session.requests)
 
 
@@ -431,7 +445,7 @@ async def test_the_sources_button(chat):
 
 @pytest.mark.parametrize("action", ["pdf", "src", "watch"])
 async def test_a_report_that_is_no_longer_stored(chat, sources, action):
-    await chat.tap(f"{action}:{CUI}:en")
+    await chat.tap(f"{action}:{CUI}:en:0" if action == "watch" else f"{action}:{CUI}:en")
 
     assert chat.texts() == [TEXTS["en"]["bot.report_gone"]]
     assert chat.buttons() == [f"check:{CUI}:en"]
@@ -447,13 +461,15 @@ async def test_the_sample_button_checks(chat):
 
 async def test_watch_list_and_stop(chat):
     await chat.say(str(CUI))
+    watch_data = stamped(chat, "watch")
 
-    await chat.tap(f"watch:{CUI}:en")
-    (markup,) = chat.session.of(EditMessageReplyMarkup)
-    assert chat.buttons()[-1] == f"unwatch:{CUI}:en"
+    await chat.tap(watch_data)
+    assert len(chat.session.of(EditMessageReplyMarkup)) == 1
+    assert chat.buttons()[-1] == watch_data.replace("watch", "unwatch")
+    assert chat.texts() == [TEXTS["en"]["bot.watching"].format(cui=f"<code>{CUI}</code>")]
     assert await db.is_watched(chat.deps.pool, USER, CUI)
     await chat.say(str(CUI))
-    assert chat.buttons()[-1] == f"unwatch:{CUI}:en"
+    assert chat.buttons()[-1].startswith(f"unwatch:{CUI}:en:")
 
     await chat.say("/watches")
     (listing,) = chat.session.of(SendMessage)
@@ -470,12 +486,70 @@ async def test_watch_list_and_stop(chat):
 
 async def test_stop_watching_under_the_brief(chat):
     await chat.say(str(CUI))
-    await chat.tap(f"watch:{CUI}:en")
+    await chat.tap(stamped(chat, "watch"))
 
-    await chat.tap(f"unwatch:{CUI}:en")
+    await chat.tap(stamped(chat, "unwatch"))
 
-    assert chat.buttons()[-1] == f"watch:{CUI}:en"
+    assert chat.buttons()[-1].startswith(f"watch:{CUI}:en:")
     assert not await db.is_watched(chat.deps.pool, USER, CUI)
+
+
+async def watched_baseline(chat, user_id=USER) -> str:
+    (row,) = await db.fetch_watches(chat.deps.pool, user_id)
+    return row["baseline"]
+
+
+async def test_watching_again_keeps_the_baseline(chat, clock):
+    await chat.say(str(CUI))
+    watch_data = stamped(chat, "watch")
+    await chat.tap(watch_data)
+    first = await watched_baseline(chat)
+    clock.now += timedelta(days=2)
+    await chat.say(str(CUI))
+
+    await chat.tap(watch_data.replace(":en:", ":ro:"))
+
+    assert await watched_baseline(chat) == first
+    assert chat.texts() == [TEXTS["ro"]["bot.already_watching"].format(cui=f"<code>{CUI}</code>")]
+    assert await chat.deps.pool.fetchval("SELECT lang FROM watch") == "ro"
+
+
+async def test_watching_under_an_old_brief_shows_the_current_one_first(chat, clock, sources):
+    await chat.say(str(CUI))
+    old_button = stamped(chat, "watch")
+    clock.now += timedelta(days=2)
+    loss = HEALTHY_YEAR | {"net_profit": 0, "net_loss": 5}
+    sources.results["anaf_financials"] = financials({2024: HEALTHY_YEAR, 2025: loss})
+    await chat.say(str(CUI), user_id=OTHER)
+
+    await chat.tap(old_button)
+
+    brief, watching = chat.texts()
+    assert "Net loss" in brief and "EXEMPLU SRL" in brief
+    assert watching.startswith("Watching")
+    assert "Net loss" in await watched_baseline(chat) or "net_loss" in await watched_baseline(chat)
+
+
+async def test_watching_names_the_sources_that_are_incomplete(chat, sources):
+    sources.results["courts"] = courts(partial=True)
+    sources.results["registry"] = SourceResult(source="registry", status="failed", facts=[])
+    await chat.say(str(CUI))
+
+    await chat.tap(stamped(chat, "watch"))
+
+    assert "court cases, trade registry statuses" in chat.texts()[-1]
+
+
+@pytest.mark.parametrize("action", ["unwatch", "remove"])
+async def test_one_user_cannot_touch_another_users_watch(chat, action):
+    for user_id in (USER, OTHER):
+        await chat.say(str(CUI), user_id=user_id)
+        await chat.tap(stamped(chat, "watch"), user_id=user_id)
+
+    await chat.tap(f"remove:{CUI}:en" if action == "remove" else f"unwatch:{CUI}:en:0")
+
+    assert not await db.is_watched(chat.deps.pool, USER, CUI)
+    assert await db.is_watched(chat.deps.pool, OTHER, CUI)
 
 
 async def test_bad_button_data_does_nothing(chat, sources):

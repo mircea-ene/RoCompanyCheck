@@ -125,6 +125,11 @@ def _without_status(company_name: str) -> str:
     return name[: status.start()] if status else name
 
 
+def name_searched(company_name: str) -> str:
+    """What decides which cases are matched: two names with the same result find the same cases."""
+    return normalize_name(_without_status(company_name))
+
+
 def _search_term(company_name: str) -> str:
     """The name without "SC" and legal form, which parties are written with in many ways.
 

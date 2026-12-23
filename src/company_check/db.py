@@ -108,12 +108,11 @@ async def save_lang(pool: asyncpg.Pool, user_id: int, lang: str) -> None:
 
 
 async def save_watch(pool: asyncpg.Pool, user_id: int, cui: int, lang: str, baseline: str, now: datetime) -> None:
-    """Start watching, or start again with a new baseline."""
+    """Start watching. A watch that is already there keeps its baseline, so that nothing untold is lost."""
     await pool.execute(
         """
         INSERT INTO watch (user_id, cui, lang, baseline, created_at, checked_at) VALUES ($1, $2, $3, $4, $5, $5)
-        ON CONFLICT (user_id, cui) DO UPDATE SET lang = excluded.lang, baseline = excluded.baseline,
-            created_at = excluded.created_at, checked_at = excluded.checked_at, gone = false
+        ON CONFLICT (user_id, cui) DO UPDATE SET lang = excluded.lang
         """,
         user_id,
         cui,
@@ -121,6 +120,12 @@ async def save_watch(pool: asyncpg.Pool, user_id: int, cui: int, lang: str, base
         baseline,
         now,
     )
+
+
+async def set_watch_lang(pool: asyncpg.Pool, user_id: int, cui: int, lang: str) -> bool:
+    """Write to a watcher in this language from now on. Return whether the user watches the company."""
+    status = await pool.execute("UPDATE watch SET lang = $3 WHERE user_id = $1 AND cui = $2", user_id, cui, lang)
+    return status != "UPDATE 0"
 
 
 async def delete_watch(pool: asyncpg.Pool, user_id: int, cui: int) -> None:
@@ -175,7 +180,7 @@ async def mark_checked(
     baseline: str | None = None,
     gone: bool | None = None,
 ) -> None:
-    """Record a check of a watch, and what changed with it. A watch started again meanwhile is left as it is."""
+    """Record a check of a watch, and what changed with it. A watch removed and started meanwhile is left as it is."""
     await pool.execute(
         """
         UPDATE watch SET checked_at = $4, baseline = coalesce($5::jsonb, baseline), gone = coalesce($6, gone)

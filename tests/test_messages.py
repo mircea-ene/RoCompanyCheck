@@ -126,11 +126,12 @@ def test_long_texts_are_split_between_lines():
 
 
 def test_callback_data_is_short_and_checked():
-    data = messages.callback_data("unwatch", 9999999999, "ro")
+    data = messages.callback_data("unwatch", 9999999999, "ro", messages.stamp(make()))
     assert len(data.encode()) < 64
 
-    assert messages.parse_callback("pdf:14399840:en") == ("pdf", 14399840, "en")
-    assert messages.parse_callback("lang:0:ro") == ("lang", 0, "ro")
+    assert messages.parse_callback("pdf:14399840:en") == ("pdf", 14399840, "en", 0)
+    assert messages.parse_callback("lang:0:ro") == ("lang", 0, "ro", 0)
+    assert messages.parse_callback("watch:14399840:en:1765000000000001") == ("watch", 14399840, "en", 1765000000000001)
     for bad in (
         None,
         "",
@@ -140,6 +141,8 @@ def test_callback_data_is_short_and_checked():
         "drop:14399840:en",
         "pdf:14399840:de",
         "pdf:14399840:en:1",
+        "watch:14399840:en",
+        "watch:14399840:en:x",
         "pdf:RO14399840:en",
         "pdf: 14399840:en",
     ):

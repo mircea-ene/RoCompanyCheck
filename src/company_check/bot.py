@@ -229,7 +229,8 @@ class _Handlers:
             outcome = await build_report(cui, lang, self.deps, _Progress(bot, message, cui, lang))
             if isinstance(outcome, Report):
                 lines = messages.brief(outcome, lang)
-                keyboard = messages.report_keyboard(cui, lang, await db.is_watched(self.deps.pool, user_id, cui))
+                watched = await db.is_watched(self.deps.pool, user_id, cui)
+                keyboard = messages.report_keyboard(cui, lang, watched, messages.stamp(outcome))
             else:
                 lines = [TEXTS[lang][f"refusal.{outcome.reason}"]]
         except asyncio.CancelledError:
@@ -263,7 +264,7 @@ class _Handlers:
         if parsed is None:
             await query.answer()
             return
-        action, cui, lang = parsed
+        action, cui, lang, shown = parsed
         user_id = query.from_user.id
         toast = TEXTS[lang]["bot.stopped_watching"] if action in ("unwatch", "remove") else None
         # Answered first: Telegram waits only briefly, and an old button must still work.
@@ -279,17 +280,21 @@ class _Handlers:
                     text, keyboard = _start_message(lang)
                     await _replace(bot, query.message, [text], keyboard)
             case "pdf" | "src" | "watch":
-                await self._with_report(query, bot, action, cui, lang)
+                await self._with_report(query, bot, action, cui, lang, shown)
             case "unwatch":
                 await db.delete_watch(self.deps.pool, user_id, cui)
-                await self._set_keyboard(query, bot, messages.report_keyboard(cui, lang, watched=False))
+                await self._set_keyboard(query, bot, messages.report_keyboard(cui, lang, watched=False, stamp=shown))
             case "remove":
                 await db.delete_watch(self.deps.pool, user_id, cui)
                 await self._remove_button(query, bot, lang)
 
-    async def _with_report(self, query: CallbackQuery, bot: Bot, action: str, cui: int, lang: Lang) -> None:
-        """The buttons that use the stored report."""
+    async def _with_report(self, query: CallbackQuery, bot: Bot, action: str, cui: int, lang: Lang, shown: int) -> None:
+        """The buttons that use the stored report. `shown` is the stamp of the report the button is under."""
         user_id = query.from_user.id
+        if action == "watch" and await db.set_watch_lang(self.deps.pool, user_id, cui, lang):
+            await self._set_keyboard(query, bot, messages.report_keyboard(cui, lang, watched=True, stamp=shown))
+            await messages.send(bot, user_id, [TEXTS[lang]["bot.already_watching"].format(cui=f"<code>{cui}</code>")])
+            return
         report = await load_latest(self.deps.pool, cui, lang)
         if report is None:
             keyboard = InlineKeyboardMarkup(
@@ -299,13 +304,28 @@ class _Handlers:
         elif action == "src":
             await messages.send(bot, user_id, messages.sources_view(report, lang))
         elif action == "watch":
-            await db.save_watch(self.deps.pool, user_id, cui, lang, report.model_dump_json(), self.deps.now())
-            await self._set_keyboard(query, bot, messages.report_keyboard(cui, lang, watched=True))
-            await messages.send(bot, user_id, [TEXTS[lang]["bot.watching"].format(cui=f"<code>{cui}</code>")])
+            await self._watch(query, bot, report, lang, shown)
         else:
             data = await asyncio.to_thread(render_pdf, report, lang)
             name = f"{cui}_{report.created_at.astimezone(BUCHAREST).date().isoformat()}.pdf"
             await messages.retrying(lambda: bot.send_document(user_id, BufferedInputFile(data, name)))
+
+    async def _watch(self, query: CallbackQuery, bot: Bot, report: Report, lang: Lang, shown: int) -> None:
+        """Start watching from a report that the user has seen."""
+        user_id, cui = query.from_user.id, report.company.cui
+        keyboard = messages.report_keyboard(cui, lang, watched=True, stamp=messages.stamp(report))
+        if messages.stamp(report) != shown:
+            # The stored report is not the one the button was under, so the user sees it first.
+            await messages.send(bot, user_id, messages.brief(report, lang), keyboard)
+        await db.save_watch(self.deps.pool, user_id, cui, lang, report.model_dump_json(), self.deps.now())
+        if messages.stamp(report) == shown:
+            await self._set_keyboard(query, bot, keyboard)
+        lines = [TEXTS[lang]["bot.watching"].format(cui=f"<code>{cui}</code>")]
+        incomplete = [r.source for r in report.results if r.partial or r.status == "failed"]
+        if incomplete:
+            sources = ", ".join(TEXTS[lang][f"source.{source}"] for source in incomplete)
+            lines.append(TEXTS[lang]["bot.watching_incomplete"].format(sources=sources))
+        await messages.send(bot, user_id, lines)
 
     async def _set_keyboard(self, query: CallbackQuery, bot: Bot, keyboard: InlineKeyboardMarkup | None) -> None:
         if query.message is None:

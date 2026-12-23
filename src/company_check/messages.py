@@ -8,7 +8,7 @@ import asyncio
 import html
 import re
 from collections.abc import Awaitable, Callable, Sequence
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -33,7 +33,9 @@ _WORD_JOINER = "\u2060"
 _NUMBER = re.compile(r"\+?\d(?:[ ().\-]?\d){6,}")
 # What a mention, hashtag, cashtag, command, link or address hangs on.
 _TRIGGER = re.compile(r"([@#$/\\.:])(?=\S)")
-_CALLBACK = re.compile(r"(check|pdf|src|watch|unwatch|remove|lang):([0-9]{1,10}):(ro|en)")
+# The buttons that watch or stop watching also say which report they are under.
+_CALLBACK = re.compile(r"(?:(check|pdf|src|remove|lang)|(watch|unwatch)):([0-9]{1,10}):(ro|en)(?(2):([0-9]{1,17}))")
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _SEVERITY_MARKS = {"serious": "🔴", "warning": "🟠", "info": "🔵"}
 _ATTEMPTS = 3
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
@@ -105,7 +107,7 @@ def sources_view(report: Report, lang: Lang) -> list[str]:
 def _change_line(change: "Change", lang: Lang) -> str:
     texts = TEXTS[lang]
     match change.kind:
-        case "flag_raised" | "flag_cleared":
+        case "flag_raised" | "flag_cleared" | "flag_present":
             return texts[f"change.{change.kind}"].format(title=texts[f"flag.{change.values[0]}.title"])
         case "status_added" | "status_removed":
             return texts[f"change.{change.kind}"].format(status=safe(change.values[0]))
@@ -116,22 +118,27 @@ def _change_line(change: "Change", lang: Lang) -> str:
             return texts["change.name"].format(old=code(old), new=code(new))
         case "balance_year":
             return texts["change.balance_year"].format(year=change.values[0])
-        case "new_case":
+        case "first_check":
+            source = texts[f"source.{change.values[0]}"]
+            return texts["change.first_check"].format(source=f"{source[0].upper()}{source[1:]}")
+        case "courts_renamed":
+            return texts["change.courts_renamed"]
+        case "new_case" | "found_case":
             number, court, category, filed = change.values
-            details = [
-                safe(number),
-                safe(court),
-                safe(category),
-                format_date(date.fromisoformat(filed), lang) if filed else "",
-            ]
-            return texts["change.new_case"].format(details=" · ".join(filter(None, details)))
+            day_filed = format_date(date.fromisoformat(filed), lang) if filed else None
+            details = [safe(value) for value in (number, court, category, day_filed) if value]
+            return texts[f"change.{change.kind}"].format(details=" · ".join(details))
     raise ValueError(f"unknown change: {change.kind}")
 
 
 def change_lines(report: Report, changes: Sequence["Change"], lang: Lang) -> list[str]:
     """What a watcher is told. `report` is the company's new report."""
     texts = TEXTS[lang]
-    court_notes = source_notes("courts", lang) if any(change.kind == "new_case" for change in changes) else []
+    about_courts = any(
+        change.kind in ("new_case", "found_case", "courts_renamed") or "insolvency_case" in change.values
+        for change in changes
+    )
+    court_notes = source_notes("courts", lang) if about_courts else []
     return [
         _heading(texts["watch.changes"]),
         *_company_lines(report),
@@ -169,36 +176,43 @@ def split(lines: Sequence[str]) -> list[str]:
 # --- Buttons ---
 
 
-def callback_data(action: str, cui: int, lang: Lang) -> str:
-    return f"{action}:{cui}:{lang}"
+def stamp(report: Report) -> int:
+    """What tells one report of a company from another: when it was made."""
+    return (report.created_at - _EPOCH) // timedelta(microseconds=1)
 
 
-def parse_callback(data: str | None) -> tuple[str, int, Lang] | None:
-    """The action, CUI and language of a button, or None. A client can send any data, so it is checked like input."""
+def callback_data(action: str, cui: int, lang: Lang, report_stamp: int = 0) -> str:
+    data = f"{action}:{cui}:{lang}"
+    return f"{data}:{report_stamp}" if action in ("watch", "unwatch") else data
+
+
+def parse_callback(data: str | None) -> tuple[str, int, Lang, int] | None:
+    """The action, CUI, language and report of a button, or None. A client can send any data, so it is checked."""
     match = _CALLBACK.fullmatch(data or "")
     if match is None:
         return None
-    action, digits, lang = match.groups()
+    other, watching, digits, lang, report_stamp = match.groups()
+    action, report_stamp = other or watching, int(report_stamp or 0)
     if action == "lang":
-        return (action, 0, lang) if digits == "0" else None
+        return (action, 0, lang, 0) if digits == "0" else None
     try:
         cui = parse_cui(digits)
     except InvalidCui:
         return None
-    return action, cui, lang
+    return action, cui, lang, report_stamp
 
 
-def button(text: str, action: str, cui: int, lang: Lang) -> InlineKeyboardButton:
-    return InlineKeyboardButton(text=text, callback_data=callback_data(action, cui, lang))
+def button(text: str, action: str, cui: int, lang: Lang, report_stamp: int = 0) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=callback_data(action, cui, lang, report_stamp))
 
 
-def report_keyboard(cui: int, lang: Lang, watched: bool) -> InlineKeyboardMarkup:
+def report_keyboard(cui: int, lang: Lang, watched: bool, stamp: int) -> InlineKeyboardMarkup:
     texts = TEXTS[lang]
     watch = "unwatch" if watched else "watch"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [button(texts["button.pdf"], "pdf", cui, lang), button(texts["button.sources"], "src", cui, lang)],
-            [button(texts[f"button.{watch}"], watch, cui, lang)],
+            [button(texts[f"button.{watch}"], watch, cui, lang, stamp)],
         ]
     )
 

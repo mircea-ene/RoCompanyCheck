@@ -119,8 +119,13 @@ def _financial_flags(years: dict[int, dict[str, Fact]]) -> list[Flag]:
     return flags
 
 
+def expected_balance_year(today: date) -> int:
+    """The newest year whose balance sheet should be there by now."""
+    return today.year - (1 if today.month >= _BALANCE_SHEET_MONTH else 2)
+
+
 def _missing_balance_sheet(facts: dict[str, Fact], years: dict[int, dict[str, Fact]], today: date) -> list[Flag]:
-    expected = today.year - (1 if today.month >= _BALANCE_SHEET_MONTH else 2)
+    expected = expected_balance_year(today)
     registered = facts.get("anaf_company.registration_date")
     # A company founded after that year has no balance sheet for it.
     if registered and str(registered.value)[:4] > str(expected):

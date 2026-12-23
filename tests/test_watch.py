@@ -60,34 +60,192 @@ def test_retrieval_dates_wording_and_order_are_not_changes():
     assert diff_reports(old, new) == []
 
 
-@pytest.mark.parametrize(
-    "gap",
-    [
-        failed("courts"),
-        courts(own_case("2025-05-05"), partial=True),
-    ],
-)
-def test_a_source_that_failed_or_was_partial_is_compared_when_it_can_be_checked_again(gap):
+def test_a_source_that_failed_keeps_the_old_data_until_it_can_be_checked():
     old = make(healthy_results(courts=courts(creditor_case())))
-    gapped = make(healthy_results(courts=gap))
+    gapped = make(healthy_results(courts=failed("courts")))
 
     assert diff_reports(old, gapped) == []
     baseline = watch.merge(old, gapped)[1]
     again = make(healthy_results(courts=courts(creditor_case(), own_case("2025-05-05"))))
     changes = kinds(diff_reports(baseline, again))
     assert ("flag_raised", "insolvency_case") in changes
-    assert [c for c in changes if c[0] == "new_case"] == [
-        ("new_case", "1234/3/2025", "TribunalulBUCURESTI", "Faliment", "2025-05-05")
-    ]
+    assert ("found_case", "1234/3/2025", "TribunalulBUCURESTI", "Faliment", "2025-05-05") in changes
     assert diff_reports(watch.merge(baseline, again)[1], again) == []
 
 
-def test_a_source_that_the_baseline_lacks_is_taken_over_without_a_message():
+@pytest.mark.parametrize(
+    ("result", "source"),
+    [
+        (registry((1070, "insolvență")), "registry"),
+        (courts(own_case("2025-05-05")), "courts"),
+        (financials({2025: HEALTHY_YEAR | {"total_equity": -1}}), "anaf_financials"),
+    ],
+)
+def test_a_first_full_check_is_told_with_its_flags(result, source):
+    gap = SourceResult(source=source, status="failed", facts=[])
+    old = make(healthy_results(**{source: gap}))
+    new = make(healthy_results(**{source: result}))
+
+    changes = kinds(diff_reports(old, new))
+
+    assert changes[0] == ("first_check", source)
+    assert {kind for kind, *_ in changes[1:]} == {"flag_present"}
+    assert [("flag_present", flag.code) for flag in new.flags] == changes[1:]
+    assert diff_reports(watch.merge(old, new)[1], new) == []
+
+
+def test_a_first_full_check_without_flags_is_taken_over_silently():
     old = make(healthy_results(registry=failed("registry"), courts=failed("courts")))
-    new = make(healthy_results(registry=registry((1070, "insolvență")), courts=courts(own_case("2025-05-05"))))
+    new = make(healthy_results(courts=courts(creditor_case("2026-12-23"))))
 
     assert diff_reports(old, new) == []
     assert diff_reports(watch.merge(old, new)[1], new) == []
+
+
+# --- Court results that are always partial ---
+
+
+def later(results=None, days=30) -> Report:
+    """A report made after the baseline, with its court data dated then."""
+    moment = NOW + timedelta(days=days)
+    dated = [
+        r.model_copy(update={"facts": [f.model_copy(update={"as_of": moment.date()}) for f in r.facts]})
+        if r.source == "courts"
+        else r
+        for r in results
+    ]
+    return make(dated, created_at=moment)
+
+
+def partial_courts(*cases, days=30) -> Report:
+    return later(healthy_results(courts=courts(*cases, partial=True)), days=days)
+
+
+def numbered(number, day) -> dict:
+    return creditor_case(day) | {"number": number}
+
+
+@pytest.mark.parametrize("baseline_partial", [True, False])
+def test_partial_court_results_report_what_was_filed_since(baseline_partial):
+    old = make(healthy_results(courts=courts(numbered("1/1/2026", "2026-12-01"), partial=baseline_partial)))
+    new = partial_courts(numbered("2/1/2027", "2027-01-10"), numbered("3/1/2026", "2026-11-01"))
+
+    assert [(c.kind, c.values[0]) for c in diff_reports(old, new)] == [("new_case", "2/1/2027")]
+
+
+def test_partial_court_results_report_an_unknown_insolvency_case_of_any_age_once():
+    old = make(healthy_results(courts=courts(partial=True)))
+    older = partial_courts(own_case("2024-05-05", "5/1/2024"), days=30)
+
+    changes = kinds(diff_reports(old, older))
+
+    assert ("flag_raised", "insolvency_case") in changes
+    assert ("found_case", "5/1/2024", "TribunalulBUCURESTI", "Faliment", "2024-05-05") in changes
+    assert not [c for c in changes if c[0] == "new_case"]
+    assert diff_reports(watch.merge(old, older)[1], older) == []
+
+
+def test_a_partial_result_neither_forgets_cases_nor_clears_flags():
+    insolvent = own_case("2025-05-05")
+    old = make(healthy_results(courts=courts(insolvent, numbered("1/1/2026", "2026-12-01"), unclear_insolvencies=1)))
+    empty = partial_courts(days=30)
+
+    assert diff_reports(old, empty) == []
+    baseline = watch.merge(old, empty)[1]
+    again = partial_courts(insolvent, numbered("1/1/2026", "2026-12-01"), days=60)
+    assert diff_reports(baseline, again) == []
+
+
+def test_cases_are_dated_from_the_last_complete_check_however_many_partial_ones_followed():
+    old = make(healthy_results(courts=courts(partial=True)))
+    baseline = watch.merge(old, partial_courts(days=30))[1]
+    # Filed before the partial check, in a month that it could not search.
+    found = partial_courts(numbered("7/1/2027", "2027-01-05"), days=60)
+
+    assert [c.values[0] for c in diff_reports(baseline, found)] == ["7/1/2027"]
+
+
+def test_a_complete_check_after_partial_ones_reports_cases_filed_since_and_flags():
+    old = make(healthy_results(courts=courts(partial=True)))
+    new = later(healthy_results(courts=courts(numbered("2/1/2027", "2027-01-10"), own_case("2024-05-05", "5/1/2024"))))
+
+    changes = kinds(diff_reports(old, new))
+
+    assert [c[:2] for c in changes[:2]] == [("first_check", "courts"), ("flag_present", "insolvency_case")]
+    assert sorted(c[:2] for c in changes[2:]) == [("found_case", "5/1/2024"), ("new_case", "2/1/2027")]
+
+
+# --- A company that changed its name ---
+
+
+def test_after_a_rename_the_courts_are_not_compared():
+    old = make(healthy_results(courts=courts(own_case("2025-05-05"), creditor_case())))
+    new = make(healthy_results(courts=courts(numbered("9/9/2026", "2026-12-20"))), name="ALT NUME SRL")
+
+    assert kinds(diff_reports(old, new)) == [("name", "EXEMPLU SRL", "ALT NUME SRL"), ("courts_renamed",)]
+    assert diff_reports(watch.merge(old, new)[1], new) == []
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_an_insolvency_case_under_the_new_name_is_named(partial):
+    new = make(healthy_results(courts=courts(own_case("2020-05-05"), partial=partial)), name="ALT NUME SRL")
+
+    assert kinds(diff_reports(make(), new))[1:] == [("courts_renamed",), ("flag_present", "insolvency_case")]
+
+
+def test_the_status_in_a_name_or_its_spelling_is_not_a_rename():
+    old = make(healthy_results(courts=courts(creditor_case())))
+    new = make(healthy_results(courts=courts()), name="S.C. EXEMPLU S.R.L. - in insolventa")
+
+    assert ("courts_renamed",) not in kinds(diff_reports(old, new))
+
+
+# --- Balance sheets that leave the years asked for ---
+
+_LOSS = HEALTHY_YEAR | {"net_profit": 0, "net_loss": 5}
+
+
+@pytest.mark.parametrize(
+    ("years", "flag"),
+    [
+        ({2023: HEALTHY_YEAR | {"total_equity": -1}}, "negative_equity"),
+        ({2023: _LOSS}, "net_loss"),
+        ({2023: HEALTHY_YEAR, 2024: HEALTHY_YEAR | {"net_revenue": 1}}, "revenue_drop"),
+    ],
+)
+def test_a_year_that_is_no_longer_asked_for_clears_nothing(years, flag):
+    old = make(healthy_results(anaf_financials=financials(years)))
+    assert flag in [f.code for f in old.flags]
+    # In the next year other years are asked for, and the company has filed none of them.
+    kept = {year: figures for year, figures in years.items() if year > 2023}
+    new = make(healthy_results(anaf_financials=financials(kept)), created_at=datetime(2027, 1, 2, 7, tzinfo=UTC))
+
+    assert diff_reports(old, new) == []
+    assert diff_reports(watch.merge(old, new)[1], new) == []
+
+
+def test_a_flag_is_cleared_only_by_data_that_contradicts_it():
+    old = make(
+        healthy_results(anaf_financials=financials({2024: HEALTHY_YEAR, 2025: HEALTHY_YEAR | {"net_revenue": 1}}))
+    )
+    # The newest year has no year before it to compare with.
+    gap = make(healthy_results(anaf_financials=financials({2027: HEALTHY_YEAR})), created_at=NOW + timedelta(days=400))
+    recovered = make(healthy_results(anaf_financials=financials({2026: HEALTHY_YEAR, 2025: HEALTHY_YEAR})))
+
+    assert ("flag_cleared", "revenue_drop") not in kinds(diff_reports(old, gap))
+    assert ("flag_cleared", "revenue_drop") in kinds(diff_reports(old, recovered))
+
+
+@pytest.mark.parametrize(
+    "gone",
+    [SourceResult(source="registry", status="not_found", facts=[]), registry()],
+)
+def test_statuses_that_are_no_longer_there_clear_nothing(gone):
+    old = make(healthy_results(registry=registry((1070, "insolvență"))))
+    new = make(healthy_results(registry=gone))
+
+    assert diff_reports(old, new) == []
+    assert diff_reports(watch.merge(old, new)[1], old) == []
 
 
 def test_flags_raised_and_cleared():
@@ -136,11 +294,13 @@ def test_vat_inactivity_and_name():
         ("name", "EXEMPLU SRL", "ALT SRL"),
         ("vat", False),
         ("inactive", True),
+        ("courts_renamed",),
     ]
     assert kinds(diff_reports(new, make())) == [
         ("name", "ALT SRL", "EXEMPLU SRL"),
         ("vat", True),
         ("inactive", False),
+        ("courts_renamed",),
     ]
 
 
@@ -426,3 +586,17 @@ def test_the_registry_date_is_not_a_change():
     moved = moved.model_copy(update={"facts": [f.model_copy(update={"as_of": date(2027, 1, 3)}) for f in moved.facts]})
 
     assert diff_reports(make(), make(healthy_results(registry=moved))) == []
+
+
+def test_a_partial_result_after_a_failed_one_tells_only_of_own_insolvency_cases():
+    old = make(healthy_results(courts=failed("courts"), anaf_financials=failed("anaf_financials")))
+    loss = financials({2025: _LOSS}, partial=True)
+    new = later(
+        healthy_results(courts=courts(own_case("2024-05-05"), creditor_case(), partial=True), anaf_financials=loss)
+    )
+
+    changes = kinds(diff_reports(old, new))
+
+    assert [c[0] for c in changes] == ["flag_raised", "found_case"]
+    assert changes[0] == ("flag_raised", "insolvency_case")
+    assert diff_reports(watch.merge(old, new)[1], new) == []
