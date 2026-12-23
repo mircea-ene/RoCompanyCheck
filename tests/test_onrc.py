@@ -28,13 +28,17 @@ FIRMS = [
     firm(333, "J40/3/2000"),
     firm(0, "J40/4/2000"),
     firm("", "J40/5/2000"),
-    firm(601, "F40/1/2000", "PF"),
-    firm(602, "F40/2/2000", "II"),
-    firm(603, "F40/3/2000", "IF"),
-    firm(604, "F40/4/2000", "PFA"),
-    firm(605, "F40/5/2000", "AF"),
+    firm(601, "J40/601/2000", "PF"),
+    firm(602, "J40/602/2000", "II"),
+    firm(603, "J40/603/2000", "IF"),
+    firm(604, "J40/604/2000", "PFA"),
+    firm(605, "J40/605/2000", "AF"),
+    # A registration code starting with F is a natural person's, whatever the form says.
+    firm(606, "F40/6/2000", "SRL"),
+    firm(607, "F2023000607001", ""),
+    firm(608, " f40/8/2000", "N/A"),
 ]
-STATUSES = ["J40/1/2000^1107", "J40/1/2000^1048", "J40/1/2000^1048", "J40/2/2000^9999", "F40/1/2000^1048"]
+STATUSES = ["J40/1/2000^1107", "J40/1/2000^1048", "J40/1/2000^1048", "J40/2/2000^9999", "F40/6/2000^1048"]
 NAMES = ["1048^funcțiune", "1107^insolvență"]
 
 
@@ -143,7 +147,7 @@ async def test_a_company_without_statuses_and_an_unknown_one(pool):
     await run(pool, Portal())
 
     known = await onrc.fetch_status(pool, 333)
-    unknown = await onrc.fetch_status(pool, 601)
+    unknown = await onrc.fetch_status(pool, 606)
 
     assert (known.status, known.facts) == ("ok", [])
     assert (unknown.status, unknown.facts) == ("not_found", [])
@@ -235,7 +239,7 @@ async def test_columns_are_found_by_name(pool):
 async def test_too_many_unreadable_lines_fail_the_import(pool):
     portal = Portal(firms=[*FIRMS, "no separators"])
 
-    await assert_import_fails_and_keeps_the_data(pool, portal, match="od_firme.csv: 1 of 11 lines")
+    await assert_import_fails_and_keeps_the_data(pool, portal, match="od_firme.csv: 1 of 14 lines")
 
 
 async def test_a_few_unreadable_lines_are_counted_and_skipped(pool, monkeypatch, caplog):

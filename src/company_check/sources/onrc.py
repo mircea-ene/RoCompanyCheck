@@ -189,10 +189,12 @@ def _firm_parser(forms: Counter) -> Callable[[str, str, str], tuple | None]:
     def parse(cui: str, reg_no: str, form: str) -> tuple | None:
         form = form.strip().upper()
         forms[form] += 1
-        if form in _NATURAL_PERSON_FORMS or not cui.strip():
+        reg_no = reg_no.strip()
+        # An F registration code is a natural person's, even where the form column is blank or says otherwise.
+        if form in _NATURAL_PERSON_FORMS or reg_no.upper().startswith("F") or not cui.strip():
             return None
         number = _number(cui, 18)
-        return (number, reg_no.strip()) if number > 0 else None
+        return (number, reg_no) if number > 0 else None
 
     return parse
 
