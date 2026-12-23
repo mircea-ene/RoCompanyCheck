@@ -1,0 +1,62 @@
+import pytest
+from pydantic import SecretStr, ValidationError
+
+from company_check.config import Settings
+
+
+@pytest.fixture(autouse=True)
+def clean_environment(monkeypatch):
+    """Keep the developer's shell variables out of these tests."""
+    for name in Settings.model_fields:
+        monkeypatch.delenv(name.upper(), raising=False)
+
+
+def build(**values):
+    # _env_file=None: tests never read the real .env.
+    return Settings(
+        _env_file=None, **{"telegram_bot_token": "test-token", "postgres_password": "test-password"} | values
+    )
+
+
+def test_defaults():
+    settings = build()
+
+    assert settings.aws_profile is None
+    assert settings.aws_region == "eu-central-1"
+    assert settings.claude_model == "eu.anthropic.claude-sonnet-5-5"
+    assert (settings.postgres_host, settings.postgres_port) == ("127.0.0.1", 5434)
+    assert (settings.postgres_user, settings.postgres_db) == ("company_check", "company_check")
+    assert settings.langsmith_tracing is False
+    assert settings.daily_reports_per_user == 10
+    assert settings.daily_reports_total == 200
+    assert settings.watches_per_user == 5
+    assert settings.cache_hours == 24
+
+
+def test_secrets_are_masked():
+    settings = build()
+
+    assert isinstance(settings.telegram_bot_token, SecretStr)
+    assert isinstance(settings.postgres_password, SecretStr)
+    assert "test-token" not in repr(settings)
+    assert "test-password" not in repr(settings)
+
+
+def test_reads_variables_from_an_env_file(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "TELEGRAM_BOT_TOKEN=file-token\nPOSTGRES_PASSWORD=file-password\nPOSTGRES_PORT=6000\n"
+        "AWS_PROFILE=someone\nWATCHES_PER_USER=2\nUNRELATED=ignored\n"
+    )
+
+    settings = Settings(_env_file=env_file)
+
+    assert settings.telegram_bot_token.get_secret_value() == "file-token"
+    assert settings.postgres_port == 6000
+    assert settings.aws_profile == "someone"
+    assert settings.watches_per_user == 2
+
+
+def test_secrets_are_required():
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
