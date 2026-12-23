@@ -1,13 +1,17 @@
 import asyncio
 import logging
-from datetime import date
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 
 import asyncpg
 import httpx
 import pytest
+from facts import company, registry
 
 from company_check import cli
+from company_check.graph import Progress, mermaid_document
+from company_check.models import Company, Flag, Refusal, Report, Sentence, SourceResult
 from company_check.sources import onrc
 
 
@@ -107,3 +111,121 @@ async def test_a_second_import_fails_promptly(pool, database_arguments, monkeypa
         assert await asyncio.wait_for(asyncio.to_thread(exit_code, ["import-onrc"]), 5) == 1
 
     assert "another registry import is running" in caplog.text
+
+
+# --- check ---
+
+REPORT = Report(
+    company=Company(cui=14399840, name="EXEMPLU SRL", reg_no="J40/1/1997", is_legal_entity=True),
+    results=[
+        company(),
+        SourceResult(source="anaf_financials", status="ok", facts=[], partial=True),
+        SourceResult(source="courts", status="failed", facts=[]),
+        registry((1048, "funcțiune")),
+    ],
+    flags=[Flag(code="net_loss", severity="warning", fact_ids=[])],
+    sentences=[Sentence(text="The first sentence.", fact_ids=[])],
+    # Still the day before in UTC, already the next in Romania.
+    created_at=datetime(2026, 12, 22, 23, tzinfo=UTC),
+)
+
+
+@pytest.fixture
+def check(monkeypatch):
+    calls = {"outcome": REPORT, "closed": False}
+
+    @asynccontextmanager
+    async def open_deps():
+        try:
+            yield "deps"
+        finally:
+            calls["closed"] = True
+
+    async def build_report(cui, lang, deps, on_progress, force=False):
+        calls["args"] = (cui, lang, deps, force)
+        if isinstance(calls["outcome"], Exception):
+            raise calls["outcome"]
+        await on_progress(Progress("anaf_company", "ok"))
+        await on_progress(Progress("courts", "failed"))
+        return calls["outcome"]
+
+    monkeypatch.setattr(cli, "open_deps", open_deps)
+    monkeypatch.setattr(cli, "build_report", build_report)
+    return calls
+
+
+def test_check_prints_progress_and_the_report(check, capsys):
+    cli.main(["check", "RO14399840"])
+
+    assert check["args"] == (14399840, "en", "deps", False)
+    assert check["closed"]
+    out = capsys.readouterr().out
+    in_order = [
+        "ANAF company status: checked",
+        "Court cases: could not be checked",
+        "EXEMPLU SRL",
+        "CUI 14399840, J40/1/1997",
+        "The first sentence.",
+        "Net loss: The newest balance sheet found shows a net loss.",
+        "ANAF company status: checked",
+        "https://source.example/page (retrieved 23 December 2026)",
+        "ANAF balance sheets: checked only in part",
+        "Trade registry statuses: checked",
+        "https://source.example/page (retrieved 23 December 2026, data of 3 December 2026)",
+        "Informational only. Based on public data; verify before deciding.",
+    ]
+    position = 0
+    for text in in_order:
+        assert text in out[position:], text
+        position = out.index(text, position)
+
+
+def test_check_in_romanian_and_forced(check, capsys):
+    cli.main(["check", "14399840", "--lang", "ro", "--force"])
+
+    assert check["args"] == (14399840, "ro", "deps", True)
+    out = capsys.readouterr().out
+    assert "Dosarele din instanțe: nu s-a putut verifica" in out
+    assert "(preluat la 23.12.2026, date din 03.12.2026)" in out
+    assert "Doar cu scop informativ." in out
+
+
+def test_check_without_flags_says_so(check, capsys):
+    check["outcome"] = REPORT.model_copy(update={"flags": []})
+
+    cli.main(["check", "14399840"])
+
+    assert "Flags\n- none" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("reason", ["not_found", "not_legal_entity", "unavailable", "daily_limit"])
+def test_check_explains_a_refusal(check, capsys, reason):
+    check["outcome"] = Refusal(reason=reason)
+
+    assert exit_code(["check", "14399840"]) == 1
+
+    assert cli.TEXTS["en"][f"refusal.{reason}"] in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("text", "reason"), [("abc", "format"), ("14399841", "check_digit")])
+def test_check_explains_a_bad_cui_without_connecting(check, capsys, text, reason):
+    assert exit_code(["check", text, "--lang", "ro"]) == 2
+
+    assert cli.TEXTS["ro"][f"cui.{reason}"] in capsys.readouterr().out
+    assert "args" not in check
+
+
+def test_check_failure_exits_non_zero_without_leaking(check, caplog):
+    check["outcome"] = OSError("postgresql://user:hunter2@host")
+
+    assert exit_code(["check", "14399840"]) == 1
+
+    assert "check failed: OSError" in caplog.text
+    assert "hunter2" not in caplog.text
+    assert check["closed"]
+
+
+def test_graph_prints_the_diagram_document(capsys):
+    cli.main(["graph"])
+
+    assert capsys.readouterr().out == mermaid_document()

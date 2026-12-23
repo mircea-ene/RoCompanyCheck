@@ -1,0 +1,193 @@
+"""The LangGraph workflow of one check: the sources, the flags and the verified summary."""
+
+import logging
+import operator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from typing import Annotated, NamedTuple, TypedDict, cast
+from zoneinfo import ZoneInfo
+
+import asyncpg
+import httpx
+from anthropic import AsyncAnthropicBedrock
+from langgraph.config import get_stream_writer
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
+
+from company_check.config import Settings
+from company_check.db import create_pool, init_schema
+from company_check.models import Company, Flag, Sentence, SourceResult
+from company_check.rules import evaluate, facts_by_id
+from company_check.sources import anaf, courts, onrc
+from company_check.summary import SummaryUnavailable, summarize, template_summary, verify
+from company_check.texts import Lang
+
+SOURCES = ("anaf_company", "anaf_financials", "courts", "registry")
+# The first summary and one repair.
+_ATTEMPTS = 2
+_FINANCIAL_YEARS = 3
+
+logger = logging.getLogger(__name__)
+
+
+def _bucharest_today() -> date:
+    return datetime.now(ZoneInfo("Europe/Bucharest")).date()
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True)
+class Deps:
+    http: httpx.AsyncClient
+    pool: asyncpg.Pool
+    claude: AsyncAnthropicBedrock
+    settings: Settings
+    # The date in Romania, and the time.
+    today: Callable[[], date] = _bucharest_today
+    now: Callable[[], datetime] = _utc_now
+
+
+@asynccontextmanager
+async def open_deps(settings: Settings | None = None) -> AsyncIterator[Deps]:
+    """The real dependencies, with the tables created. Everything is closed at the end."""
+    settings = settings or Settings()
+    claude = AsyncAnthropicBedrock(aws_profile=settings.aws_profile, aws_region=settings.aws_region, max_retries=1)
+    async with httpx.AsyncClient() as http, claude:
+        pool = await create_pool(settings)
+        try:
+            await init_schema(pool)
+            yield Deps(http=http, pool=pool, claude=claude, settings=settings)
+        finally:
+            await pool.close()
+
+
+class Progress(NamedTuple):
+    """A source has finished."""
+
+    source: str
+    status: str
+
+
+class CheckState(TypedDict):
+    cui: int
+    lang: Lang
+    company: Company | None
+    results: Annotated[list[SourceResult], operator.add]
+    flags: list[Flag]
+    # What Claude last wrote, not yet checked.
+    drafts: list[str]
+    # What passed the check, in the better of the rounds.
+    sentences: list[Sentence]
+    problems: list[str]
+    attempts: int
+    # The whole summary, as shown.
+    summary: list[Sentence]
+
+
+async def _checked[T](source: str, fetch: Awaitable[T], failed: Callable[[SourceResult], T]) -> T:
+    """The fetchers report their own failures. Anything they let through fails this source, not the whole check."""
+    try:
+        return await fetch
+    except Exception as error:
+        logger.error("%s check failed: %s", source, type(error).__name__)
+        return failed(SourceResult(source=source, status="failed", facts=[]))
+
+
+def _finished(result: SourceResult) -> dict:
+    get_stream_writer()(Progress(result.source, result.status))
+    return {"results": [result]}
+
+
+def build_graph(deps: Deps) -> CompiledStateGraph:
+    async def company(state: CheckState) -> dict:
+        found, result = await _checked(
+            "anaf_company", anaf.fetch_company(deps.http, state["cui"]), lambda failed: (None, failed)
+        )
+        return {"company": found} | _finished(result)
+
+    def after_company(state: CheckState) -> list[str] | str:
+        if state["company"] is None or not state["company"].is_legal_entity:
+            return END
+        return ["financials", "courts", "registry"]
+
+    async def source(name: str, fetch: Awaitable[SourceResult]) -> dict:
+        return _finished(await _checked(name, fetch, lambda failed: failed))
+
+    async def financials(state: CheckState) -> dict:
+        year = deps.today().year
+        years = list(range(year - _FINANCIAL_YEARS, year))
+        return await source("anaf_financials", anaf.fetch_financials(deps.http, state["cui"], years))
+
+    async def court_cases(state: CheckState) -> dict:
+        return await source("courts", courts.fetch_cases(deps.http, state["company"].name))
+
+    async def registry(state: CheckState) -> dict:
+        return await source("registry", onrc.fetch_status(deps.pool, state["cui"]))
+
+    def flags(state: CheckState) -> dict:
+        return {"flags": evaluate(state["results"], deps.today())}
+
+    async def ask_claude(state: CheckState) -> dict:
+        try:
+            drafts = await summarize(
+                deps.claude,
+                list(facts_by_id(state["results"]).values()),
+                state["lang"],
+                state["problems"],
+                model=deps.settings.claude_model,
+            )
+        except SummaryUnavailable as error:
+            logger.warning("no summary from Claude: %s", error)
+            drafts = []
+        return {"drafts": drafts, "attempts": state["attempts"] + 1}
+
+    def after_summarize(state: CheckState) -> str:
+        return "verify" if state["drafts"] else "compose"
+
+    def check_drafts(state: CheckState) -> dict:
+        kept, problems = verify(state["drafts"], list(facts_by_id(state["results"]).values()), state["lang"])
+        if len(state["sentences"]) > len(kept):
+            kept = state["sentences"]
+        return {"sentences": kept, "problems": problems}
+
+    def after_verify(state: CheckState) -> str:
+        return "summarize" if state["problems"] and state["attempts"] < _ATTEMPTS else "compose"
+
+    def compose(state: CheckState) -> dict:
+        return {"summary": template_summary(state["results"], state["flags"], state["lang"], state["sentences"])}
+
+    builder = StateGraph(CheckState)
+    for name, node in (
+        ("company", company),
+        ("financials", financials),
+        ("courts", court_cases),
+        ("registry", registry),
+        ("flags", flags),
+        ("summarize", ask_claude),
+        ("verify", check_drafts),
+        ("compose", compose),
+    ):
+        builder.add_node(name, node)
+    builder.add_edge(START, "company")
+    builder.add_conditional_edges("company", after_company, ["financials", "courts", "registry", END])
+    builder.add_edge(["financials", "courts", "registry"], "flags")
+    builder.add_edge("flags", "summarize")
+    builder.add_conditional_edges("summarize", after_summarize, ["verify", "compose"])
+    builder.add_conditional_edges("verify", after_verify, ["summarize", "compose"])
+    builder.add_edge("compose", END)
+    return builder.compile()
+
+
+def mermaid_document() -> str:
+    """The text of docs/graph.md, drawn from the compiled graph without any network access."""
+    # Drawing runs no node, so the graph needs no dependencies.
+    diagram = build_graph(cast(Deps, None)).get_graph().draw_mermaid()
+    return (
+        "# The check workflow\n\n"
+        "Generated from the code. To update it: `company-check graph > docs/graph.md`.\n\n"
+        f"```mermaid\n{diagram.rstrip()}\n```\n"
+    )

@@ -3,12 +3,19 @@
 import argparse
 import asyncio
 import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from company_check.config import Settings
+from company_check.cui import InvalidCui, parse_cui
 from company_check.db import create_pool, init_schema
+from company_check.graph import Progress, mermaid_document, open_deps
+from company_check.models import Report, SourceResult
+from company_check.report import build_report
 from company_check.sources.onrc import ImportFailedError, import_latest
+from company_check.texts import TEXTS, Lang, format_date
 
 logger = logging.getLogger(__name__)
 
@@ -23,23 +30,103 @@ async def _import_onrc(force: bool) -> None:
         await pool.close()
 
 
+def _source_line(source: str, status: str, lang: Lang) -> str:
+    name = TEXTS[lang][f"source.{source}"]
+    return f"{name[0].upper()}{name[1:]}: {TEXTS[lang][f'status.{status}']}"
+
+
+def _day(moment: datetime, lang: Lang) -> str:
+    return format_date(moment.astimezone(ZoneInfo("Europe/Bucharest")).date(), lang)
+
+
+def _source_lines(result: SourceResult, lang: Lang) -> list[str]:
+    """A source's status, then each page its facts come from, with the dates."""
+    status = "partial" if result.partial and result.status != "failed" else result.status
+    links = {}
+    for fact in result.facts:
+        dates = TEXTS[lang]["report.retrieved"].format(date=_day(fact.retrieved_at, lang))
+        # The registry is a monthly file, so its own date matters too.
+        if result.source == "registry" and fact.as_of:
+            dates += ", " + TEXTS[lang]["report.file_date"].format(date=format_date(fact.as_of, lang))
+        links[f"  {fact.source_url} ({dates})"] = None
+    return [f"- {_source_line(result.source, status, lang)}", *links]
+
+
+def _report_text(report: Report, lang: Lang) -> str:
+    texts = TEXTS[lang]
+    company = report.company
+    flags = [f"- {texts[f'flag.{f.code}.title']}: {texts[f'flag.{f.code}.explanation']}" for f in report.flags]
+    lines = [
+        "",
+        company.name,
+        ", ".join(filter(None, [f"CUI {company.cui}", company.reg_no])),
+        "",
+        texts["report.summary"],
+        *(f"- {sentence.text}" for sentence in report.sentences),
+        "",
+        texts["report.flags"],
+        *(flags or [f"- {texts['report.no_flags']}"]),
+        "",
+        texts["report.sources"],
+        *(line for result in report.results for line in _source_lines(result, lang)),
+        "",
+        texts["report.disclaimer"],
+    ]
+    return "\n".join(lines)
+
+
+async def _check(cui: int, lang: Lang, force: bool) -> bool:
+    """Print the progress and the report, or why there is none. Return whether there is a report."""
+
+    async def on_progress(event: Progress) -> None:
+        print(_source_line(event.source, event.status, lang), flush=True)
+
+    async with open_deps() as deps:
+        outcome = await build_report(cui, lang, deps, on_progress, force=force)
+    if isinstance(outcome, Report):
+        print(_report_text(outcome, lang))
+        return True
+    print(TEXTS[lang][f"refusal.{outcome.reason}"])
+    return False
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="company-check", description="Check Romanian companies from Telegram.")
     commands = parser.add_subparsers(dest="command")
     import_onrc = commands.add_parser("import-onrc", help="import the trade registry from data.gov.ro")
     import_onrc.add_argument("--force", action="store_true", help="import even if this file date is already there")
+    check = commands.add_parser("check", help="check one company and print the report")
+    check.add_argument("cui", help="the company's CUI, with or without RO")
+    check.add_argument("--lang", choices=("ro", "en"), default="en")
+    check.add_argument("--force", action="store_true", help="check again even if a recent report is stored")
+    commands.add_parser("graph", help="print the workflow diagram, the content of docs/graph.md")
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
         return
+    if args.command == "graph":
+        print(mermaid_document(), end="")
+        return
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    level = logging.WARNING if args.command == "check" else logging.INFO
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if args.command == "check":
+        try:
+            cui = parse_cui(args.cui)
+        except InvalidCui as error:
+            print(TEXTS[args.lang][f"cui.{error.reason}"])
+            raise SystemExit(2) from None
+        action, run = "check", _check(cui, args.lang, args.force)
+    else:
+        action, run = "import", _import_onrc(args.force)
     try:
-        asyncio.run(_import_onrc(args.force))
+        succeeded = asyncio.run(run)
     except ImportFailedError as error:
         logger.error("import failed: %s", error)
         raise SystemExit(1) from None
     except Exception as error:
         # Only the kind of error: its message could hold connection details or data.
-        logger.error("import failed: %s", type(error).__name__)
+        logger.error("%s failed: %s", action, type(error).__name__)
         raise SystemExit(1) from None
+    if succeeded is False:
+        raise SystemExit(1)

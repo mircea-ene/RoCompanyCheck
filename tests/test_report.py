@@ -1,0 +1,525 @@
+import asyncio
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
+
+import asyncpg
+import pytest
+from facts import HEALTHY_YEAR, TODAY, company, courts, financials, registry
+from langchain_core.tracers.langchain import LangChainTracer
+from langsmith import utils as langsmith_utils
+
+from company_check import graph, report
+from company_check.config import Settings
+from company_check.models import Company, Refusal, Report, SourceResult
+from company_check.summary import SummaryUnavailable
+
+CUI = 14399840
+SOURCES = ["anaf_company", "anaf_financials", "courts", "registry"]
+RISE = "Net revenue rose from {anaf_financials.net_revenue.2024} to {anaf_financials.net_revenue.2025}."
+EQUITY = "Total equity was {anaf_financials.total_equity.2025}."
+DEBT = "Total debt was {anaf_financials.total_debt.2025}."
+BAD = "The company is excellent."
+RISE_SHOWN = "Net revenue rose from 1,000,000 lei (2024) to 1,200,000 lei (2025)."
+EQUITY_SHOWN = "Total equity was 300,000 lei (2025)."
+NOW = datetime(2026, 12, 23, 10, tzinfo=UTC)
+
+
+class FakeSources:
+    """Stands in for the four fetchers. Set a result, an exception, or a coroutine function to run."""
+
+    def __init__(self):
+        self.company = Company(cui=CUI, name="EXEMPLU SRL", reg_no="J40/1/1997", is_legal_entity=True)
+        self.results = {
+            "anaf_company": company(),
+            "anaf_financials": financials({2024: HEALTHY_YEAR, 2025: HEALTHY_YEAR | {"net_revenue": 1_200_000}}),
+            "courts": courts(),
+            "registry": registry((1048, "funcțiune")),
+        }
+        self.behaviour = {}
+        self.calls = []
+
+    async def _fetch(self, source, *args):
+        self.calls.append((source, *args))
+        if behaviour := self.behaviour.get(source):
+            await behaviour()
+        return self.results[source]
+
+    async def fetch_company(self, client, cui):
+        result = await self._fetch("anaf_company", cui)
+        return (self.company if result.status == "ok" else None), result
+
+    async def fetch_financials(self, client, cui, years):
+        return await self._fetch("anaf_financials", cui, years)
+
+    async def fetch_cases(self, client, name):
+        return await self._fetch("courts", name)
+
+    async def fetch_status(self, pool, cui):
+        return await self._fetch("registry", cui)
+
+    def called(self):
+        return [call[0] for call in self.calls]
+
+
+class FakeClaude:
+    """Answers each request with the next of `answers`: sentences, or an exception."""
+
+    def __init__(self):
+        self.answers = [[RISE]]
+        self.requests = []
+        self.messages = self
+
+    async def parse(self, **request):
+        self.requests.append(request)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return SimpleNamespace(stop_reason="end_turn", parsed_output=SimpleNamespace(sentences=answer))
+
+
+@pytest.fixture
+def sources(monkeypatch):
+    sources = FakeSources()
+    monkeypatch.setattr(graph.anaf, "fetch_company", sources.fetch_company)
+    monkeypatch.setattr(graph.anaf, "fetch_financials", sources.fetch_financials)
+    monkeypatch.setattr(graph.courts, "fetch_cases", sources.fetch_cases)
+    monkeypatch.setattr(graph.onrc, "fetch_status", sources.fetch_status)
+    return sources
+
+
+@pytest.fixture
+def claude():
+    return FakeClaude()
+
+
+class Clock:
+    def __init__(self):
+        self.now = NOW
+        self.today = TODAY
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+def settings(**values):
+    return Settings(_env_file=None, telegram_bot_token="test", postgres_password="test", **values)
+
+
+@pytest.fixture
+def deps(pool, sources, claude, clock):
+    return graph.Deps(
+        http=None,
+        pool=pool,
+        claude=claude,
+        settings=settings(),
+        today=lambda: clock.today,
+        now=lambda: clock.now,
+    )
+
+
+async def build(deps, lang="en", force=False, events=None):
+    async def on_progress(event):
+        if events is not None:
+            events.append((event.source, event.status))
+
+    return await report.build_report(CUI, lang, deps, on_progress, force=force)
+
+
+def texts(result: Report) -> list[str]:
+    return [sentence.text for sentence in result.sentences]
+
+
+def not_found(source):
+    return SourceResult(source=source, status="not_found", facts=[])
+
+
+def failed(source):
+    return SourceResult(source=source, status="failed", facts=[])
+
+
+# --- The factory ---
+
+
+async def test_the_real_dependencies_are_built_and_closed(monkeypatch, database_arguments):
+    async def create_pool(settings):
+        return await asyncpg.create_pool(**database_arguments, min_size=1, max_size=2)
+
+    monkeypatch.setattr(graph, "create_pool", create_pool)
+
+    with pytest.raises(RuntimeError):
+        async with graph.open_deps(settings(aws_profile="SomeProfile", aws_region="eu-west-1")) as deps:
+            assert (deps.claude.aws_profile, deps.claude.aws_region) == ("SomeProfile", "eu-west-1")
+            assert deps.claude.max_retries == 1
+            assert await deps.pool.fetchval("SELECT to_regclass('report_cache')::text") == "report_cache"
+            raise RuntimeError
+
+    assert deps.http.is_closed
+    assert deps.claude.is_closed()
+    assert deps.pool.is_closing()
+
+
+# --- The flow ---
+
+
+async def test_a_report_has_every_part(deps, sources, claude):
+    result = await build(deps)
+
+    assert result.company == sources.company
+    assert [r.source for r in result.results] == SOURCES
+    assert result.flags == []
+    assert result.created_at == NOW
+    assert RISE_SHOWN in texts(result)
+    assert ("anaf_financials", CUI, [2023, 2024, 2025]) in sources.calls
+    assert ("courts", "EXEMPLU SRL") in sources.calls
+    assert claude.requests[0]["model"] == deps.settings.claude_model
+
+
+async def test_flags_reach_the_report(deps, sources):
+    sources.results["anaf_company"] = company(inactive=True)
+
+    result = await build(deps)
+
+    assert [flag.code for flag in result.flags] == ["inactive_anaf"]
+
+
+async def test_financial_years_follow_today(deps, sources, clock):
+    clock.today = date(2027, 1, 1)
+
+    await build(deps)
+
+    assert ("anaf_financials", CUI, [2024, 2025, 2026]) in sources.calls
+
+
+@pytest.mark.parametrize(
+    ("result", "reason"),
+    [(not_found("anaf_company"), "not_found"), (failed("anaf_company"), "unavailable")],
+)
+async def test_no_company_data_ends_before_anything_else(deps, sources, claude, pool, result, reason):
+    sources.results["anaf_company"] = result
+    events = []
+
+    assert await build(deps, events=events) == Refusal(reason=reason)
+
+    assert sources.called() == ["anaf_company"]
+    assert claude.requests == []
+    assert events == [("anaf_company", result.status)]
+    assert await pool.fetchval("SELECT count(*) FROM report_cache") == 0
+
+
+async def test_a_natural_person_is_refused_and_not_stored(deps, sources, claude, pool):
+    sources.company = sources.company.model_copy(update={"is_legal_entity": False})
+
+    assert await build(deps) == Refusal(reason="not_legal_entity")
+
+    assert sources.called() == ["anaf_company"]
+    assert claude.requests == []
+    assert await pool.fetchval("SELECT count(*) FROM report_cache") == 0
+
+
+async def test_the_three_sources_run_at_the_same_time(deps, sources):
+    barrier = asyncio.Barrier(3)
+    for source in SOURCES[1:]:
+        sources.behaviour[source] = barrier.wait
+
+    assert isinstance(await asyncio.wait_for(build(deps), 5), Report)
+
+
+async def test_a_failed_source_is_named_in_the_report(deps, sources):
+    sources.results["courts"] = failed("courts")
+
+    result = await build(deps)
+
+    assert "These sources could not be checked: court cases." in texts(result)
+
+
+async def test_an_unexpected_error_fails_only_that_source(deps, sources, caplog):
+    async def boom():
+        raise KeyError("SECRET NAME")
+
+    sources.behaviour["courts"] = boom
+
+    result = await build(deps)
+
+    assert {r.source: r.status for r in result.results}["courts"] == "failed"
+    assert "KeyError" in caplog.text
+    assert "SECRET NAME" not in caplog.text
+
+
+async def test_an_unexpected_error_in_the_company_step_refuses(deps, sources):
+    async def boom():
+        raise KeyError("x")
+
+    sources.behaviour["anaf_company"] = boom
+
+    assert await build(deps) == Refusal(reason="unavailable")
+
+
+async def test_cancelling_leaves_no_tasks(deps, sources):
+    started, cancelled = asyncio.Barrier(4), []
+
+    def hang(source):
+        async def run():
+            await started.wait()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.append(source)
+                raise
+
+        return run
+
+    for source in SOURCES[1:]:
+        sources.behaviour[source] = hang(source)
+    before = asyncio.all_tasks()
+    task = asyncio.create_task(build(deps))
+    await asyncio.wait_for(started.wait(), 5)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert sorted(cancelled) == SOURCES[1:]
+    assert asyncio.all_tasks() - before == set()
+
+
+async def test_a_cancelled_source_cancels_the_check(deps, sources):
+    async def cancel():
+        raise asyncio.CancelledError
+
+    async def hang():
+        await asyncio.Event().wait()
+
+    sources.behaviour |= {"courts": cancel, "registry": hang}
+    before = asyncio.all_tasks()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(build(deps), 5)
+
+    assert asyncio.all_tasks() - before == set()
+
+
+# --- Progress ---
+
+
+async def test_progress_arrives_once_per_source_as_each_finishes(deps, sources):
+    others_reported, events = asyncio.Event(), []
+
+    async def slow():
+        # Courts finish only after the others have been reported.
+        await others_reported.wait()
+
+    async def on_progress(event):
+        events.append((event.source, event.status))
+        if len(events) == 3:
+            others_reported.set()
+
+    sources.behaviour["courts"] = slow
+    sources.results["registry"] = not_found("registry")
+
+    await asyncio.wait_for(report.build_report(CUI, "en", deps, on_progress), 5)
+
+    assert events[0] == ("anaf_company", "ok")
+    assert events[-1] == ("courts", "ok")
+    assert sorted(events[1:3]) == [("anaf_financials", "ok"), ("registry", "not_found")]
+    assert len(events) == 4
+
+
+async def test_a_failing_progress_callback_does_not_stop_the_report(deps, caplog):
+    async def on_progress(event):
+        raise RuntimeError("SECRET NAME")
+
+    assert isinstance(await report.build_report(CUI, "en", deps, on_progress), Report)
+    assert "RuntimeError" in caplog.text
+    assert "SECRET NAME" not in caplog.text
+
+
+# --- The summary loop ---
+
+
+async def test_a_good_first_summary_is_not_repaired(deps, claude):
+    await build(deps)
+
+    assert len(claude.requests) == 1
+
+
+async def test_a_bad_summary_is_repaired_once_with_its_problems(deps, claude):
+    claude.answers = [[BAD], [RISE]]
+
+    result = await build(deps)
+
+    assert len(claude.requests) == 2
+    assert BAD in claude.requests[1]["messages"][0]["content"]
+    assert RISE_SHOWN in texts(result)
+
+
+async def test_a_second_failure_keeps_what_was_supported(deps, claude):
+    claude.answers = [[RISE, EQUITY, BAD], [DEBT, BAD], [RISE]]
+
+    result = await build(deps)
+
+    assert len(claude.requests) == 2
+    assert texts(result)[-2:] == [RISE_SHOWN, EQUITY_SHOWN]
+
+
+async def test_a_claude_error_in_the_repair_keeps_the_first_sentences(deps, claude):
+    claude.answers = [[RISE, BAD], SummaryUnavailable("down")]
+
+    result = await build(deps)
+
+    assert texts(result)[-1] == RISE_SHOWN
+
+
+@pytest.mark.parametrize("answers", [[[BAD], [BAD]], [TimeoutError()]])
+async def test_without_a_supported_sentence_code_writes_the_figures(deps, claude, answers):
+    requests = len(answers)
+    claude.answers = answers
+
+    result = await build(deps)
+
+    assert len(claude.requests) == requests
+    assert "Net revenue was 1,200,000 lei (2025)." in texts(result)
+
+
+async def test_too_few_figures_need_no_claude(deps, sources, claude):
+    sources.results["anaf_financials"] = not_found("anaf_financials")
+
+    result = await build(deps)
+
+    assert claude.requests == []
+    assert result.sentences
+
+
+# --- Cache and daily limit ---
+
+
+async def test_a_second_request_within_a_day_skips_the_graph(deps, sources, claude, clock):
+    first = await build(deps)
+    sources.calls.clear()
+    clock.now += timedelta(hours=23, minutes=59)
+    events = []
+
+    assert await build(deps, events=events) == first
+
+    assert sources.calls == []
+    assert len(claude.requests) == 1
+    assert events == []
+    assert await report.load_latest(deps.pool, CUI, "en") == first
+
+
+async def test_the_cache_is_per_language(deps, sources, claude):
+    claude.answers = [[RISE], []]
+    await build(deps, "en")
+    sources.calls.clear()
+
+    await build(deps, "ro")
+
+    assert sources.calls
+
+
+@pytest.mark.parametrize(
+    ("result", "minutes", "cached"),
+    [
+        (failed("courts"), 14, True),
+        (failed("courts"), 15, False),
+        (courts(partial=True), 15, False),
+        (not_found("courts"), 24 * 60 - 1, True),
+        (courts(), 24 * 60, False),
+    ],
+)
+async def test_how_long_a_report_is_reused(deps, sources, claude, clock, result, minutes, cached):
+    sources.results["courts"] = result
+    claude.answers = [[RISE], [RISE]]
+    await build(deps)
+    sources.calls.clear()
+    clock.now += timedelta(minutes=minutes)
+
+    await build(deps)
+
+    assert (not sources.calls) == cached
+
+
+async def test_force_checks_again_and_saves(deps, claude, clock):
+    claude.answers = [[RISE], [EQUITY]]
+    await build(deps)
+    clock.now += timedelta(minutes=1)
+
+    forced = await build(deps, force=True)
+
+    assert forced.created_at == clock.now
+    assert await build(deps) == forced
+
+
+async def test_an_old_report_is_still_the_latest(deps, clock):
+    first = await build(deps)
+    clock.now += timedelta(days=30)
+
+    assert await report.load_latest(deps.pool, CUI, "en") == first
+    assert await report.load_latest(deps.pool, CUI, "ro") is None
+
+
+async def test_a_stored_report_that_no_longer_parses_is_ignored(deps, sources):
+    await build(deps)
+    await deps.pool.execute("""UPDATE report_cache SET report = '{"old": "shape"}'""")
+    sources.calls.clear()
+    deps.claude.answers = [[RISE]]
+
+    assert await report.load_latest(deps.pool, CUI, "en") is None
+    assert isinstance(await build(deps), Report)
+    assert sources.calls
+
+
+async def test_the_daily_limit_counts_new_checks_only(deps, sources, claude, clock, pool):
+    deps = replace(deps, settings=settings(daily_reports_total=2))
+    claude.answers = [[RISE]] * 3
+    await build(deps)
+    await build(deps)  # cached: not counted
+    await build(deps, force=True)
+    sources.calls.clear()
+
+    assert await build(deps, force=True) == Refusal(reason="daily_limit")
+    assert sources.calls == []
+    assert isinstance(await build(deps), Report)
+
+    clock.today += timedelta(days=1)
+    assert isinstance(await build(deps, force=True), Report)
+
+
+async def test_the_daily_limit_holds_for_checks_at_the_same_time(deps, claude):
+    deps = replace(deps, settings=settings(daily_reports_total=3))
+    claude.answers = [[RISE]] * 8
+
+    results = await asyncio.gather(*(build(deps, force=True) for _ in range(8)))
+
+    assert sum(isinstance(result, Report) for result in results) == 3
+
+
+# --- Tracing and the diagram ---
+
+
+@pytest.mark.parametrize(
+    "variables",
+    [
+        {"LANGSMITH_TRACING": "true", "LANGSMITH_TRACING_V2": "true"},
+        {"LANGCHAIN_TRACING_V2": "true"},
+        {"LANGCHAIN_TRACING": "true"},
+        {"LANGCHAIN_HANDLER": "langchain"},
+    ],
+)
+async def test_nothing_is_traced_whatever_the_environment_says(deps, monkeypatch, variables):
+    traced = []
+    monkeypatch.setattr(LangChainTracer, "__init__", lambda self, *a, **k: traced.append(1))
+    monkeypatch.setenv("LANGSMITH_API_KEY", "test")
+    monkeypatch.setenv("LANGSMITH_ENDPOINT", "http://127.0.0.1:9")
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    langsmith_utils.get_env_var.cache_clear()
+    try:
+        assert isinstance(await build(deps), Report)
+    finally:
+        monkeypatch.undo()
+        langsmith_utils.get_env_var.cache_clear()
+
+    assert traced == []

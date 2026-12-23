@@ -60,3 +60,18 @@ class Flag(_Frozen):
 class Sentence(_Frozen):
     text: str
     fact_ids: list[str]
+
+
+class Report(_Frozen):
+    company: Company
+    results: list[SourceResult]
+    flags: list[Flag]
+    # The whole summary, in the language the report was asked for.
+    sentences: list[Sentence]
+    created_at: datetime
+
+
+class Refusal(_Frozen):
+    """Why there is no report."""
+
+    reason: Literal["not_found", "not_legal_entity", "unavailable", "daily_limit"]
