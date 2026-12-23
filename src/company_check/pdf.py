@@ -5,11 +5,12 @@ from datetime import date
 from pathlib import Path
 
 from fpdf import FPDF
+from fpdf.fonts import FontFace
 
+from company_check.court_names import court_name
 from company_check.models import Fact, Report, SourceResult
 from company_check.presentation import Page, dates, day, identifiers, pages, source_line, source_notes, status_of
-from company_check.summary import shown_figure
-from company_check.texts import TEXTS, Lang, format_date, printable
+from company_check.texts import TEXTS, Lang, format_amount, format_date, printable
 
 _FONTS = Path(__file__).parent / "fonts"
 _FAMILY = "dejavu"
@@ -19,7 +20,15 @@ _LINE = 5
 _FOOTER = 20
 _DATE_KEYS = ("registration_date", "inactive_since", "deregistered_on", "searched_from", "case_date")
 # A block of up to this many lines is kept on one page.
-_BLOCK = 12
+_BLOCK = 20
+# Dark enough for white text, also printed in black and white.
+_SEVERITY_COLORS = {"serious": (155, 28, 28), "warning": (133, 77, 0), "info": (55, 75, 105)}
+_HEADINGS = FontFace(emphasis="BOLD", fill_color=(232, 232, 232))
+_FIGURES = ("net_revenue", "net_profit", "net_loss", "total_equity", "total_debt", "employees")
+# The widths of the columns of the cases: number, court, category, stage, role, date.
+_CASE_WIDTHS = (21, 23, 23, 11, 15, 18)
+# The most of one value from a source in a cell, so that a row always fits on a page.
+_CELL_LIMIT = 300
 _CASE_FIELDS = ("category", "stage", "role")
 
 # It reports every table of the font at INFO, each time a PDF is made.
@@ -56,19 +65,55 @@ class _Document(FPDF):
         if self.will_page_break(min(lines, _BLOCK) * _LINE):
             self.add_page()
 
-    def heading(self, text: str, size: int = 12) -> None:
+    def flag(self, severity: str, title: str, explanation: str) -> None:
+        """A colored label with the severity written on it, the flag and what it means."""
+        label = TEXTS[self.lang][f"severity.{severity}"].upper()
+        self.keep_together(3)
+        self.set_font(_FAMILY, "B", 8)
+        width = self.get_string_width(label) + 4
+        self.set_fill_color(*_SEVERITY_COLORS[severity])
+        self.set_text_color(255)
+        self.cell(width, _LINE, label, fill=True, align="C")
+        # Back to the default: a table fills its rows with any other color left set.
+        self.set_fill_color(0)
+        self.set_text_color(0)
+        self.line_of_text(title, bold=True, indent=width + 2)
+        self.line_of_text(explanation, indent=width + 2)
+        self.ln(1)
+
+    def grid(self, rows: list[list[str]], widths: tuple[int, ...], align: tuple[str, ...], size: int) -> None:
+        """A table whose first row is its header, repeated on each page. A row is never split between pages."""
+        self.set_font(_FAMILY, "", size)
+        self.set_draw_color(190)
+        with self.table(
+            col_widths=widths,
+            text_align=align,
+            headings_style=_HEADINGS,
+            line_height=_LINE * size / _SIZE,
+            borders_layout="HORIZONTAL_LINES",
+            v_align="TOP",
+            padding=(0.8, 1),
+        ) as table:
+            for row in rows:
+                table.row([_cell(text) for text in row])
+        self.set_draw_color(0)
+
+    def heading(self, text: str, size: int = 12, follows: int = 3) -> None:
+        """A heading, on one page with at least the first `follows` lines under it."""
         self.ln(3)
-        # Never alone at the foot of a page.
-        self.keep_together(5)
+        self.keep_together(follows + 2)
         self.line_of_text(text, size=size, bold=True)
         self.ln(1)
+
+
+def _cell(text: str) -> str:
+    lines = (printable(line) for line in text.split("\n"))
+    return "\n".join(line if len(line) <= _CELL_LIMIT else f"{line[:_CELL_LIMIT]}…" for line in lines)
 
 
 def _value(fact: Fact, lang: Lang) -> str:
     if isinstance(fact.value, bool):
         return TEXTS[lang]["yes" if fact.value else "no"]
-    if fact.source == "anaf_financials" and fact.as_of:
-        return shown_figure(fact, lang)
     if fact.key in _DATE_KEYS:
         try:
             return format_date(date.fromisoformat(str(fact.value)), lang)
@@ -82,31 +127,70 @@ def _number(fact: Fact) -> str:
     return fact.id.rpartition(".")[2]
 
 
-def _write_case(document: _Document, case: dict[str, Fact], lang: Lang) -> None:
+def _case_row(case: dict[str, Fact], lang: Lang) -> list[str]:
     texts = TEXTS[lang]
-    title = [texts["case.title"].format(number=case["case_number"].value) if "case_number" in case else ""]
-    title += [str(case["case_court"].value) if "case_court" in case else ""]
-    title += [_value(case["case_date"], lang) if "case_date" in case else ""]
-    document.ln(1)
-    # The title, then a line for each detail.
-    document.keep_together(len(case) - 1)
-    document.line_of_text(" · ".join(filter(None, title)), bold=True, indent=4)
-    for field in _CASE_FIELDS:
-        if fact := case.get(f"case_{field}"):
-            document.line_of_text(f"{texts[f'case.{field}']}: {fact.value}", indent=8)
-    if fact := case.get("case_insolvency"):
-        document.line_of_text(texts[f"case.{fact.value}"], indent=8)
+
+    def value(key: str) -> str:
+        return _value(case[key], lang) if key in case else ""
+
+    category = value("case_category")
+    if insolvency := case.get("case_insolvency"):
+        category = "\n".join(filter(None, [category, texts[f"case.{insolvency.value}"]]))
+    court = court_name(value("case_court"))
+    return [value("case_number"), court, category, value("case_stage"), value("case_role"), value("case_date")]
 
 
-def _write_page(document: _Document, source: str, page: Page, lang: Lang) -> None:
+def _write_cases(document: _Document, cases: list[dict[str, Fact]], lang: Lang) -> None:
+    texts = TEXTS[lang]
+    header = [texts[f"case.{name}"] for name in ("number", "court", "category", "stage", "role", "date")]
     document.ln(1)
-    # The link and the dates, then the facts. The court cases, which follow, keep themselves together.
-    document.keep_together(2 + sum(not fact.id[-1].isdigit() or source != "courts" for fact in page.facts))
+    document.keep_together(6)
+    rows = [header, *(_case_row(case, lang) for case in cases)]
+    document.grid(rows, _CASE_WIDTHS, ("LEFT",) * len(header), size=8)
+
+
+def _write_figures(document: _Document, result: SourceResult, lang: Lang) -> None:
+    """The balance sheets as one table with a column for each year, after the links to each year's page."""
+    texts = TEXTS[lang]
+    listed = pages(result)
+    figures: dict[str, dict[int, int]] = {}
+    for fact in result.facts:
+        if fact.value is not None and fact.as_of:
+            figures.setdefault(fact.key, {})[fact.as_of.year] = fact.value
+    years = sorted({year for values in figures.values() for year in values})
+    # A year has a profit and a loss, and the one that did not happen is 0 and says nothing.
+    for one, other in (("net_profit", "net_loss"), ("net_loss", "net_profit")):
+        if not any(figures.get(one, {}).values()) and any(figures.get(other, {}).values()):
+            figures.pop(one, None)
+
+    for page in listed:
+        _write_link(document, page, lang)
+    if not figures:
+        return
+    rows = [[texts["figures.header"], *map(str, years)]]
+    for key in _FIGURES:
+        if key in figures:
+            values = figures[key]
+            shown = [format_amount(values[year], lang) if year in values else "—" for year in years]
+            rows.append([texts[f"fact.{key}"], *shown])
+    document.ln(1)
+    widths = (2, *(1 for _ in years))
+    document.grid(rows, widths, ("LEFT", *("RIGHT" for _ in years)), size=9)
+
+
+def _write_link(document: _Document, page: Page, lang: Lang) -> None:
+    document.ln(1)
     document.set_text_color(20, 60, 160)
     document.line_of_text(page.url, size=9, link=page.url)
     document.set_text_color(90)
     document.line_of_text(dates(page.retrieved_at, page.as_of, lang), size=9)
     document.set_text_color(0)
+
+
+def _write_page(document: _Document, source: str, page: Page, lang: Lang) -> None:
+    # The link and the dates, then the facts. The table of cases, which follows, sees to its own pages.
+    document.keep_together(2 + sum(not (source == "courts" and fact.id[-1].isdigit()) for fact in page.facts))
+    _write_link(document, page, lang)
 
     cases: dict[str, dict[str, Fact]] = {}
     statuses: dict[str, dict[str, Fact]] = {}
@@ -126,14 +210,30 @@ def _write_page(document: _Document, source: str, page: Page, lang: Lang) -> Non
     total = next((fact.value for fact in page.facts if fact.key == "case_count"), 0)
     if cases and total > len(cases):
         document.line_of_text(TEXTS[lang]["case.shown"].format(shown=len(cases), total=total), indent=4)
-    for case in cases.values():
-        _write_case(document, case, lang)
+    if cases:
+        _write_cases(document, list(cases.values()), lang)
+
+
+def _first_block(result: SourceResult, lang: Lang) -> int:
+    """How many lines of a source belong together with its heading."""
+    listed = pages(result)
+    lines = len(source_notes(result.source, lang))
+    if result.source == "anaf_financials":
+        # Every link, then the table: a header and a row for each figure.
+        return lines + 2 * len(listed) + len(_FIGURES) + 1
+    if listed:
+        lines += 2 + sum(not (result.source == "courts" and fact.id[-1].isdigit()) for fact in listed[0].facts)
+    return lines
 
 
 def _write_source(document: _Document, result: SourceResult, lang: Lang) -> None:
-    document.heading(source_line(result.source, status_of(result), lang), size=11)
+    title = source_line(result.source, status_of(result), lang)
+    document.heading(title, size=11, follows=_first_block(result, lang))
     for note in source_notes(result.source, lang):
         document.line_of_text(note)
+    if result.source == "anaf_financials":
+        _write_figures(document, result, lang)
+        return
     for page in pages(result):
         _write_page(document, result.source, page, lang)
 
@@ -149,8 +249,8 @@ def render_pdf(report: Report, lang: Lang) -> bytes:
 
     document.heading(texts["report.flags"])
     for flag in report.flags:
-        document.line_of_text(f"{texts[f'flag.{flag.code}.title']} ({texts[f'severity.{flag.severity}']})", bold=True)
-        document.line_of_text(texts[f"flag.{flag.code}.explanation"], indent=4)
+        explanation = texts[f"flag.{flag.code}.explanation"]
+        document.flag(flag.severity, texts[f"flag.{flag.code}.title"], explanation)
     if not report.flags:
         document.line_of_text(texts["report.no_flags"])
 

@@ -16,6 +16,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 
+from company_check.court_names import court_name
 from company_check.cui import InvalidCui, parse_cui
 from company_check.models import Report
 from company_check.presentation import dates, day, pages, source_line, source_notes, status_of
@@ -128,7 +129,7 @@ def _change_line(change: "Change", lang: Lang) -> str:
         case "new_case" | "found_case":
             number, court, category, filed = change.values
             day_filed = format_date(date.fromisoformat(filed), lang) if filed else None
-            details = [safe(value) for value in (number, court, category, day_filed) if value]
+            details = [safe(value) for value in (number, court_name(court), category, day_filed) if value]
             return texts[f"change.{change.kind}"].format(details=" · ".join(details))
     raise ValueError(f"unknown change: {change.kind}")
 

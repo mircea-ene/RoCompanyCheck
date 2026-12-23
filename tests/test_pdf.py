@@ -5,6 +5,7 @@ import pytest
 from facts import HEALTHY_YEAR, TODAY, company, courts, financials, own_case, registry
 from pypdf import PdfReader
 
+from company_check import pdf
 from company_check.models import Company, Report, SourceResult
 from company_check.pdf import render_pdf
 from company_check.rules import evaluate
@@ -55,7 +56,7 @@ def test_the_pdf_has_the_brief_the_facts_and_the_cases(lang):
     expected = [report.company.name, "14399840", "J40/1/1997", "ș", "ț", "ă", "Ș", "Ț", "STR. SECRETA 9"]
     expected += [sentence.text for sentence in report.sentences]
     expected += [TEXTS[lang][f"flag.{flag.code}.title"] for flag in report.flags]
-    expected += ["1234/3/2025", "TribunalulBUCURESTI", "Faliment", "Debitor", "funcțiune"]
+    expected += ["1234/3/2025", "Tribunalul București", "Faliment", "Debitor", "funcțiune"]
     expected += [TEXTS[lang]["report.matched_by_name"], TEXTS[lang]["report.unencrypted"]]
     for value in expected:
         assert squashed(value) in text, value
@@ -111,23 +112,99 @@ def test_control_characters_from_a_source_do_not_reach_the_pdf():
 def test_case_dates_are_written_like_every_other_date_and_a_cut_list_says_so():
     found = courts(own_case("2025-05-05"))
     facts = [f.model_copy(update={"value": 452}) if f.key == "case_count" else f for f in found.facts]
+    report = make_report([company(), found.model_copy(update={"facts": facts})])
 
-    text = squashed(
-        " ".join(pages(render_pdf(make_report([company(), found.model_copy(update={"facts": facts})]), "en")))
-    )
+    text = squashed(" ".join(pages(render_pdf(report, "en"))))
 
-    assert squashed("TribunalulBUCURESTI · 5 May 2025") in text
-    assert squashed("Shown below: 1 of 452 cases") in text
-    assert squashed("Cases found: 452") in text
+    for expected in ("Tribunalul București", "5 May 2025", "Shown below: 1 of 452 cases", "Cases found: 452"):
+        assert squashed(expected) in text, expected
+    assert "2025-05-05" not in text and "TribunalulBUCURESTI" not in text
 
 
-def test_a_case_is_not_split_between_pages():
-    cases = [own_case("2025-05-05", f"{n}/3/2025") for n in range(1, 31)]
+def test_the_table_of_cases_repeats_its_header_and_keeps_each_case_on_one_page():
+    cases = [own_case("2025-05-05", f"{n}/3/2025") for n in range(1, 41)]
 
     texts = pages(render_pdf(make_report([company(), courts(*cases)]), "en"))
 
-    assert len(texts) > 1
-    for text in texts:
-        titles = sum(text.count(f"Case {digit}") for digit in range(1, 10))
-        # The last line of each case is there with its title.
-        assert titles == text.count("Insolvency case with the company as debtor")
+    with_cases = [text for text in texts if "/3/2025" in text]
+    assert len(with_cases) > 1
+    for text in with_cases:
+        assert "Court" in text and "Stage" in text
+        # The court and the last line of the longest cell of each case are on the same page.
+        assert squashed(text).count("Tribunalul") == squashed(text).count(squashed(TEXTS["en"]["case.own"]))
+
+
+def test_a_huge_value_in_a_case_does_not_break_the_table():
+    case = own_case("2025-05-05") | {"category": "cuvânt " * 3000, "role": "R" * 3000}
+
+    text = squashed(" ".join(pages(render_pdf(make_report([company(), courts(case)]), "en"))))
+
+    assert "cuvânt" in text and "1234/3/2025" in text
+
+
+def test_the_balance_sheets_are_one_table_with_a_column_for_each_year():
+    years = {
+        2023: HEALTHY_YEAR | {"net_revenue": 111_000},
+        2024: HEALTHY_YEAR | {"net_revenue": 222_000},
+        2025: HEALTHY_YEAR | {"net_revenue": 333_000},
+    }
+
+    data = render_pdf(make_report([company(), financials(years)]), "en")
+    text = "\n".join(pages(data))
+
+    table = text[text.index("ANAF balance sheets") :]
+    assert table.count("Net revenue") == 1
+    assert [table.index(year) for year in ("2023", "2024", "2025")] == sorted(
+        table.index(year) for year in ("2023", "2024", "2025")
+    )
+    for value in ("111,000", "222,000", "333,000", "300,000", "12"):
+        assert value in table
+    # A loss that is zero in every year says nothing next to the profit.
+    assert "Net profit" in table and "Net loss" not in table
+
+
+@pytest.mark.parametrize(
+    ("years", "shown", "left_out"),
+    [
+        ([HEALTHY_YEAR | {"net_profit": 0, "net_loss": 7_000}], ["Net loss"], ["Net profit"]),
+        ([HEALTHY_YEAR, HEALTHY_YEAR | {"net_profit": 0, "net_loss": 7_000}], ["Net loss", "Net profit"], []),
+        ([HEALTHY_YEAR | {"net_profit": 0, "net_loss": 0}], ["Net loss", "Net profit"], []),
+    ],
+)
+def test_profit_and_loss_rows(years, shown, left_out):
+    results = [company(), financials(dict(enumerate(years, 2024)))]
+
+    text = " ".join(pages(render_pdf(make_report(results), "en")))
+    table = text[text.index("ANAF balance sheets") :]
+
+    assert all(row in table for row in shown) and not any(row in table for row in left_out)
+
+
+def test_each_flag_has_its_severity_written_on_it():
+    results = [company(inactive=True, vat_payer=False), financials({2025: HEALTHY_YEAR | {"total_equity": -1}})]
+
+    text = " ".join(pages(render_pdf(make_report(results), "en")))
+
+    for label in ("SERIOUS", "WARNING", "NOTE"):
+        assert label in text
+
+
+def test_a_severity_label_does_not_color_what_follows():
+    document = pdf._Document("en")
+    before = document.fill_color
+
+    document.flag("warning", "Net loss", "The newest balance sheet shows a net loss.")
+
+    assert document.fill_color == before
+
+
+def test_a_source_heading_is_never_left_alone_at_the_foot_of_a_page():
+    for length in range(0, 60):
+        cases = [own_case("2025-05-05", f"{n}/3/2025") for n in range(1, 1 + length % 7)]
+        statuses = [(1048, "funcțiune"), (9001, "stare"), (9002, "altă stare")]
+        results = [company(address="strada " * (10 + length * 9)), courts(*cases), registry(*statuses)]
+
+        for text in pages(render_pdf(make_report(results), "en")):
+            for heading, content in (("Court cases:", "Cases found"), ("Trade registry statuses:", "Status:")):
+                if heading in text:
+                    assert content in text, (length, heading)

@@ -193,3 +193,9 @@ async def test_a_wait_that_is_too_long_is_not_waited(monkeypatch, asked, limit, 
         with pytest.raises(TelegramRetryAfter):
             await messages.retrying(call, max_wait=limit)
     assert waited == ([asked] if waits else [])
+
+
+def test_a_court_is_named_as_people_write_it():
+    change = Change("new_case", ("1/1/2026", "JudecatoriaSECTORUL1BUCURESTI", "Civil", "2026-12-01"))
+
+    assert "Judecătoria Sectorul 1 București" in shown(messages.change_lines(make(), [change], "en"))
