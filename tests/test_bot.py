@@ -502,6 +502,41 @@ async def test_a_button_that_fails_says_so(chat, monkeypatch, caplog, data, modu
     assert "secret words" not in caplog.text
 
 
+async def test_the_language_cannot_be_read(chat, monkeypatch, caplog):
+    monkeypatch.setattr(db, "fetch_lang", broken)
+
+    await chat.say("/start", language="ro")
+    assert chat.texts() == [TEXTS["ro"]["bot.start"]]
+    await chat.say(str(CUI))
+    assert "EXEMPLU SRL" in chat.texts()[-1]
+    assert "secret words" not in caplog.text
+
+
+async def test_the_database_is_down(chat, monkeypatch):
+    for name in ("fetch_lang", "count_check", "fetch_report", "fetch_watches"):
+        monkeypatch.setattr(db, name, broken)
+
+    await chat.say(str(CUI))
+    assert chat.texts()[-1] == TEXTS["en"]["bot.failed"]
+    await chat.tap(f"pdf:{CUI}:en")
+    assert chat.texts()[-1] == TEXTS["en"]["bot.action_failed"]
+    await chat.say("/watches")
+    assert chat.texts() == [TEXTS["en"]["bot.action_failed"]]
+
+
+@pytest.mark.parametrize("data", [f"check:{CUI}:en", f"pdf:{CUI}:en", "lang:0:ro"])
+async def test_a_tap_that_cannot_be_answered_is_still_served(chat, data):
+    await chat.say(str(CUI))
+    chat.session.fail = lambda method: (
+        TelegramNetworkError(method, "timeout") if isinstance(method, AnswerCallbackQuery) else None
+    )
+
+    requests = await chat.tap(data)
+
+    assert len(requests) > 1
+    assert TEXTS["en"]["bot.action_failed"] not in chat.texts()
+
+
 async def test_a_list_that_fails_says_so(chat, monkeypatch):
     monkeypatch.setattr(db, "fetch_watches", broken)
 

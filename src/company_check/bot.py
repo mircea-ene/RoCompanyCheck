@@ -78,8 +78,17 @@ class _Access(BaseMiddleware):
         if user.id not in self.deps.settings.allowed_user_ids:
             await _refuse(data["bot"], event, user)
             return None
-        data["lang"] = await db.fetch_lang(self.deps.pool, user.id) or _telegram_lang(user)
+        data["lang"] = await self._lang(user)
         return await handler(event, data)
+
+    async def _lang(self, user: User) -> Lang:
+        """The language the user chose, or else Telegram's. The handlers say themselves what does not work."""
+        try:
+            chosen = await db.fetch_lang(self.deps.pool, user.id)
+        except Exception as error:
+            logger.error("a user's language could not be read: %s", type(error).__name__)
+            chosen = None
+        return chosen or _telegram_lang(user)
 
 
 def _telegram_lang(user: User) -> Lang:
@@ -301,7 +310,8 @@ class _Handlers:
             await self._stop_watching(query, bot, action, cui, lang, shown)
             return
         # Answered first: Telegram waits only briefly, and an old button must still work.
-        with contextlib.suppress(TelegramBadRequest):
+        # The action goes on if answering fails: its result, or that it failed, still reaches the user.
+        with contextlib.suppress(TelegramAPIError):
             await query.answer()
 
         try:
