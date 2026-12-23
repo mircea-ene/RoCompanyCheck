@@ -33,3 +33,30 @@ class Company(_Frozen):
     name: str
     reg_no: str
     is_legal_entity: bool
+
+
+FlagCode = Literal[
+    "inactive_anaf",
+    "deregistered",
+    "not_vat_payer",
+    "insolvency_status",
+    "dissolution_status",
+    "insolvency_case",
+    "similar_name_insolvency",
+    "negative_equity",
+    "net_loss",
+    "revenue_drop",
+    "no_recent_balance_sheet",
+]
+
+
+class Flag(_Frozen):
+    code: FlagCode
+    severity: Literal["info", "warning", "serious"]
+    # The facts that show it. A missing balance sheet may have none.
+    fact_ids: list[str]
+
+
+class Sentence(_Frozen):
+    text: str
+    fact_ids: list[str]
