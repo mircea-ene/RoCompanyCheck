@@ -63,6 +63,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "The data does not show why.",
         "summary.operating": "The trade registry lists the status “{operating}”.",
         "summary.not_in_registry": "The company was not found in the trade registry file.",
+        "summary.not_in_registry.dated": "The company was not found in the trade registry file of {date}.",
         "summary.failed": "These sources could not be checked: {sources}.",
         "summary.partial": "These sources were checked only in part: {sources}.",
         "name.anaf_company": "ANAF",
@@ -154,6 +155,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "Datele nu arată motivul.",
         "summary.operating": "Registrul comerțului menționează starea „{operating}”.",
         "summary.not_in_registry": "Compania nu a fost găsită în fișierul registrului comerțului.",
+        "summary.not_in_registry.dated": "Compania nu a fost găsită în fișierul registrului comerțului din {date}.",
         "summary.failed": "Aceste surse nu au putut fi verificate: {sources}.",
         "summary.partial": "Aceste surse au fost verificate doar parțial: {sources}.",
         "name.anaf_company": "ANAF",
@@ -274,3 +276,11 @@ def format_amount(amount: int, lang: Lang) -> str:
 
 def format_date(day: date, lang: Lang) -> str:
     return f"{day:%d.%m.%Y}" if lang == "ro" else f"{day.day} {day:%B %Y}"
+
+
+def printable(text: str) -> str:
+    """Make text from a source safe to show on one line.
+
+    Control and format characters, such as escape sequences, line breaks and bidirectional overrides, become spaces.
+    """
+    return "".join(" " if unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp") else char for char in text)

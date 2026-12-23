@@ -2,10 +2,13 @@ import asyncio
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import asyncpg
+import httpx
 import pytest
 from facts import HEALTHY_YEAR, TODAY, company, courts, financials, registry
+from langchain_core.tracers.context import tracing_v2_enabled
 from langchain_core.tracers.langchain import LangChainTracer
 from langsmith import utils as langsmith_utils
 
@@ -424,7 +427,6 @@ async def test_the_cache_is_per_language(deps, sources, claude):
     [
         (failed("courts"), 14, True),
         (failed("courts"), 15, False),
-        (courts(partial=True), 15, False),
         (not_found("courts"), 24 * 60 - 1, True),
         (courts(), 24 * 60, False),
     ],
@@ -523,3 +525,156 @@ async def test_nothing_is_traced_whatever_the_environment_says(deps, monkeypatch
         langsmith_utils.get_env_var.cache_clear()
 
     assert traced == []
+
+
+async def test_nothing_is_traced_inside_a_langchain_tracing_context(deps, monkeypatch):
+    started = []
+    monkeypatch.setattr(LangChainTracer, "_start_trace", lambda self, run: started.append(run.name))
+    monkeypatch.setenv("LANGSMITH_API_KEY", "test")
+    monkeypatch.setenv("LANGSMITH_ENDPOINT", "http://127.0.0.1:9")
+
+    with tracing_v2_enabled(client=MagicMock()):
+        assert isinstance(await build(deps), Report)
+
+    assert started == []
+
+
+# --- Cancelling, saving, and the clock ---
+
+
+async def test_cancelling_during_a_progress_callback_leaves_no_tasks(deps, sources):
+    in_callback, running, cancelled = asyncio.Event(), asyncio.Event(), []
+
+    async def hang():
+        running.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append("courts")
+            raise
+
+    async def on_progress(event):
+        if event.source == "registry":
+            await running.wait()
+            in_callback.set()
+            await asyncio.Event().wait()
+
+    sources.behaviour["courts"] = hang
+    before = asyncio.all_tasks()
+    task = asyncio.create_task(report.build_report(CUI, "en", deps, on_progress))
+    await asyncio.wait_for(in_callback.wait(), 5)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert cancelled == ["courts"]
+    assert asyncio.all_tasks() - before == set()
+
+
+async def test_a_report_that_cannot_be_saved_is_still_returned(deps, monkeypatch, caplog):
+    async def save_report(*args):
+        raise OSError("SECRET NAME")
+
+    monkeypatch.setattr(report.db, "save_report", save_report)
+
+    assert isinstance(await build(deps), Report)
+    assert "OSError" in caplog.text
+    assert "SECRET NAME" not in caplog.text
+
+
+def test_the_default_date_is_the_romanian_one(monkeypatch):
+    class LateEvening(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 31, 22, 30, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr(graph, "datetime", LateEvening)
+
+    assert graph.Deps(http=None, pool=None, claude=None, settings=None).today() == date(2027, 1, 1)
+
+
+async def test_the_factory_cleans_up_when_the_tables_cannot_be_created(monkeypatch, database_arguments):
+    created = {}
+
+    async def create_pool(settings):
+        created["pool"] = await asyncpg.create_pool(**database_arguments, min_size=1, max_size=2)
+        return created["pool"]
+
+    async def init_schema(pool):
+        raise OSError("no tables")
+
+    class Http(httpx.AsyncClient):
+        async def __aexit__(self, *error):
+            created["http_closed"] = True
+            await super().__aexit__(*error)
+
+    class Claude(graph.AsyncAnthropicBedrock):
+        async def __aexit__(self, *error):
+            created["claude_closed"] = True
+            await super().__aexit__(*error)
+
+    monkeypatch.setattr(graph, "create_pool", create_pool)
+    monkeypatch.setattr(graph, "init_schema", init_schema)
+    monkeypatch.setattr(graph.httpx, "AsyncClient", Http)
+    monkeypatch.setattr(graph, "AsyncAnthropicBedrock", Claude)
+
+    with pytest.raises(OSError):
+        async with graph.open_deps(settings()):
+            pytest.fail("there is nothing to use")
+
+    assert created["pool"].is_closing()
+    assert created["http_closed"] and created["claude_closed"]
+
+
+# --- How long a report is reused ---
+
+
+@pytest.mark.parametrize(
+    ("courts_result", "other", "minutes", "cached"),
+    [
+        (courts(partial=True), None, 6 * 60 - 1, True),
+        (courts(partial=True), None, 6 * 60, False),
+        (courts(partial=True), failed("registry"), 15, False),
+        (courts(partial=True), financials({2025: HEALTHY_YEAR}, partial=True), 15, False),
+    ],
+)
+async def test_how_long_a_partial_report_is_reused(deps, sources, claude, clock, courts_result, other, minutes, cached):
+    sources.results["courts"] = courts_result
+    if other:
+        sources.results[other.source] = other
+    claude.answers = [[RISE], [RISE]]
+    await build(deps)
+    sources.calls.clear()
+    clock.now += timedelta(minutes=minutes)
+
+    await build(deps)
+
+    assert (not sources.calls) == cached
+
+
+@pytest.mark.parametrize(
+    "answers", [[SummaryUnavailable("down")], [TimeoutError()], [[RISE, BAD], SummaryUnavailable("down")]]
+)
+async def test_a_report_without_claude_is_reused_only_briefly(deps, sources, claude, clock, answers):
+    claude.answers = [*answers, [RISE]]
+    first = await build(deps)
+    sources.calls.clear()
+    clock.now += timedelta(minutes=14)
+    assert await build(deps) == first
+    clock.now += timedelta(minutes=1)
+
+    await build(deps)
+
+    assert sources.calls
+
+
+@pytest.mark.parametrize("figures", [False, True])
+async def test_a_report_that_needed_no_claude_or_rejected_it_is_reused_all_day(deps, sources, claude, clock, figures):
+    if not figures:
+        sources.results["anaf_financials"] = not_found("anaf_financials")
+    claude.answers = [[BAD], [BAD]]
+    first = await build(deps)
+    clock.now += timedelta(hours=23)
+
+    assert await build(deps) == first

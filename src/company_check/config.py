@@ -23,8 +23,6 @@ class Settings(BaseSettings):
     postgres_db: str = "company_check"
     postgres_password: SecretStr
 
-    langsmith_tracing: bool = False
-
     daily_reports_per_user: int = 10
     daily_reports_total: int = 200
     watches_per_user: int = 5

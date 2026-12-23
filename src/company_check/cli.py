@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -15,7 +15,7 @@ from company_check.graph import Progress, mermaid_document, open_deps
 from company_check.models import Report, SourceResult
 from company_check.report import build_report
 from company_check.sources.onrc import ImportFailedError, import_latest
-from company_check.texts import TEXTS, Lang, format_date
+from company_check.texts import TEXTS, Lang, format_date, printable
 
 logger = logging.getLogger(__name__)
 
@@ -39,17 +39,23 @@ def _day(moment: datetime, lang: Lang) -> str:
     return format_date(moment.astimezone(ZoneInfo("Europe/Bucharest")).date(), lang)
 
 
+def _checked_line(url: str, retrieved_at: datetime | None, as_of: date | None, source: str, lang: Lang) -> str:
+    dates = []
+    if retrieved_at:
+        dates.append(TEXTS[lang]["report.retrieved"].format(date=_day(retrieved_at, lang)))
+    # The registry is a monthly file, so its own date matters too.
+    if source == "registry" and as_of:
+        dates.append(TEXTS[lang]["report.file_date"].format(date=format_date(as_of, lang)))
+    return f"  {url} ({', '.join(dates)})"
+
+
 def _source_lines(result: SourceResult, lang: Lang) -> list[str]:
-    """A source's status, then each page its facts come from, with the dates."""
+    """A source's status, then each page it was checked at, with the dates."""
     status = "partial" if result.partial and result.status != "failed" else result.status
-    links = {}
-    for fact in result.facts:
-        dates = TEXTS[lang]["report.retrieved"].format(date=_day(fact.retrieved_at, lang))
-        # The registry is a monthly file, so its own date matters too.
-        if result.source == "registry" and fact.as_of:
-            dates += ", " + TEXTS[lang]["report.file_date"].format(date=format_date(fact.as_of, lang))
-        links[f"  {fact.source_url} ({dates})"] = None
-    return [f"- {_source_line(result.source, status, lang)}", *links]
+    links = [_checked_line(f.source_url, f.retrieved_at, f.as_of, result.source, lang) for f in result.facts]
+    if not links and result.url:
+        links = [_checked_line(result.url, result.retrieved_at, result.as_of, result.source, lang)]
+    return [f"- {_source_line(result.source, status, lang)}", *dict.fromkeys(links)]
 
 
 def _report_text(report: Report, lang: Lang) -> str:
@@ -72,7 +78,8 @@ def _report_text(report: Report, lang: Lang) -> str:
         "",
         texts["report.disclaimer"],
     ]
-    return "\n".join(lines)
+    # Each is one line, so whatever a source wrote cannot clear the screen or start a line of its own.
+    return "\n".join(map(printable, lines))
 
 
 async def _check(cui: int, lang: Lang, force: bool) -> bool:

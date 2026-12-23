@@ -350,8 +350,9 @@ async def fetch_status(pool: asyncpg.Pool, cui: int) -> SourceResult:
         log_failure(logger, _SOURCE, error)
         return SourceResult(source=_SOURCE, status="failed", facts=[])
 
+    checked = {"url": rows[0]["dataset_url"], "retrieved_at": rows[0]["imported_at"], "as_of": rows[0]["file_date"]}
     if rows[0]["cui"] is None:
-        return SourceResult(source=_SOURCE, status="not_found", facts=[])
+        return SourceResult(source=_SOURCE, status="not_found", facts=[], **checked)
     facts: list[Fact] = []
     for index, row in enumerate((row for row in rows if row["status_code"] is not None), start=1):
         for key, value in (("status_code", row["status_code"]), ("status", row["name"] or _UNKNOWN_STATUS)):
@@ -366,4 +367,4 @@ async def fetch_status(pool: asyncpg.Pool, cui: int) -> SourceResult:
                     as_of=row["file_date"],
                 )
             )
-    return SourceResult(source=_SOURCE, status="ok", facts=facts)
+    return SourceResult(source=_SOURCE, status="ok", facts=facts, **checked)

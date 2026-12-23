@@ -355,12 +355,48 @@ async def test_labels_match_despite_spacing_diacritics_and_case():
     assert values(result) == POSITIONS
 
 
-async def test_extra_rows_do_not_change_the_form():
+async def test_rows_are_read_in_the_order_of_their_codes():
+    # As ANAF sends some sheets: the four asset rows, I1 to I4, come last.
     body = balance(2024)
-    body["i"].insert(3, {"indicator": "I99", "val_indicator": 5})
+    body["i"] = body["i"][4:] + body["i"][:4]
     result = await financials(replies(body), [2024])
 
     assert values(result) == POSITIONS
+
+
+def recoded(row: int, code: str) -> dict:
+    body = balance(2024)
+    body["i"][row]["indicator"] = code
+    return body
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        recoded(1, "I1"),
+        recoded(19, "I21"),
+        recoded(0, "I0"),
+        recoded(0, "1"),
+        recoded(0, "I01"),
+        recoded(0, ""),
+        {**balance(2024), "i": balance(2024)["i"][:-1]},
+        {**balance(2024), "i": [*balance(2024)["i"], {"indicator": "I21", "val_indicator": 5}]},
+    ],
+    ids=["duplicate", "out of range", "zero", "no letter", "leading zero", "empty", "missing", "extra"],
+)
+async def test_a_sheet_without_exactly_the_codes_of_the_form_is_unsupported(body):
+    result = await financials(replies(body), [2024])
+
+    assert (result.status, result.facts) == ("failed", [])
+
+
+async def test_codes_in_order_do_not_make_up_for_swapped_labels():
+    labels = [*STANDARD_LABELS[:11], STANDARD_LABELS[12], STANDARD_LABELS[11], *STANDARD_LABELS[13:]]
+    body = balance(2024, labels)
+    body["i"] = body["i"][4:] + body["i"][:4]
+    result = await financials(replies(body), [2024])
+
+    assert (result.status, result.facts) == ("failed", [])
 
 
 @pytest.mark.parametrize(
@@ -439,3 +475,21 @@ async def test_financials_unexpected_body_fails(body):
     result = await financials(replies(body), [2024])
 
     assert (result.status, result.facts) == ("failed", [])
+
+
+@pytest.mark.parametrize("outcome", [load("anaf_bilant_no_figures"), balance(2030, [])])
+async def test_a_result_without_figures_still_says_where_and_when_it_looked(outcome):
+    result = await financials(replies(outcome), [2030])
+
+    assert result.url == "https://webservicesp.anaf.ro/bilant?an=2030&cui=1590082"
+    assert result.retrieved_at is not None
+
+
+async def test_the_company_result_says_where_and_when_it_looked():
+    _, result = await company(load("anaf_tva"))
+    async with client_for(lambda request: httpx.Response(404, json=load("anaf_tva_not_found"))) as client:
+        _, unknown = await anaf.fetch_company(client, 99999992)
+
+    for checked in (result, unknown):
+        assert checked.url == TVA_URL
+        assert checked.retrieved_at is not None and checked.as_of is not None

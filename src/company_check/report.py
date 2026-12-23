@@ -4,10 +4,11 @@ import asyncio
 import logging
 import os
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 from datetime import timedelta
 
 import asyncpg
+from langchain_core.tracers.context import tracing_v2_callback_var
 from langgraph.errors import NodeCancelledError
 from langsmith import tracing_context
 from pydantic import ValidationError
@@ -17,8 +18,10 @@ from company_check.graph import SOURCES, Deps, Progress, build_graph
 from company_check.models import Refusal, Report
 from company_check.texts import Lang
 
-# How long a report with a source that failed or was checked only in part is reused.
+# How long a report that lacks something is reused.
 _INCOMPLETE_TTL = timedelta(minutes=15)
+# Very large companies always get partial court results, and checking them again takes over a minute.
+_PARTIAL_COURTS_TTL = timedelta(hours=6)
 
 logger = logging.getLogger(__name__)
 
@@ -29,9 +32,14 @@ def _without_tracing() -> Iterator[None]:
     # LangChain refuses to run when one of these old variables asks for tracing that is off.
     for name in ("LANGCHAIN_TRACING", "LANGCHAIN_HANDLER"):
         os.environ.pop(name, None)
-    # This outranks every environment variable.
-    with tracing_context(enabled=False):
-        yield
+    # LangChain's tracing_v2_enabled() is not a variable, and would trace in spite of the line below.
+    token = tracing_v2_callback_var.set(None)
+    try:
+        # This outranks every environment variable.
+        with tracing_context(enabled=False):
+            yield
+    finally:
+        tracing_v2_callback_var.reset(token)
 
 
 async def _stored(pool: asyncpg.Pool, cui: int, lang: Lang) -> Report | None:
@@ -52,29 +60,38 @@ async def load_latest(pool: asyncpg.Pool, cui: int, lang: Lang) -> Report | None
 
 
 def _is_fresh(report: Report, deps: Deps) -> bool:
-    complete = all(result.status != "failed" and not result.partial for result in report.results)
-    ttl = timedelta(hours=deps.settings.cache_hours) if complete else _INCOMPLETE_TTL
-    return deps.now() - report.created_at < ttl
+    partial = {result.source for result in report.results if result.partial}
+    if report.summary_failed or partial - {"courts"} or any(result.status == "failed" for result in report.results):
+        limit = _INCOMPLETE_TTL
+    elif partial:
+        limit = _PARTIAL_COURTS_TTL
+    else:
+        limit = timedelta.max
+    return deps.now() - report.created_at < min(limit, timedelta(hours=deps.settings.cache_hours))
 
 
 async def _run(
     cui: int, lang: Lang, deps: Deps, on_progress: Callable[[Progress], Awaitable[None]]
 ) -> Report | Refusal:
     start = {"cui": cui, "lang": lang, "results": [], "sentences": [], "problems": [], "attempts": 0}
-    state: dict = {"company": None, "results": []}
+    state: dict = {"company": None, "results": [], "summary_failed": False}
     with _without_tracing():
         stream = build_graph(deps).astream(start, stream_mode=["updates", "custom"], version="v2")
         try:
-            async for part in stream:
-                if part["type"] == "custom":
-                    try:
-                        await on_progress(part["data"])
-                    except Exception as error:
-                        logger.warning("the progress callback failed: %s", type(error).__name__)
-                    continue
-                for update in part["data"].values():
-                    results = state["results"] + update.get("results", [])
-                    state |= update | {"results": results}
+            # Closed however the loop ends, or cancelling during `on_progress` would leave the sources running.
+            async with aclosing(stream):
+                async for part in stream:
+                    if part["type"] == "custom":
+                        try:
+                            await on_progress(part["data"])
+                        except Exception as error:
+                            logger.warning("the progress callback failed: %s", type(error).__name__)
+                        continue
+                    for update in part["data"].values():
+                        results = state["results"] + update.get("results", [])
+                        # A failure in the first round counts even if the repair does not fail.
+                        failed = state["summary_failed"] or update.get("summary_failed", False)
+                        state |= update | {"results": results, "summary_failed": failed}
         except NodeCancelledError:
             # A node raised CancelledError itself, which LangGraph turns into an error of its own.
             raise asyncio.CancelledError from None
@@ -90,6 +107,7 @@ async def _run(
         flags=state["flags"],
         sentences=state["summary"],
         created_at=deps.now(),
+        summary_failed=state["summary_failed"],
     )
 
 
@@ -113,5 +131,9 @@ async def build_report(
         return Refusal(reason="daily_limit")
     outcome = await _run(cui, lang, deps, on_progress)
     if isinstance(outcome, Report):
-        await db.save_report(deps.pool, cui, lang, outcome.model_dump_json(), outcome.created_at)
+        try:
+            await db.save_report(deps.pool, cui, lang, outcome.model_dump_json(), outcome.created_at)
+        except Exception as error:
+            # The report is finished: losing the cache entry must not lose it.
+            logger.error("the report could not be saved: %s", type(error).__name__)
     return outcome

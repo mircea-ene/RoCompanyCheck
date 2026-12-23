@@ -6,6 +6,7 @@ import time
 import unicodedata
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -44,6 +45,7 @@ _STANDARD_FORM = (
     "pierdereneta",
     "numarmediudesalariati",
 )
+_CODES = tuple(f"I{number}" for number in range(1, len(_STANDARD_FORM) + 1))
 # The rows that are published.
 _INDICATORS = {
     "cifradeafacerineta": "net_revenue",
@@ -122,6 +124,8 @@ class _CompanyAnswer(BaseModel):
 
 
 class _Indicator(BaseModel):
+    # The row's code in the form, such as "I1".
+    indicator: str = ""
     # Some rows of the insurers' form have no label.
     val_den_indicator: str = ""
     val_indicator: int
@@ -149,6 +153,17 @@ def _is_unknown(body: bytes, cui: int) -> bool:
     return not answer.found and cui in answer.notFound
 
 
+def _company_result(status: Literal["ok", "not_found"], facts: list[Fact], today: date) -> SourceResult:
+    return SourceResult(
+        source=_COMPANY_SOURCE,
+        status=status,
+        facts=facts,
+        url=COMPANY_URL,
+        retrieved_at=datetime.now(UTC),
+        as_of=today,
+    )
+
+
 async def fetch_company(client: httpx.AsyncClient, cui: int) -> tuple[Company | None, SourceResult]:
     """Return the company's identity and tax status as of today."""
     today = datetime.now(ZoneInfo("Europe/Bucharest")).date()
@@ -159,7 +174,7 @@ async def fetch_company(client: httpx.AsyncClient, cui: int) -> tuple[Company | 
             # ANAF answers an unknown CUI with 404 and an ordinary answer body.
             if error.response.status_code != 404 or not _is_unknown(error.response.content, cui):
                 raise
-            return None, SourceResult(source=_COMPANY_SOURCE, status="not_found", facts=[])
+            return None, _company_result("not_found", [], today)
         answer = _CompanyAnswer.model_validate_json(body)
         if len(answer.found) != 1 or answer.found[0].date_generale.cui != cui:
             raise ValueError("the answer is not about the requested company")
@@ -195,7 +210,7 @@ async def fetch_company(client: httpx.AsyncClient, cui: int) -> tuple[Company | 
             value = value.strip()
         if value != "":
             facts.append(_fact(_COMPANY_SOURCE, key, value, COMPANY_URL, today))
-    return company, SourceResult(source=_COMPANY_SOURCE, status="ok", facts=facts)
+    return company, _company_result("ok", facts, today)
 
 
 def _normalize(label: str) -> str:
@@ -206,8 +221,12 @@ def _normalize(label: str) -> str:
 def _year_facts(sheet: _BalanceSheet, url: str) -> list[Fact]:
     if not sheet.i:
         return []
+    # ANAF does not always send the rows in the order of the form, but their codes give it.
+    by_code = {row.indicator: row for row in sheet.i}
+    if len(by_code) != len(sheet.i) or by_code.keys() != set(_CODES):
+        raise UnsupportedFormError
     rows: list[tuple[str, int]] = []
-    for indicator in sheet.i:
+    for indicator in (by_code[code] for code in _CODES):
         label = _normalize(indicator.val_den_indicator)
         # The net loss, after the net profit, is sometimes mislabelled "Pierdere bruta".
         if label == "pierderebruta" and any(seen == "profitnet" for seen, _ in rows):
@@ -225,6 +244,7 @@ async def fetch_financials(client: httpx.AsyncClient, cui: int, years: list[int]
     """Return the main balance sheet figures for each of `years` that has them."""
     facts: list[Fact] = []
     failures = 0
+    answered = None
     for year in years:
         url = str(httpx.URL(BALANCE_URL, params={"an": year, "cui": cui}))
         try:
@@ -232,12 +252,18 @@ async def fetch_financials(client: httpx.AsyncClient, cui: int, years: list[int]
             if (sheet.an, sheet.cui) != (year, cui):
                 raise ValueError("the answer is not the requested balance sheet")
             facts += _year_facts(sheet, url)
+            answered = url
         except (httpx.HTTPError, ValueError) as error:
             log_failure(logger, _FINANCIALS_SOURCE, error)
             failures += 1
 
     if years and failures == len(years):
         return SourceResult(source=_FINANCIALS_SOURCE, status="failed", facts=[])
-    if not facts and not failures:
-        return SourceResult(source=_FINANCIALS_SOURCE, status="not_found", facts=[])
-    return SourceResult(source=_FINANCIALS_SOURCE, status="ok", facts=facts, partial=failures > 0)
+    return SourceResult(
+        source=_FINANCIALS_SOURCE,
+        status="ok" if facts or failures else "not_found",
+        facts=facts,
+        partial=failures > 0,
+        url=answered,
+        retrieved_at=datetime.now(UTC),
+    )

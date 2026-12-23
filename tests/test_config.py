@@ -26,7 +26,6 @@ def test_defaults():
     assert settings.claude_model == "eu.anthropic.claude-sonnet-5-5"
     assert (settings.postgres_host, settings.postgres_port) == ("127.0.0.1", 5434)
     assert (settings.postgres_user, settings.postgres_db) == ("company_check", "company_check")
-    assert settings.langsmith_tracing is False
     assert settings.daily_reports_per_user == 10
     assert settings.daily_reports_total == 200
     assert settings.watches_per_user == 5
@@ -72,3 +71,11 @@ def test_validation_errors_do_not_show_env_file_values(tmp_path):
     assert "telegram_bot_token" in str(error.value)
     assert "fake-password" not in str(error.value)
     assert "fake-other" not in str(error.value)
+
+
+def test_a_leftover_langsmith_setting_is_ignored(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text("TELEGRAM_BOT_TOKEN=t\nPOSTGRES_PASSWORD=p\nLANGSMITH_TRACING=true\n")
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+
+    assert not hasattr(Settings(_env_file=env_file), "langsmith_tracing")

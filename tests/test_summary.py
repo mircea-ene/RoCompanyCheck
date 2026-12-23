@@ -798,3 +798,38 @@ async def test_with_the_real_client(status, text, stop_reason, expected):
             with pytest.raises(SummaryUnavailable) as caught:
                 await ask(client)
             assert "secr" not in str(caught.value)
+
+
+def test_a_company_missing_from_the_registry_is_mentioned_with_the_file_date():
+    missing = SourceResult(source="registry", status="not_found", facts=[], as_of=date(2026, 12, 3))
+    results = [*healthy()[:3], missing]
+
+    assert "The company was not found in the trade registry file of 3 December 2026." in summary_texts(results)
+    expected = "Compania nu a fost găsită în fișierul registrului comerțului din 03.12.2026."
+    assert expected in summary_texts(results, "ro")
+
+
+@pytest.mark.parametrize("claude", [False, True])
+def test_a_figure_that_a_flag_states_is_not_said_again(claude):
+    old = HEALTHY_YEAR | {"total_equity": -1}
+    new = old | {"net_revenue": 100_000, "net_profit": 0, "net_loss": 812_400}
+    results = [company(), financials({2024: old, 2025: new})]
+    written = ()
+    if claude:
+        written, problems = verify(
+            [
+                expand("The company reported a net loss of {net_loss.2025}."),
+                expand("Total equity was {total_equity.2025}."),
+                expand("Net revenue fell from {net_revenue.2024} to {net_revenue.2025}."),
+                expand("Total debt was {total_debt.2025}."),
+            ],
+            all_facts(results),
+            "en",
+        )
+        assert not problems
+
+    texts = summary_texts(results, financial=written)
+
+    for figure in ("812,400 lei (2025)", "-1 lei (2025)", "100,000 lei (2025)"):
+        assert sum(figure in text for text in texts) == 1, figure
+    assert "Total debt was 90,000 lei (2025)." in texts

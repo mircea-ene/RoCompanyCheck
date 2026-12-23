@@ -26,6 +26,10 @@ class SourceResult(_Frozen):
     facts: list[Fact]
     # Some data could not be fetched, or the list is cut short.
     partial: bool = False
+    # Where and when the source was checked, and the date of its data, also for a result without facts.
+    url: str | None = None
+    retrieved_at: datetime | None = None
+    as_of: date | None = None
 
 
 class Company(_Frozen):
@@ -69,6 +73,8 @@ class Report(_Frozen):
     # The whole summary, in the language the report was asked for.
     sentences: list[Sentence]
     created_at: datetime
+    # Claude was asked for sentences and did not answer usably.
+    summary_failed: bool = False
 
 
 class Refusal(_Frozen):

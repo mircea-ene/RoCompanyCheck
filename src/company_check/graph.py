@@ -21,7 +21,7 @@ from company_check.db import create_pool, init_schema
 from company_check.models import Company, Flag, Sentence, SourceResult
 from company_check.rules import evaluate, facts_by_id
 from company_check.sources import anaf, courts, onrc
-from company_check.summary import SummaryUnavailable, summarize, template_summary, verify
+from company_check.summary import SummaryUnavailable, TooFewFigures, summarize, template_summary, verify
 from company_check.texts import Lang
 
 SOURCES = ("anaf_company", "anaf_financials", "courts", "registry")
@@ -84,6 +84,8 @@ class CheckState(TypedDict):
     sentences: list[Sentence]
     problems: list[str]
     attempts: int
+    # A request to Claude gave nothing usable.
+    summary_failed: bool
     # The whole summary, as shown.
     summary: list[Sentence]
 
@@ -103,6 +105,12 @@ def _finished(result: SourceResult) -> dict:
 
 
 def build_graph(deps: Deps) -> CompiledStateGraph:
+    """The compiled workflow of one check.
+
+    Run it only through `report.build_report`, which keeps LangSmith tracing off. Invoked directly, it is traced
+    whenever the environment or a LangChain context asks for that, which would send report data to a third party.
+    """
+
     async def company(state: CheckState) -> dict:
         found, result = await _checked(
             "anaf_company", anaf.fetch_company(deps.http, state["cui"]), lambda failed: (None, failed)
@@ -132,6 +140,7 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
         return {"flags": evaluate(state["results"], deps.today())}
 
     async def ask_claude(state: CheckState) -> dict:
+        failed = False
         try:
             drafts = await summarize(
                 deps.claude,
@@ -140,10 +149,12 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
                 state["problems"],
                 model=deps.settings.claude_model,
             )
+        except TooFewFigures:
+            drafts = []
         except SummaryUnavailable as error:
             logger.warning("no summary from Claude: %s", error)
-            drafts = []
-        return {"drafts": drafts, "attempts": state["attempts"] + 1}
+            drafts, failed = [], True
+        return {"drafts": drafts, "attempts": state["attempts"] + 1, "summary_failed": failed}
 
     def after_summarize(state: CheckState) -> str:
         return "verify" if state["drafts"] else "compose"

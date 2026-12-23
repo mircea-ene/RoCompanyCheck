@@ -380,4 +380,12 @@ async def fetch_cases(client: httpx.AsyncClient, company_name: str) -> SourceRes
         log_failure(logger, _SOURCE, error)
         return failed
     facts = _facts(cases, unclear, unclear_insolvencies, since, today)
-    return SourceResult(source=_SOURCE, status="ok", facts=facts, partial=partial)
+    return SourceResult(
+        source=_SOURCE,
+        status="ok",
+        facts=facts,
+        partial=partial,
+        url=PORTAL_URL,
+        retrieved_at=datetime.now(UTC),
+        as_of=today,
+    )

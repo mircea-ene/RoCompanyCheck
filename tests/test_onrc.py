@@ -159,6 +159,10 @@ async def test_a_company_without_statuses_and_an_unknown_one(pool):
 
     assert (known.status, known.facts) == ("ok", [])
     assert (unknown.status, unknown.facts) == ("not_found", [])
+    for result in (known, unknown):
+        assert result.url.startswith(onrc.DATASET_URL)
+        assert result.as_of == date(2026, 12, 3)
+        assert result.retrieved_at is not None
 
 
 async def test_status_is_failed_before_any_import(pool):

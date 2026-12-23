@@ -22,10 +22,16 @@ _FINANCIAL_KEYS = ("net_revenue", "net_profit", "net_loss", "total_equity", "tot
 _SOURCES = ("anaf_company", "anaf_financials", "courts", "registry")
 _OPERATING = 1048
 _DEREGISTERED = 1084
+# The flags whose sentence gives the figures themselves.
+_FLAGS_WITH_FIGURES = ("negative_equity", "net_loss", "revenue_drop")
 
 
 class SummaryUnavailable(Exception):
     """Claude gave no usable summary. The message is safe to log."""
+
+
+class TooFewFigures(SummaryUnavailable):
+    """There is nothing for Claude to describe, so it was not asked."""
 
 
 def _financial_facts(facts: Sequence[Fact]) -> dict[str, Fact]:
@@ -112,7 +118,7 @@ async def summarize(
     """Ask Claude to describe the balance sheet figures. Return drafts with placeholders, for `verify`."""
     figures = [fact for fact in _financial_facts(facts).values() if not _says_nothing(fact)]
     if len(figures) < 2:
-        raise SummaryUnavailable("there are too few figures to describe")
+        raise TooFewFigures("there are too few figures to describe")
     words = VOCABULARY[lang]
     system = _SYSTEM.format(
         **{name: ", ".join(sorted(getattr(words, name))) for name in ("nouns", "rise", "fall", "negative", "other")},
@@ -356,15 +362,19 @@ def _source_gaps(results: Sequence[SourceResult], lang: Lang) -> list[Sentence]:
     checked = {result.source: result for result in results if result.status != "failed"}
     failed = [source for source in _SOURCES if source not in checked]
     partial = [source for source in _SOURCES if source in checked and checked[source].partial]
-    return [
+    sentences = [
         _sentence(lang, key, sources=", ".join(TEXTS[lang][f"source.{source}"] for source in sources))
         for key, sources in (("summary.failed", failed), ("summary.partial", partial))
         if sources
-    ] + [
-        _sentence(lang, "summary.not_in_registry")
-        for result in results
-        if result.source == "registry" and result.status == "not_found"
     ]
+    for result in results:
+        if result.source == "registry" and result.status == "not_found":
+            if result.as_of:
+                day = format_date(result.as_of, lang)
+                sentences.append(_sentence(lang, "summary.not_in_registry.dated", date=day))
+            else:
+                sentences.append(_sentence(lang, "summary.not_in_registry"))
+    return sentences
 
 
 def _newest_figures(facts: dict[str, Fact], lang: Lang) -> list[Sentence]:
@@ -383,7 +393,8 @@ def template_summary(
 ) -> list[Sentence]:
     """Return the whole summary: what code says about flags, statuses and sources, then the figures.
 
-    `financial` are the sentences that `verify` kept. Without any, code writes the newest figures.
+    `financial` are the sentences that `verify` kept. Without any, code writes the newest figures. One that says no
+    more than the figures a flag sentence already gave is left out.
     """
     facts = facts_by_id(results)
     sentences = [sentence for flag in flags for sentence in _flag_sentences(flag, facts, lang)]
@@ -391,4 +402,6 @@ def template_summary(
         sentences.append(_sentence(lang, "summary.no_flags"))
     sentences += _other_statuses(facts, flags, lang)
     sentences += _source_gaps(results, lang)
-    return sentences + (list(financial) or _newest_figures(facts, lang))
+    stated = {fact_id for flag in flags if flag.code in _FLAGS_WITH_FIGURES for fact_id in flag.fact_ids}
+    figures = list(financial) or _newest_figures(facts, lang)
+    return sentences + [sentence for sentence in figures if not set(sentence.fact_ids) <= stated]

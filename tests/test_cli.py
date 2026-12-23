@@ -229,3 +229,49 @@ def test_graph_prints_the_diagram_document(capsys):
     cli.main(["graph"])
 
     assert capsys.readouterr().out == mermaid_document()
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    ["\x1b[2J", "\x9b31m", "\nSources", "\r", "\u202e", "\u2028"],
+    ids=["escape", "C1 control", "newline", "carriage return", "bidi override", "line separator"],
+)
+def test_check_strips_control_characters_from_source_text(check, capsys, hostile):
+    name = f"EVIL{hostile}SRL"
+    check["outcome"] = REPORT.model_copy(
+        update={
+            "company": REPORT.company.model_copy(update={"name": name, "reg_no": name}),
+            "sentences": [Sentence(text=name, fact_ids=[])],
+            "results": [SourceResult(source="registry", status="ok", facts=[], url=name)],
+        }
+    )
+
+    cli.main(["check", "14399840"])
+
+    out = capsys.readouterr().out
+    if hostile[0] != "\n":
+        assert hostile[0] not in out
+    # Each value stays whole on its own line.
+    assert sum("EVIL" in line and "SRL" in line for line in out.split("\n")) == 4
+
+
+def test_check_shows_where_a_source_without_facts_looked(check, capsys):
+    check["outcome"] = REPORT.model_copy(
+        update={
+            "results": [
+                SourceResult(
+                    source="registry",
+                    status="not_found",
+                    facts=[],
+                    url="https://data.gov.ro/dataset/x",
+                    retrieved_at=datetime(2026, 12, 4, 10, tzinfo=UTC),
+                    as_of=date(2026, 12, 3),
+                )
+            ]
+        }
+    )
+
+    cli.main(["check", "14399840"])
+
+    line = "  https://data.gov.ro/dataset/x (retrieved 4 December 2026, data of 3 December 2026)"
+    assert line in capsys.readouterr().out

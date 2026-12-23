@@ -678,3 +678,10 @@ async def test_the_newest_record_gives_the_date_and_stage(newest_first):
 async def test_name_without_form_but_with_status_is_unclear(party):
     result, _ = await fetch(answer(case(category="Faliment", parties=[(party, "Debitor")])))
     assert values(result) == NO_CASES | {"unclear_match_count": 1, "unclear_insolvency_count": 1}
+
+
+async def test_the_result_says_where_and_when_it_looked():
+    result, _ = await fetch(answer())
+
+    assert (result.url, result.as_of) == (courts.PORTAL_URL, TODAY)
+    assert result.retrieved_at is not None
