@@ -3,6 +3,8 @@ import re
 from datetime import UTC, datetime
 
 import pytest
+from aiogram.exceptions import TelegramRetryAfter
+from aiogram.methods import SendMessage
 from facts import HEALTHY_YEAR, TODAY, company, courts, financials, own_case, registry
 from fakes import CUI
 
@@ -11,6 +13,7 @@ from company_check.models import Company, Report, SourceResult
 from company_check.rules import evaluate
 from company_check.summary import template_summary
 from company_check.texts import TEXTS
+from company_check.watch import Change
 
 HOSTILE = 'SC <a href="x">@someone</a> www.evil.com #tag /start $USD 0722 123 456 & \x1b\u202eCO SRL'
 
@@ -147,3 +150,46 @@ def test_callback_data_is_short_and_checked():
         "pdf: 14399840:en",
     ):
         assert messages.parse_callback(bad) is None, bad
+
+
+def test_a_case_without_a_category_leaves_it_out():
+    change = Change("new_case", ("1/1/2026", "TribunalulCLUJ", None, "2026-12-01"))
+
+    text = shown(messages.change_lines(make(), [change], "en"))
+
+    assert "None" not in text and "1/1/2026 ·" in text and "· 1 December 2026" in text
+
+
+def test_a_line_longer_than_a_message_is_cut_without_breaking_it():
+    change = Change("name", ("😀" * 3000, "www.evil.com " * 300))
+
+    parts = messages.split(messages.change_lines(make(), [change], "en"))
+
+    for part in parts:
+        visible = html.unescape(re.sub(r"<[^>]+>", "", part))
+        assert len(visible.encode("utf-16-le")) // 2 <= 4096
+        assert part.count("<code>") == part.count("</code>")
+    # What lost its `code` is still no link.
+    assert not re.search(r"\.com", re.sub(r"<code>.*?</code>", "", "".join(parts)))
+
+
+@pytest.mark.parametrize(("asked", "limit", "waits"), [(60, 60, True), (61, 60, False), (300, 300, True)])
+async def test_a_wait_that_is_too_long_is_not_waited(monkeypatch, asked, limit, waits):
+    waited, calls = [], []
+
+    async def sleep(seconds):
+        waited.append(seconds)
+
+    async def call():
+        calls.append(True)
+        if len(calls) == 1:
+            raise TelegramRetryAfter(SendMessage(chat_id=1, text="x"), "Too Many Requests", asked)
+
+    monkeypatch.setattr(messages.asyncio, "sleep", sleep)
+
+    if waits:
+        await messages.retrying(call, max_wait=limit)
+    else:
+        with pytest.raises(TelegramRetryAfter):
+            await messages.retrying(call, max_wait=limit)
+    assert waited == ([asked] if waits else [])

@@ -9,7 +9,12 @@ from datetime import UTC, datetime, timedelta
 from itertools import count
 
 import pytest
-from aiogram.exceptions import TelegramBadRequest, TelegramConflictError, TelegramRetryAfter
+from aiogram.exceptions import (
+    TelegramBadRequest,
+    TelegramConflictError,
+    TelegramNetworkError,
+    TelegramRetryAfter,
+)
 from aiogram.methods import (
     AnswerCallbackQuery,
     EditMessageReplyMarkup,
@@ -376,6 +381,23 @@ async def test_a_progress_edit_that_fails_does_not_fail_the_check(chat, error):
         assert len(chat.session.of(EditMessageText)) == 2
 
 
+@pytest.mark.parametrize(
+    ("failures", "kinds"), [(1, [EditMessageText] * 2), (2, [EditMessageText] * 2 + [SendMessage])]
+)
+async def test_a_network_error_on_the_brief_is_retried_then_it_is_sent_anew(chat, failures, kinds):
+    left = [TelegramNetworkError] * failures
+
+    def fail(method):
+        if isinstance(method, EditMessageText) and "EXEMPLU" in method.text and left:
+            return left.pop()(method, "timeout")
+
+    chat.session.fail = fail
+
+    await chat.say(str(CUI))
+
+    assert [type(r) for r in chat.session.requests if "EXEMPLU" in getattr(r, "text", "")] == kinds
+
+
 @pytest.mark.parametrize("error", ["flood", "not modified", "gone"])
 async def test_the_brief_arrives_when_its_edit_fails(chat, monkeypatch, error):
     waited = []
@@ -451,6 +473,63 @@ async def test_a_report_that_is_no_longer_stored(chat, sources, action):
     assert chat.buttons() == [f"check:{CUI}:en"]
     assert not sources.calls and not chat.session.of(SendDocument)
     assert await chat.deps.pool.fetchval("SELECT count(*) FROM watch") == 0
+
+
+async def broken(*args, **kwargs):
+    raise OSError("secret words")
+
+
+@pytest.mark.parametrize(
+    ("data", "module", "name"),
+    [
+        (f"pdf:{CUI}:en", app, "render_pdf"),
+        (f"src:{CUI}:en", app, "load_latest"),
+        (f"watch:{CUI}:en:0", db, "save_watch"),
+    ],
+)
+async def test_a_button_that_fails_says_so(chat, monkeypatch, caplog, data, module, name):
+    await chat.say(str(CUI))
+
+    def fail(*args):
+        raise OSError("secret words")
+
+    # The PDF is rendered in a thread, by an ordinary function.
+    monkeypatch.setattr(module, name, fail if name == "render_pdf" else broken)
+
+    await chat.tap(data)
+
+    assert chat.texts()[-1] == TEXTS["en"]["bot.action_failed"]
+    assert "secret words" not in caplog.text
+
+
+async def test_a_list_that_fails_says_so(chat, monkeypatch):
+    monkeypatch.setattr(db, "fetch_watches", broken)
+
+    await chat.say("/watches")
+
+    assert chat.texts() == [TEXTS["en"]["bot.action_failed"]]
+
+
+@pytest.mark.parametrize("data", [f"remove:{CUI}:en", f"unwatch:{CUI}:en:0"])
+async def test_a_removal_that_fails_is_not_called_done(chat, monkeypatch, data):
+    await chat.say(str(CUI))
+    await chat.tap(stamped(chat, "watch"))
+    monkeypatch.setattr(db, "delete_watch", broken)
+
+    await chat.tap(data)
+
+    (answer,) = chat.session.of(AnswerCallbackQuery)
+    assert answer.text == TEXTS["en"]["bot.action_failed"] and answer.show_alert
+    assert not chat.session.of(EditMessageReplyMarkup)
+
+
+async def test_a_removal_is_confirmed_after_it_is_done(chat, monkeypatch):
+    await chat.say(str(CUI))
+    await chat.tap(stamped(chat, "watch"))
+
+    requests = await chat.tap(f"unwatch:{CUI}:en:0")
+
+    assert requests[0].text == TEXTS["en"]["bot.stopped_watching"]
 
 
 async def test_the_sample_button_checks(chat):
@@ -598,7 +677,8 @@ async def test_a_signal_stops_polling_and_the_scheduler(chat, monkeypatch, sig):
     monkeypatch.setattr(app, "watch_forever", watch_forever)
     polling_session(chat.bot, lambda method: None)
     serving = asyncio.create_task(app.serve(chat.deps, chat.bot))
-    await until(lambda: chat.session.of(GetUpdates))
+    # Twice: the first has then answered, and the scheduler has had its turn.
+    await until(lambda: len(chat.session.of(GetUpdates)) > 1)
 
     os.kill(os.getpid(), sig)
     await asyncio.wait_for(serving, 5)
@@ -632,9 +712,35 @@ async def test_stopping_the_bot_cancels_a_running_check(chat, sources, monkeypat
     assert chat.texts()[-1] == TEXTS["en"]["bot.interrupted"]
 
 
-async def test_a_token_in_use_elsewhere_is_said_clearly(chat, caplog, monkeypatch):
+async def test_the_scheduler_starts_only_once_polling_works(chat, monkeypatch):
+    started = []
+
     async def watch_forever(bot, deps):
+        started.append(len(chat.session.of(GetUpdates)))
         await asyncio.Event().wait()
+
+    monkeypatch.setattr(app, "watch_forever", watch_forever)
+    failures = [TelegramNetworkError, TelegramNetworkError]
+
+    def outcome(method):
+        if isinstance(method, GetUpdates) and failures:
+            return failures.pop()(method, "timeout")
+
+    polling_session(chat.bot, outcome)
+    serving = asyncio.create_task(app.serve(chat.deps, chat.bot))
+    await until(lambda: started)
+
+    os.kill(os.getpid(), signal.SIGINT)
+    await asyncio.wait_for(serving, 5)
+
+    assert started[0] >= 3
+
+
+async def test_a_token_in_use_elsewhere_is_said_clearly(chat, caplog, monkeypatch):
+    started = []
+
+    async def watch_forever(bot, deps):
+        started.append(True)
 
     monkeypatch.setattr(app, "watch_forever", watch_forever)
     polling_session(
@@ -650,3 +756,5 @@ async def test_a_token_in_use_elsewhere_is_said_clearly(chat, caplog, monkeypatc
         await asyncio.wait_for(app.serve(chat.deps, chat.bot), 5)
 
     assert "another process uses this bot token" in caplog.text
+    # A second instance checks nothing and sends no alerts.
+    assert started == []

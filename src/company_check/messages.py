@@ -38,6 +38,8 @@ _CALLBACK = re.compile(r"(?:(check|pdf|src|remove|lang)|(watch|unwatch)):([0-9]{
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _SEVERITY_MARKS = {"serious": "🔴", "warning": "🟠", "info": "🔵"}
 _ATTEMPTS = 3
+# The longest flood wait sat out for someone who is waiting.
+_MAX_WAIT_SECONDS = 60
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
 
@@ -159,11 +161,21 @@ def _visible_length(line: str) -> int:
     return len(html.unescape(re.sub(r"<[^>]*>", "", line)).encode("utf-16-le")) // 2
 
 
+def _fitting(line: str) -> str:
+    """The line, cut to fit a message if need be. A cut line loses its formatting, so that no tag is left open."""
+    if _visible_length(line) <= _MESSAGE_LIMIT:
+        return line
+    # What stood in `code` until now needs the joiners, which count too.
+    text = inert(html.unescape(re.sub(r"<[^>]*>", "", line)).replace(_WORD_JOINER, ""))
+    cut = text.encode("utf-16-le")[: (_MESSAGE_LIMIT - 1) * 2].decode("utf-16-le", errors="ignore")
+    return f"{html.escape(cut, quote=False)}…"
+
+
 def split(lines: Sequence[str]) -> list[str]:
     """The lines as messages that Telegram accepts, cut only between lines."""
     parts: list[list[str]] = [[]]
     length = 0
-    for line in lines:
+    for line in map(_fitting, lines):
         size = _visible_length(line) + 1
         if parts[-1] and length + size > _MESSAGE_LIMIT:
             parts.append([])
@@ -220,19 +232,25 @@ def report_keyboard(cui: int, lang: Lang, watched: bool, stamp: int) -> InlineKe
 # --- Sending ---
 
 
-async def retrying[T](call: Callable[[], Awaitable[T]]) -> T:
-    """Make a request, waiting as long as Telegram asks when there have been too many."""
+async def retrying[T](call: Callable[[], Awaitable[T]], max_wait: int = _MAX_WAIT_SECONDS) -> T:
+    """Make a request, waiting as Telegram asks when there have been too many, but never longer than `max_wait`."""
     for attempt in range(1, _ATTEMPTS + 1):
         try:
             return await call()
         except TelegramRetryAfter as error:
-            if attempt == _ATTEMPTS:
+            if attempt == _ATTEMPTS or error.retry_after > max_wait:
                 raise
             await asyncio.sleep(error.retry_after)
     raise AssertionError("unreachable")
 
 
-async def send(bot: Bot, chat_id: int, lines: Sequence[str], keyboard: InlineKeyboardMarkup | None = None) -> None:
+async def send(
+    bot: Bot,
+    chat_id: int,
+    lines: Sequence[str],
+    keyboard: InlineKeyboardMarkup | None = None,
+    max_wait: int = _MAX_WAIT_SECONDS,
+) -> None:
     """Send the lines, as more than one message if needed. The buttons go under the last one."""
     parts = split(lines)
     for number, part in enumerate(parts, 1):
@@ -240,5 +258,6 @@ async def send(bot: Bot, chat_id: int, lines: Sequence[str], keyboard: InlineKey
         await retrying(
             lambda text=part, markup=markup: bot.send_message(
                 chat_id, text, parse_mode="HTML", link_preview_options=NO_PREVIEW, reply_markup=markup
-            )
+            ),
+            max_wait,
         )

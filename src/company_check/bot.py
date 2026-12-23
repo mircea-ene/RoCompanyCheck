@@ -13,7 +13,14 @@ from typing import Any
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F
 from aiogram.client.session.middlewares.base import BaseRequestMiddleware
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramConflictError, TelegramRetryAfter
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramConflictError,
+    TelegramNetworkError,
+    TelegramRetryAfter,
+    TelegramServerError,
+)
 from aiogram.filters import Command, CommandObject
 from aiogram.methods import GetUpdates
 from aiogram.types import (
@@ -94,10 +101,13 @@ async def _refuse(bot: Bot, event: Update, user: User) -> None:
 
 
 class _Conflicts(BaseRequestMiddleware):
-    """Says clearly that the token is in use elsewhere, and gives up if polling never worked."""
+    """Says clearly that the token is in use elsewhere, and gives up if polling never worked.
+
+    `polled` is set once updates have been read.
+    """
 
     def __init__(self, stop: Callable[[], Awaitable[None]]) -> None:
-        self.polled = False
+        self.polled = asyncio.Event()
         self.gave_up = False
         self._stop = stop
         self._stopping: asyncio.Task | None = None
@@ -108,7 +118,7 @@ class _Conflicts(BaseRequestMiddleware):
         try:
             response = await make_request(bot, method)
         except TelegramConflictError:
-            if self.polled:
+            if self.polled.is_set():
                 logger.error("another process uses this bot token: stop it, or updates are split between the two")
             elif not self.gave_up:
                 self.gave_up = True
@@ -116,7 +126,7 @@ class _Conflicts(BaseRequestMiddleware):
                 # Polling cannot be stopped from inside its own request.
                 self._stopping = asyncio.create_task(self._stop())
             raise
-        self.polled = True
+        self.polled.set()
         return response
 
 
@@ -145,9 +155,17 @@ async def _edit(bot: Bot, message: Message, text: str, keyboard: InlineKeyboardM
 async def _replace(bot: Bot, message: Message, lines: list[str], keyboard: InlineKeyboardMarkup | None = None) -> None:
     """Put the lines where `message` is, or send them if it cannot be changed any more."""
     first, *rest = messages.split(lines)
+
+    def edit() -> Awaitable[None]:
+        return messages.retrying(lambda: _edit(bot, message, first, None if rest else keyboard))
+
     try:
-        await messages.retrying(lambda: _edit(bot, message, first, None if rest else keyboard))
-    except TelegramBadRequest as error:
+        try:
+            await edit()
+        except (TelegramNetworkError, TelegramServerError):
+            await edit()
+    except (TelegramBadRequest, TelegramNetworkError, TelegramServerError) as error:
+        # An edit that got through without an answer is "not modified" on the second try.
         if "message is not modified" not in error.message:
             await messages.send(bot, message.chat.id, lines, keyboard)
             return
@@ -244,6 +262,19 @@ class _Handlers:
         await _replace(bot, message, lines, keyboard)
 
     async def watches(self, message: Message, bot: Bot, lang: Lang) -> None:
+        try:
+            await self._list_watches(message, bot, lang)
+        except Exception as error:
+            await self._failed(bot, message.chat.id, lang, error)
+
+    async def _failed(self, bot: Bot, user_id: int, lang: Lang, error: Exception) -> None:
+        """Say that what was asked for did not happen."""
+        logger.error("a request failed: %s", type(error).__name__)
+        # If this cannot be sent either, there is nothing more to do.
+        with contextlib.suppress(TelegramAPIError):
+            await messages.send(bot, user_id, [TEXTS[lang]["bot.action_failed"]])
+
+    async def _list_watches(self, message: Message, bot: Bot, lang: Lang) -> None:
         rows = await db.fetch_watches(self.deps.pool, message.chat.id)
         if not rows:
             await messages.send(bot, message.chat.id, [TEXTS[lang]["bot.no_watches"]])
@@ -266,27 +297,45 @@ class _Handlers:
             return
         action, cui, lang, shown = parsed
         user_id = query.from_user.id
-        toast = TEXTS[lang]["bot.stopped_watching"] if action in ("unwatch", "remove") else None
+        if action in ("unwatch", "remove"):
+            await self._stop_watching(query, bot, action, cui, lang, shown)
+            return
         # Answered first: Telegram waits only briefly, and an old button must still work.
         with contextlib.suppress(TelegramBadRequest):
-            await query.answer(toast)
+            await query.answer()
 
-        match action:
-            case "check":
-                await self.check(bot, user_id, cui, lang)
-            case "lang":
-                await db.save_lang(self.deps.pool, user_id, lang)
-                if query.message:
-                    text, keyboard = _start_message(lang)
-                    await _replace(bot, query.message, [text], keyboard)
-            case "pdf" | "src" | "watch":
-                await self._with_report(query, bot, action, cui, lang, shown)
-            case "unwatch":
-                await db.delete_watch(self.deps.pool, user_id, cui)
-                await self._set_keyboard(query, bot, messages.report_keyboard(cui, lang, watched=False, stamp=shown))
-            case "remove":
-                await db.delete_watch(self.deps.pool, user_id, cui)
-                await self._remove_button(query, bot, lang)
+        try:
+            match action:
+                case "check":
+                    await self.check(bot, user_id, cui, lang)
+                case "lang":
+                    await db.save_lang(self.deps.pool, user_id, lang)
+                    if query.message:
+                        text, keyboard = _start_message(lang)
+                        await _replace(bot, query.message, [text], keyboard)
+                case "pdf" | "src" | "watch":
+                    await self._with_report(query, bot, action, cui, lang, shown)
+        except Exception as error:
+            await self._failed(bot, user_id, lang, error)
+
+    async def _stop_watching(
+        self, query: CallbackQuery, bot: Bot, action: str, cui: int, lang: Lang, shown: int
+    ) -> None:
+        """Remove a watch of the user who tapped, and say so only once it is gone."""
+        try:
+            await db.delete_watch(self.deps.pool, query.from_user.id, cui)
+        except Exception as error:
+            logger.error("a watch of %d could not be removed: %s", cui, type(error).__name__)
+            with contextlib.suppress(TelegramAPIError):
+                await query.answer(TEXTS[lang]["bot.action_failed"], show_alert=True)
+            return
+        with contextlib.suppress(TelegramAPIError):
+            await query.answer(TEXTS[lang]["bot.stopped_watching"])
+        if action == "remove":
+            await self._remove_button(query, bot, lang)
+        else:
+            keyboard = messages.report_keyboard(cui, lang, watched=False, stamp=shown)
+            await self._set_keyboard(query, bot, keyboard)
 
     async def _with_report(self, query: CallbackQuery, bot: Bot, action: str, cui: int, lang: Lang, shown: int) -> None:
         """The buttons that use the stored report. `shown` is the stamp of the report the button is under."""
@@ -330,8 +379,8 @@ class _Handlers:
     async def _set_keyboard(self, query: CallbackQuery, bot: Bot, keyboard: InlineKeyboardMarkup | None) -> None:
         if query.message is None:
             return
-        # The message may be too old to change, or already as wanted.
-        with contextlib.suppress(TelegramBadRequest):
+        # The message may be too old to change, or already as wanted. The buttons are not worth failing over.
+        with contextlib.suppress(TelegramAPIError):
             await bot.edit_message_reply_markup(
                 chat_id=query.message.chat.id, message_id=query.message.message_id, reply_markup=keyboard
             )
@@ -345,7 +394,7 @@ class _Handlers:
         if rows:
             await self._set_keyboard(query, bot, InlineKeyboardMarkup(inline_keyboard=rows))
         else:
-            with contextlib.suppress(TelegramBadRequest):
+            with contextlib.suppress(TelegramAPIError):
                 await _edit(bot, query.message, TEXTS[lang]["bot.no_watches"])
 
 
@@ -387,7 +436,13 @@ async def serve(deps: Deps, bot: Bot) -> None:
     await register_commands(bot)
     if not deps.settings.allowed_user_ids:
         logger.warning("ALLOWED_USER_IDS is empty: nobody can use the bot")
-    scheduler = asyncio.create_task(watch_forever(bot, deps))
+
+    async def watch_once_polling() -> None:
+        # A second process with the same token gives up before this, and so checks nothing and sends no alerts.
+        await conflicts.polled.wait()
+        await watch_forever(bot, deps)
+
+    scheduler = asyncio.create_task(watch_once_polling())
     try:
         await dispatcher.start_polling(bot, tasks_shutdown_timeout=_SHUTDOWN_SECONDS, close_bot_session=False)
     finally:

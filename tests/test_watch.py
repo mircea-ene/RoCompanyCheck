@@ -600,3 +600,68 @@ def test_a_partial_result_after_a_failed_one_tells_only_of_own_insolvency_cases(
     assert [c[0] for c in changes] == ["flag_raised", "found_case"]
     assert changes[0] == ("flag_raised", "insolvency_case")
     assert diff_reports(watch.merge(old, new)[1], new) == []
+
+
+@pytest.mark.parametrize(("asked", "told_again"), [(300, False), (301, True)])
+async def test_the_cycle_waits_five_minutes_at_most(work, monkeypatch, asked, told_again):
+    async def sleep(seconds):
+        pass
+
+    monkeypatch.setattr(messages.asyncio, "sleep", sleep)
+    await work.add(1)
+    work.lose_money()
+    errors = [TelegramRetryAfter(SendMessage(chat_id=1, text="x"), "Too Many Requests", asked)]
+    work.bot.session.fail = lambda method: errors.pop() if errors else None
+
+    await work.run()
+
+    # Beyond that it counts as not sent: the watch and its baseline stay for the next day.
+    assert (await work.baseline(1)).created_at == (NOW if told_again else NEXT_SLOT)
+    await work.run(NEXT_SLOT + timedelta(days=1))
+    assert work.told() == ([1] if told_again else [])
+
+
+async def test_stopping_while_an_alert_is_sent_does_not_repeat_it(work):
+    await work.add(1)
+    work.lose_money()
+    sending, release = asyncio.Event(), asyncio.Event()
+    make_request = work.bot.session.make_request
+
+    async def slow(bot, method, timeout=None):  # noqa: ASYNC109 - aiogram's signature
+        sending.set()
+        await release.wait()
+        return await make_request(bot, method, timeout)
+
+    work.bot.session.make_request = slow
+    cycle = asyncio.create_task(work.run())
+    await sending.wait()
+
+    cycle.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await cycle
+
+    assert (await work.baseline(1)).created_at == NEXT_SLOT
+
+
+async def test_a_send_that_hangs_does_not_hold_up_the_stop(work, monkeypatch):
+    monkeypatch.setattr(watch, "_SEND_ON_STOP_SECONDS", 0.05)
+    await work.add(1)
+    work.lose_money()
+    sending = asyncio.Event()
+
+    async def hang(bot, method, timeout=None):  # noqa: ASYNC109 - aiogram's signature
+        sending.set()
+        await asyncio.Event().wait()
+
+    work.bot.session.make_request = hang
+    cycle = asyncio.create_task(work.run())
+    await sending.wait()
+
+    cycle.cancel()
+    async with asyncio.timeout(5):
+        with pytest.raises(asyncio.CancelledError):
+            await cycle
+
+    assert (await work.baseline(1)).created_at == NOW

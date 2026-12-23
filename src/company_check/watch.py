@@ -6,6 +6,7 @@ nothing: the baseline keeps the old data.
 
 import asyncio
 import logging
+from collections.abc import Awaitable
 from datetime import datetime, timedelta
 from typing import NamedTuple
 
@@ -27,6 +28,10 @@ from company_check.texts import Lang
 _HOUR = 9
 # How often the scheduler looks for watches that are due. It costs one query when none is.
 _TICK_SECONDS = 15 * 60
+# The longest flood wait sat out in the cycle.
+_MAX_WAIT_SECONDS = 5 * 60
+# How long a stopping bot waits for an alert that is on its way, to record it and not send it twice.
+_SEND_ON_STOP_SECONDS = 10
 # Flags that only repeat a change of a fact, which has its own message.
 _FLAGS_OF_FACTS = frozenset({"inactive_anaf", "not_vat_payer"})
 
@@ -303,14 +308,16 @@ async def _tell(
             if not watch["gone"]:
                 name = old.company.name if old else str(cui)
                 keyboard = messages.report_keyboard(cui, lang, watched=True, stamp=messages.stamp(old) if old else 0)
-                await messages.send(bot, user_id, messages.gone_lines(name, cui, lang), keyboard)
+                lines = messages.gone_lines(name, cui, lang)
+                await messages.send(bot, user_id, lines, keyboard, _MAX_WAIT_SECONDS)
                 gone = True
         elif isinstance(outcome, Report):
             next_baseline = outcome
             if old:
                 if changes := diff_reports(old, outcome):
                     keyboard = messages.report_keyboard(cui, lang, watched=True, stamp=messages.stamp(outcome))
-                    await messages.send(bot, user_id, messages.change_lines(outcome, changes, lang), keyboard)
+                    lines = messages.change_lines(outcome, changes, lang)
+                    await messages.send(bot, user_id, lines, keyboard, _MAX_WAIT_SECONDS)
                 next_baseline = merge(old, outcome)[1]
             baseline, gone = next_baseline.model_dump_json(), False
     except TelegramForbiddenError:
@@ -321,6 +328,17 @@ async def _tell(
         logger.warning("a watch of %d could not be told: %s", cui, type(error).__name__)
         baseline, gone = None, None
     await db.mark_checked(deps.pool, user_id, cui, watch["created_at"], deps.now(), baseline, gone)
+
+
+async def _finishing(work: Awaitable[None]) -> None:
+    """Let a message that is being sent be recorded even if the bot is stopping."""
+    task = asyncio.ensure_future(work)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.wait([task], timeout=_SEND_ON_STOP_SECONDS)
+        task.cancel()
+        raise
 
 
 async def _no_progress(event: Progress) -> None:
@@ -343,7 +361,7 @@ async def run_watch_cycle(bot: Bot, deps: Deps) -> None:
             return
         # Read now, not before the check, which takes a while: a watch may have been removed.
         for watch in await db.fetch_due_watchers(deps.pool, cui, lang, slot, users):
-            await _tell(bot, deps, watch, cui, lang, outcome)
+            await _finishing(_tell(bot, deps, watch, cui, lang, outcome))
 
 
 async def watch_forever(bot: Bot, deps: Deps) -> None:
