@@ -28,3 +28,19 @@ async def test_init_schema_can_run_again_and_concurrently(pool):
     await asyncio.gather(db.init_schema(pool), db.init_schema(pool), db.init_schema(pool))
 
     assert await pool.fetchval("SELECT count(*) FROM onrc_import") == 0
+
+
+async def test_init_schema_does_not_wait_for_a_writer(pool):
+    """A running import holds row locks for minutes; a second import or a restarting bot must not queue behind it."""
+    async with pool.acquire() as writer, writer.transaction():
+        await writer.execute("INSERT INTO onrc_company VALUES (1, 'J40/1/2000', NULL)")
+
+        await asyncio.wait_for(db.init_schema(pool), 5)
+
+
+async def test_init_schema_restores_a_missing_index(pool):
+    await pool.execute("DROP INDEX onrc_company_cui_idx")
+
+    await db.init_schema(pool)
+
+    assert await pool.fetchval("SELECT to_regclass('onrc_company_cui_idx') IS NOT NULL")

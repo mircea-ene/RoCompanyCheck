@@ -10,7 +10,15 @@ _SCHEMA_LOCK = 7_301_001
 _SCHEMA = """
 -- Trade registry (ONRC): legal entities only, without names, addresses or people.
 CREATE TABLE IF NOT EXISTS onrc_company (cui bigint NOT NULL, reg_no text NOT NULL, status_code integer);
-CREATE INDEX IF NOT EXISTS onrc_company_cui_idx ON onrc_company (cui);
+-- Create an index only after checking that it is missing, here and for later tables: CREATE INDEX IF NOT EXISTS
+-- locks the table even when the index exists, so it would wait for a running import to finish.
+DO $$
+BEGIN
+    IF to_regclass('onrc_company_cui_idx') IS NULL THEN
+        CREATE INDEX onrc_company_cui_idx ON onrc_company (cui);
+    END IF;
+END
+$$;
 CREATE TABLE IF NOT EXISTS onrc_status_name (code integer NOT NULL, name text NOT NULL);
 -- One row: what is in the two tables above.
 CREATE TABLE IF NOT EXISTS onrc_import (
