@@ -208,3 +208,12 @@ def test_a_source_heading_is_never_left_alone_at_the_foot_of_a_page():
             for heading, content in (("Court cases:", "Cases found"), ("Trade registry statuses:", "Status:")):
                 if heading in text:
                     assert content in text, (length, heading)
+
+
+@pytest.mark.parametrize("field", ["number", "court", "category", "stage", "role"])
+def test_line_breaks_from_a_source_cannot_make_a_row_taller_than_a_page(field):
+    case = own_case("2025-05-05") | {"stage": "Fond", field: "a\n" * 3000}
+
+    data = render_pdf(make_report([company(), courts(case)]), "en")
+
+    assert len(pages(data)) <= 3

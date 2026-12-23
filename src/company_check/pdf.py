@@ -27,8 +27,8 @@ _HEADINGS = FontFace(emphasis="BOLD", fill_color=(232, 232, 232))
 _FIGURES = ("net_revenue", "net_profit", "net_loss", "total_equity", "total_debt", "employees")
 # The widths of the columns of the cases: number, court, category, stage, role, date.
 _CASE_WIDTHS = (21, 23, 23, 11, 15, 18)
-# The most of one value from a source in a cell, so that a row always fits on a page.
-_CELL_LIMIT = 300
+# The most of one value from a source, so that a table row always fits on a page.
+_VALUE_LIMIT = 300
 _CASE_FIELDS = ("category", "stage", "role")
 
 # It reports every table of the font at INFO, each time a PDF is made.
@@ -82,7 +82,10 @@ class _Document(FPDF):
         self.ln(1)
 
     def grid(self, rows: list[list[str]], widths: tuple[int, ...], align: tuple[str, ...], size: int) -> None:
-        """A table whose first row is its header, repeated on each page. A row is never split between pages."""
+        """A table whose first row is its header, repeated on each page. A row is never split between pages.
+
+        A line break in a cell starts a new line, so values from a source must come through `_cell`.
+        """
         self.set_font(_FAMILY, "", size)
         self.set_draw_color(190)
         with self.table(
@@ -95,7 +98,7 @@ class _Document(FPDF):
             padding=(0.8, 1),
         ) as table:
             for row in rows:
-                table.row([_cell(text) for text in row])
+                table.row(row)
         self.set_draw_color(0)
 
     def heading(self, text: str, size: int = 12, follows: int = 3) -> None:
@@ -104,11 +107,6 @@ class _Document(FPDF):
         self.keep_together(follows + 2)
         self.line_of_text(text, size=size, bold=True)
         self.ln(1)
-
-
-def _cell(text: str) -> str:
-    lines = (printable(line) for line in text.split("\n"))
-    return "\n".join(line if len(line) <= _CELL_LIMIT else f"{line[:_CELL_LIMIT]}…" for line in lines)
 
 
 def _value(fact: Fact, lang: Lang) -> str:
@@ -122,6 +120,12 @@ def _value(fact: Fact, lang: Lang) -> str:
     return str(fact.value)
 
 
+def _cell(text: str) -> str:
+    """A value from a source as one line of limited length, ready for a table."""
+    line = printable(text)
+    return line if len(line) <= _VALUE_LIMIT else f"{line[:_VALUE_LIMIT]}…"
+
+
 def _number(fact: Fact) -> str:
     """What numbers the facts of one court case or registry status."""
     return fact.id.rpartition(".")[2]
@@ -131,7 +135,7 @@ def _case_row(case: dict[str, Fact], lang: Lang) -> list[str]:
     texts = TEXTS[lang]
 
     def value(key: str) -> str:
-        return _value(case[key], lang) if key in case else ""
+        return _cell(_value(case[key], lang)) if key in case else ""
 
     category = value("case_category")
     if insolvency := case.get("case_insolvency"):
