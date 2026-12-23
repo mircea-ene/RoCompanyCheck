@@ -47,8 +47,14 @@ def csv(header: str, rows: list[str]) -> bytes:
     return ("﻿" + "".join(f"{line}\r\n" for line in [header, *rows])).encode()
 
 
-def dataset(name: str, title: str, files: list[str], base: str = FILES) -> dict:
-    return {"name": name, "title": title, "resources": [{"name": f.upper(), "url": base + f} for f in files]}
+ONRC = {"id": "16c83dbe-5a2b-466b-abda-7722354b665c", "name": "onrc"}
+OTHER = {"id": "00000000-0000-0000-0000-000000000000", "name": "onrc"}
+TODAY = date(2027, 2, 1)
+
+
+def dataset(name: str, title: str, files: list[str], base: str = FILES, organization: dict | None = ONRC) -> dict:
+    resources = [{"name": f.upper(), "url": base + f} for f in files]
+    return {"name": name, "title": title, "resources": resources, "organization": organization}
 
 
 class Portal:
@@ -69,12 +75,14 @@ class Portal:
             dataset("coduri", CODES_TITLE + day, ["n_stare_firma.csv"]),
         ]
         self.requested: list[str] = []
+        self.searches: list[httpx.QueryParams] = []
         self.redirects: dict[str, str] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         self.requested.append(url)
         if request.url.path == "/api/3/action/package_search":
+            self.searches.append(request.url.params)
             return httpx.Response(200, json={"success": True, "result": {"results": self.datasets}})
         name = url.rsplit("/", 1)[-1]
         if url in self.redirects:
@@ -94,7 +102,7 @@ async def in_pieces(content: bytes):
 
 async def run(pool, portal: Portal, **kwargs) -> date:
     async with portal.client() as client:
-        return await onrc.import_latest(pool, client, **kwargs)
+        return await onrc.import_latest(pool, client, **{"today": TODAY} | kwargs)
 
 
 async def stored(pool) -> list[tuple]:
@@ -348,3 +356,63 @@ async def test_fails_when_no_dataset_has_the_title(pool):
 
     with pytest.raises(onrc.ImportFailedError, match="no dataset"):
         await run(pool, portal)
+
+
+@pytest.mark.parametrize("organization", [OTHER, None], ids=["another publisher", "no publisher"])
+async def test_ignores_datasets_not_published_by_onrc(pool, organization):
+    portal = Portal()
+    portal.datasets += [
+        dataset(f"fake-{title[:5]}", title + "31.01.2027", files, "https://data.gov.ro/fake/", organization)
+        for title, files in (
+            (FIRMS_TITLE, ["od_firme.csv", "od_stare_firma.csv"]),
+            (CODES_TITLE, ["n_stare_firma.csv"]),
+        )
+    ]
+
+    assert await run(pool, portal) == date(2026, 12, 3)
+
+    assert not [url for url in portal.requested if "/fake/" in url]
+    assert [params["fq"] for params in portal.searches] == ["organization:onrc"] * 2
+
+
+async def test_ignores_dates_later_than_today(pool):
+    portal = Portal()
+    portal.datasets += [
+        dataset("firme-future", FIRMS_TITLE + "04.12.2026", ["od_firme.csv"], "https://data.gov.ro/future/"),
+        dataset("coduri-future", CODES_TITLE + "04.12.2026", ["n_stare_firma.csv"], "https://data.gov.ro/future/"),
+    ]
+
+    assert await run(pool, portal, today=date(2026, 12, 3)) == date(2026, 12, 3)
+
+    assert not [url for url in portal.requested if "/future/" in url]
+
+
+@pytest.mark.parametrize(
+    "datasets",
+    [
+        [dataset("fake", FIRMS_TITLE + "31.01.2027", [], organization=OTHER)],
+        [dataset("future", FIRMS_TITLE + "02.02.2027", [])],
+    ],
+    ids=["another publisher", "future date"],
+)
+async def test_nothing_valid_fails_and_keeps_the_data(pool, datasets):
+    portal = Portal()
+    portal.datasets = datasets
+
+    await assert_import_fails_and_keeps_the_data(pool, portal, match="no dataset")
+
+
+async def test_logs_how_many_onrc_titles_could_not_be_read(pool, caplog):
+    caplog.set_level(logging.INFO)
+    portal = Portal()
+    portal.datasets = portal.datasets[1:]
+    portal.datasets += [
+        dataset("month", FIRMS_TITLE + "07 iulie 2024", []),
+        dataset("no-such-day", FIRMS_TITLE + "31.02.2026", []),
+        dataset("fake", "Altceva", [], organization=OTHER),
+    ]
+
+    await run(pool, portal)
+
+    # The two added above, and the code list, which the search for companies also returns here.
+    assert "3 ONRC dataset titles could not be read" in caplog.text

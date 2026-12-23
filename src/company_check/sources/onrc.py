@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, asynccontextmanager
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import asyncpg
 import httpx
@@ -20,6 +21,9 @@ _SOURCE = "registry"
 _HOST = "data.gov.ro"
 _TIMEOUT_SECONDS = 60
 _MAX_REDIRECTS = 5
+# Anyone who publishes on data.gov.ro can copy a title, so only the trade registry's own datasets count.
+_PUBLISHER_ID = "16c83dbe-5a2b-466b-abda-7722354b665c"
+_PUBLISHER_FILTER = "organization:onrc"
 
 # The dataset is chosen by its title and the date in it: other ONRC datasets have similar words.
 _FIRMS_QUERY = "Firme înregistrate la Registrul Comerțului"
@@ -59,10 +63,15 @@ class _Resource(BaseModel):
     url: str
 
 
+class _Organization(BaseModel):
+    id: str
+
+
 class _Dataset(BaseModel):
     name: str
     title: str
     resources: list[_Resource]
+    organization: _Organization | None = None
 
 
 class _SearchResult(BaseModel):
@@ -73,24 +82,36 @@ class _SearchAnswer(BaseModel):
     result: _SearchResult
 
 
-async def _find_dataset(client: httpx.AsyncClient, query: str, title: re.Pattern) -> tuple[date, _Dataset]:
-    """Return the dataset with the latest date in its title, and that date."""
+def _title_date(title: str, pattern: re.Pattern) -> date | None:
+    if match := pattern.fullmatch(title.strip()):
+        try:
+            return datetime.strptime(match[1], "%d.%m.%Y").date()
+        except ValueError:
+            return None
+    return None
+
+
+async def _find_dataset(client: httpx.AsyncClient, query: str, title: re.Pattern, today: date) -> tuple[date, _Dataset]:
+    """Return ONRC's dataset with the latest date in its title, not counting future dates, and that date."""
     body = await request(
         client,
         "GET",
         SEARCH_URL,
         request_timeout=_TIMEOUT_SECONDS,
-        params={"q": query, "sort": "metadata_modified desc", "rows": 100},
+        params={"q": query, "fq": _PUBLISHER_FILTER, "sort": "metadata_modified desc", "rows": 100},
         follow_redirects=False,
     )
     dated = [
-        (datetime.strptime(match[1], "%d.%m.%Y").date(), dataset)
+        (_title_date(dataset.title, title), dataset)
         for dataset in _SearchAnswer.model_validate_json(body).result.results
-        if (match := title.fullmatch(dataset.title.strip()))
+        if dataset.organization and dataset.organization.id == _PUBLISHER_ID
     ]
-    if not dated:
-        raise ImportFailedError(f"no dataset found for {query!r}")
-    return max(dated, key=lambda pair: pair[0])
+    # Includes ONRC's other datasets and older title forms. A jump in this number shows a changed title.
+    logger.info("%d ONRC dataset titles could not be read", sum(day is None for day, _ in dated))
+    valid = [(day, dataset) for day, dataset in dated if day and day <= today]
+    if not valid:
+        raise ImportFailedError(f"no dataset of ONRC with a usable title and date found for {query!r}")
+    return max(valid, key=lambda pair: pair[0])
 
 
 def _file_url(dataset: _Dataset, file_name: str) -> str:
@@ -275,21 +296,24 @@ async def _load(
         raise ImportFailedError("the new data is too small: no status names")
 
 
-async def import_latest(pool: asyncpg.Pool, client: httpx.AsyncClient, force: bool = False) -> date:
+async def import_latest(
+    pool: asyncpg.Pool, client: httpx.AsyncClient, force: bool = False, today: date | None = None
+) -> date:
     """Import the newest files, unless their date is already imported. Return the date of the data now stored.
 
     All of it is one transaction: a failed or cancelled import leaves the old data and no staging tables.
     """
+    today = today or datetime.now(ZoneInfo("Europe/Bucharest")).date()
     async with pool.acquire() as connection, connection.transaction():
         if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", _IMPORT_LOCK):
             raise ImportFailedError("another registry import is running")
 
-        file_date, firms = await _find_dataset(client, _FIRMS_QUERY, _FIRMS_TITLE)
+        file_date, firms = await _find_dataset(client, _FIRMS_QUERY, _FIRMS_TITLE, today)
         imported = await connection.fetchval("SELECT file_date FROM onrc_import")
         if imported and imported >= file_date and not force:
             logger.info("the registry files of %s are already imported", imported)
             return imported
-        codes_date, codes = await _find_dataset(client, _CODES_QUERY, _CODES_TITLE)
+        codes_date, codes = await _find_dataset(client, _CODES_QUERY, _CODES_TITLE, today)
         logger.info("importing the registry files of %s, with the status codes of %s", file_date, codes_date)
 
         await _load(
