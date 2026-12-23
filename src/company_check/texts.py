@@ -177,6 +177,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "change.flag_present": "It shows: {title}",
         "change.courts_renamed": "Court cases are now searched under the new name.",
         "change.found_again": "ANAF knows the company again.",
+        "change.partly_monitored": "{source}: not checked in full for 7 days, so currently only partly monitored.",
+        "watch.unchecked": "This company could not be checked since {date}, so it is currently not monitored.",
         "change.not_monitored": "{source}: not checked in full for 7 days, so currently not monitored.",
         "status.ok": "checked",
         "status.partial": "checked only in part",
@@ -359,6 +361,10 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "change.flag_present": "Apare: {title}",
         "change.courts_renamed": "Dosarele din instanțe sunt acum căutate după noua denumire.",
         "change.found_again": "ANAF recunoaște din nou compania.",
+        "change.partly_monitored": (
+            "{source}: fără verificare completă de 7 zile, deci momentan sunt monitorizate doar parțial."
+        ),
+        "watch.unchecked": "Această companie nu a putut fi verificată din {date}, deci momentan nu este monitorizată.",
         "change.not_monitored": "{source}: fără verificare completă de 7 zile, deci momentan nu este monitorizată.",
         "status.ok": "verificat",
         "status.partial": "verificat doar parțial",

@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS daily_checks (day date PRIMARY KEY, used integer NOT 
 CREATE TABLE IF NOT EXISTS user_lang (user_id bigint PRIMARY KEY, lang text NOT NULL);
 -- Who is told about changes at which company. `baseline` is the watch's own copy of the report the user knows:
 -- the cache is overwritten by ordinary checks. `gone`: the user was told that ANAF no longer knows the company.
--- `gaps`: the sources that are not checked in full, since when, and whether the user was told.
+-- `gaps`: the sources, or the company, not checked in full, since when, and whether the user was told.
 CREATE TABLE IF NOT EXISTS watch (
     user_id bigint NOT NULL, cui bigint NOT NULL, lang text NOT NULL, baseline jsonb NOT NULL,
     created_at timestamptz NOT NULL, checked_at timestamptz NOT NULL, gone boolean NOT NULL DEFAULT false,
@@ -187,16 +187,19 @@ async def mark_checked(
     user_id: int,
     cui: int,
     created_at: datetime,
-    now: datetime,
+    now: datetime | None,
     baseline: str | None = None,
     gone: bool | None = None,
     gaps: str | None = None,
 ) -> None:
-    """Record a check of a watch, and what changed with it. A watch removed and started meanwhile is left as it is."""
+    """Record a check of a watch, and what changed with it. A watch removed and started meanwhile is left as it is.
+
+    Without `now`, the watch was not checked and stays due.
+    """
     await pool.execute(
         """
-        UPDATE watch SET checked_at = $4, baseline = coalesce($5::jsonb, baseline), gone = coalesce($6, gone),
-            gaps = coalesce($7::jsonb, gaps)
+        UPDATE watch SET checked_at = coalesce($4, checked_at), baseline = coalesce($5::jsonb, baseline),
+            gone = coalesce($6, gone), gaps = coalesce($7::jsonb, gaps)
         WHERE user_id = $1 AND cui = $2 AND created_at = $3
         """,
         user_id,

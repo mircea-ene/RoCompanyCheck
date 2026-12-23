@@ -9,7 +9,7 @@ from facts import HEALTHY_YEAR, TODAY, company, courts, creditor_case, financial
 from fakes import CUI, NOW, RISE, fake_bot, settings
 
 from company_check import db, messages, report, watch
-from company_check.models import Company, Report, SourceResult
+from company_check.models import Company, Refusal, Report, SourceResult
 from company_check.rules import evaluate
 from company_check.texts import TEXTS
 from company_check.watch import Change, diff_reports, run_watch_cycle
@@ -131,7 +131,9 @@ def test_partial_court_results_report_what_was_filed_since(baseline_partial):
     old = make(healthy_results(courts=courts(numbered("1/1/2026", "2026-12-01"), partial=baseline_partial)))
     new = partial_courts(numbered("2/1/2027", "2027-01-10"), numbered("3/1/2026", "2026-11-01"))
 
-    assert [(c.kind, c.values[0]) for c in diff_reports(old, new)] == [("new_case", "2/1/2027")]
+    # After a complete check with its list not cut short, any case not known then is news, however old.
+    expected = ["2/1/2027"] if baseline_partial else ["2/1/2027", "3/1/2026"]
+    assert [(c.kind, c.values[0]) for c in diff_reports(old, new)] == [("new_case", n) for n in expected]
 
 
 def test_partial_court_results_report_an_unknown_insolvency_case_of_any_age_once():
@@ -702,3 +704,36 @@ async def test_a_watch_table_from_before_gets_the_new_column(pool):
     await db.init_schema(pool)
 
     assert await pool.fetchval("SELECT gaps FROM watch") is None
+
+
+@pytest.mark.parametrize("outage", ["unavailable", "raises", "daily_limit"])
+async def test_a_company_that_cannot_be_checked_for_a_week_is_told_once(work, monkeypatch, outage):
+    await work.add(1)
+
+    async def build(*args, **kwargs):
+        if outage == "raises":
+            raise RuntimeError("secret words")
+        return Refusal(reason=outage)
+
+    monkeypatch.setattr(watch, "build_report", build)
+    heard = []
+    for day in range(9):
+        await work.run(NEXT_SLOT + timedelta(days=day))
+        heard.append([message.text for message in work.bot.session.of(SendMessage)])
+
+    assert [len(texts) for texts in heard] == [0, 0, 0, 0, 0, 0, 1, 0, 0]
+    assert "could not be checked since 24 December 2026" in heard[6][0]
+    checked = await work.deps.pool.fetchval("SELECT checked_at FROM watch")
+    # A watch that waits for the daily limit is still due.
+    assert (checked < NEXT_SLOT) == (outage == "daily_limit")
+
+
+async def test_the_daily_limit_leaves_every_waiting_watch_followed(work):
+    await work.add(1)
+    await work.add(1, cui=1590082)
+    work.deps = replace(work.deps, settings=settings(allowed_user_ids=[1], daily_reports_total=0))
+
+    await work.run()
+
+    gaps = await work.deps.pool.fetch("SELECT gaps FROM watch")
+    assert [row["gaps"] is not None and "company" in row["gaps"] for row in gaps] == [True, True]

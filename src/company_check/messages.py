@@ -121,7 +121,7 @@ def _change_line(change: "Change", lang: Lang) -> str:
             return texts["change.name"].format(old=code(old), new=code(new))
         case "balance_year":
             return texts["change.balance_year"].format(year=change.values[0])
-        case "first_check" | "not_monitored":
+        case "first_check" | "not_monitored" | "partly_monitored":
             source = texts[f"source.{change.values[0]}"]
             return texts[f"change.{change.kind}"].format(source=f"{source[0].upper()}{source[1:]}")
         case "courts_renamed" | "found_again":
@@ -156,6 +156,12 @@ def change_lines(report: Report, changes: Sequence["Change"], lang: Lang) -> lis
 
 def gone_lines(name: str, cui: int, lang: Lang) -> list[str]:
     return [code(name), f"CUI {code(cui)}", TEXTS[lang]["watch.gone"], "", TEXTS[lang]["report.disclaimer"]]
+
+
+def unchecked_lines(name: str, cui: int, since: str, lang: Lang) -> list[str]:
+    """What a watcher is told when the company could not be checked for a week."""
+    text = TEXTS[lang]["watch.unchecked"].format(date=format_date(date.fromisoformat(since), lang))
+    return [code(name), f"CUI {code(cui)}", text, "", TEXTS[lang]["report.disclaimer"]]
 
 
 def _visible_length(line: str) -> int:
