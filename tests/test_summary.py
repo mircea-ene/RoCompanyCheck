@@ -191,6 +191,38 @@ def test_profit_and_loss_need_an_amount():
         assert check(text, lang), text
 
 
+@pytest.mark.parametrize(
+    ("lang", "text"),
+    [
+        ("en", "Total equity was negative, at {A} and {B}."),
+        ("en", "Total equity was negative, at {A}, {B}."),
+        ("en", "Total equity was negative, rising from {A} to {B}."),
+        ("en", "Total equity was negative, at {A} and {B}, and total debt was {anaf_financials.total_debt.2024}."),
+        ("en", "The company had negative total equity of {A} and {B}."),
+        ("ro", "Capitalurile proprii au fost negative, de {A} și de {B}."),
+        ("ro", "Capitalurile proprii au fost negative, de {A}, {B}."),
+        ("ro", "Capitalurile proprii au fost negative, crescând de la {A} la {B}."),
+        ("ro", "Capitalurile proprii negative au crescut de la {A} la {B}."),
+        (
+            "ro",
+            "Capitalurile proprii au fost negative, de {A} și de {B}, iar datoriile totale au fost de "
+            "{anaf_financials.total_debt.2024}.",
+        ),
+    ],
+)
+def test_negative_covers_every_figure_of_its_name(lang, text):
+    def kept(first: int, second: int, old: int = 2023, new: int = 2024) -> bool:
+        years = {2023: {"total_equity": first}, 2024: {"total_equity": second, "total_debt": 90_000}}
+        draft = text.replace("{A}", f"{{anaf_financials.total_equity.{old}}}")
+        draft = draft.replace("{B}", f"{{anaf_financials.total_equity.{new}}}")
+        return bool(verify([draft], all_facts([financials(years)]), lang)[0])
+
+    assert not kept(-5_000, 40_000)
+    assert not kept(-5_000, 40_000, old=2024, new=2023)
+    assert not kept(40_000, -5_000)
+    assert kept(-5_000, -4_000)
+
+
 def test_an_unchanged_figure_neither_rose_nor_fell():
     facts = all_facts([financials({2023: HEALTHY_YEAR, 2024: HEALTHY_YEAR})])
     for word in ("rose", "fell"):

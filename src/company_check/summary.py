@@ -79,7 +79,8 @@ Rules:
 two years, with the earlier one marked: {comparison}
 - A placeholder is always a level, never the size of a change. After the word for a rise or a fall, the later figure \
 follows only {later}. Never write {size}.
-- A word for a value below 0 stands between the name of that figure and its placeholder.
+- A word for a value below 0 stands between the name of a figure and its placeholder, and all \
+figures of that name in the sentence must be below 0.
 - To name figures without comparing them, use a separate sentence.
 - Leave out everything else: reasons, opinions, advice, sums and percentages."""
 
@@ -178,7 +179,7 @@ def _check_names(tokens: list[tuple[str, str]], facts: dict[str, Fact], words: V
         if kind == "noun":
             if waiting:
                 break
-            name, waiting = words.nouns[text], True
+            name, waiting, negative = words.nouns[text], True, False
         elif kind == "fact":
             key = facts[text].key
             waiting = False
@@ -188,12 +189,12 @@ def _check_names(tokens: list[tuple[str, str]], facts: dict[str, Fact], words: V
                 return f"{{{text}}} is 0, so there is none to report"
             if negative and facts[text].value >= 0:
                 return f"{{{text}}} is not below 0"
-            negative = False
         elif text in words.negative:
-            # Between a name and its figure the word is about that figure. Elsewhere it could be about any of them.
+            # Between a name and its figure the word is about every figure up to the next name. Elsewhere, such as
+            # before a name, it could be about any figure in the sentence.
             if not waiting and not all_negative:
                 return f"'{text}' must stand between the name and the placeholder of a figure below 0"
-            negative = waiting
+            negative = True
     return "each name of a figure needs its own placeholder before the next name" if waiting else None
 
 
