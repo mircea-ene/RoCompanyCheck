@@ -88,8 +88,8 @@ CREATE TABLE IF NOT EXISTS eu_project (
     stage text NOT NULL, started date
 );
 {_create_index("eu_project_search_idx", "eu_project", "btree (search)")}
--- One row for each programme with a list: its file, with the time of its last change, and the day that the data is not
--- newer than, null if the file could not be read. `registry_date` is that of the names used.
+-- One row for each programme with a list: its file, with the time of its last change, and the date that the
+-- publisher gives it, null if the file could not be read. `registry_date` is that of the names used.
 CREATE TABLE IF NOT EXISTS eu_project_import (
     programme text NOT NULL, file_date date, resource text NOT NULL, dataset_url text NOT NULL,
     imported_at timestamptz NOT NULL, registry_date date NOT NULL

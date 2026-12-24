@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from company_check import db
 from company_check.graph import SOURCES, WATCHED_SOURCES, Deps, Progress, build_graph
 from company_check.logs import kind_of
-from company_check.models import Refusal, Report
+from company_check.models import IMPORTED_SOURCES, Refusal, Report
 from company_check.texts import Lang
 
 # How long a report that lacks something is reused.
@@ -68,7 +68,8 @@ def _is_fresh(report: Report, deps: Deps) -> bool:
     courts = report.result("courts")
     if courts.status == "ok" and (courts.overview is None or courts.overview.creditors is None):
         return False
-    partial = {result.source for result in report.results if result.partial}
+    # A new check costs money, and cannot fill the gaps of an import.
+    partial = {result.source for result in report.results if result.partial} - set(IMPORTED_SOURCES)
     failed = {
         result.source
         for result in report.results

@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict
 # The sources that watches follow, and all that a report has, in its order. A stored report can lack the later ones.
 WATCHED_SOURCES = ("anaf_company", "anaf_financials", "courts", "registry")
 SOURCES = (*WATCHED_SOURCES, "vies", "contracts", "tenders", "eu_funds")
+# Later sources that are read from an import: what is missing there stays so until the next one.
+IMPORTED_SOURCES = ("contracts", "eu_funds")
 
 
 class _Frozen(BaseModel):
@@ -168,7 +170,7 @@ class Projects(_Frozen):
     total: int = 0
     # The first few, by the day they started.
     newest: list[Project] = []
-    # The programmes that were checked, and the day that the data of each is not newer than.
+    # The programmes that were checked, and the date that the publisher gives the list of each.
     programmes: dict[str, date] = {}
     # Those whose list could not be read.
     missing: list[str] = []

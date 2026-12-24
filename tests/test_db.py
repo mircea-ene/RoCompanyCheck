@@ -42,7 +42,14 @@ async def test_init_schema_does_not_wait_for_a_writer(pool):
 
 
 @pytest.mark.parametrize(
-    "index", ["onrc_company_cui_idx", "onrc_name_search_idx", "onrc_name_trgm_idx", "onrc_representative_cui_idx"]
+    "index",
+    [
+        "onrc_company_cui_idx",
+        "onrc_name_search_idx",
+        "onrc_name_trgm_idx",
+        "onrc_representative_cui_idx",
+        "eu_project_search_idx",
+    ],
 )
 async def test_init_schema_restores_a_missing_index(pool, index):
     await pool.execute(f"DROP INDEX {index}")

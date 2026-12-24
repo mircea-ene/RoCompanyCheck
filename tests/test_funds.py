@@ -214,6 +214,19 @@ async def test_each_programme_keeps_its_own_date(registered, portal):
     assert (await imported(registered))["POCA"] == date(2024, 9, 16)
 
 
+@pytest.mark.parametrize(("created", "warned"), [("2026-08-01T00:00:00", True), ("2026-06-30T00:00:00", False)])
+async def test_a_newer_file_with_a_name_that_is_not_recognised_is_warned_of(
+    registered, portal, caplog, created, warned
+):
+    portal.resources.append(resource("SECRET list", "x.xlsx", created=created))
+
+    await run(registered, portal)
+
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert any(text.startswith("1 files newer than the lists used") for text in warnings) == warned
+    assert "SECRET" not in caplog.text
+
+
 @pytest.mark.parametrize("organization", [{"id": "00000000-0000-0000-0000-000000000000"}, None])
 async def test_a_dataset_of_another_publisher_is_not_used(registered, portal, organization):
     portal.organization = organization
@@ -285,6 +298,18 @@ async def test_the_leader_is_taken_out_of_a_cell_with_the_partners(registered, p
         ("POCU", "Lider", " EXEMPLU PROIECTE ", None),
         ("POCU", "Partener", " ALTA COMPANIE ", None),
     ]
+
+
+@pytest.mark.parametrize(
+    "cell",
+    [f"L: {NAME}", f"L: {NAME} CUI {OWN}", f"L : {NAME} CUI {OWN}; Parteneri -", f"L: {NAME}; Parteneri -"],
+)
+async def test_the_leader_is_taken_out_of_a_cell_without_partners(registered, portal, cell):
+    portal.only(row(cell), programme="POCU")
+
+    await run(registered, portal)
+
+    assert await stored(registered, "search, form") == [(" EXEMPLU PROIECTE ", "SRL")]
 
 
 async def test_a_sheet_without_a_header_is_not_read(registered, portal):
@@ -457,6 +482,21 @@ async def test_a_file_that_was_readable_before_keeps_the_old_data(registered, po
     assert (await imported(registered))["POAT"] is None
 
 
+async def test_force_goes_on_without_a_list_that_had_most_projects(registered, portal):
+    portal.only(*(row(code=n) for n in range(10)))
+    portal.files["POC.xlsx"] = workbook(row(title="Rămas"), row(code=2))
+    await run(registered, portal)
+    portal.files["POR.xlsx"] = b"<html>"
+
+    with pytest.raises(ImportFailedError, match="POR.*--force"):
+        # The change of the file is what starts an import that is not forced.
+        portal.resources[funds.PROGRAMMES.index("POR")]["last_modified"] = "2026-08-01T00:00:00"
+        await run(registered, portal)
+    await run(registered, portal, force=True)
+
+    assert {programme for programme, _ in await stored(registered)} == {"POC"}
+
+
 async def test_no_readable_file_at_all_fails(registered, portal):
     portal.files = dict.fromkeys(portal.files, b"<html>")
 
@@ -584,6 +624,24 @@ async def test_the_other_datasets_can_be_imported_at_the_same_time(registered, p
             await other.execute("SELECT pg_advisory_xact_lock($1)", lock)
 
         await run(registered, portal)
+
+
+async def test_init_schema_does_not_wait_for_an_import(registered, portal, monkeypatch):
+    """The bot can restart meanwhile."""
+    replace, seen = funds._replace, []
+
+    async def slow(connection, projects):
+        count = await replace(connection, projects)
+        # The tables are written, and the locks are held until the commit.
+        await asyncio.wait_for(db.init_schema(registered), 5)
+        seen.append(count)
+        return count
+
+    monkeypatch.setattr(funds, "_replace", slow)
+
+    await run(registered, portal)
+
+    assert seen == [7]
 
 
 async def test_files_are_read_outside_the_event_loop(registered, portal, monkeypatch):
@@ -757,6 +815,104 @@ async def test_beneficiaries_of_one_project_with_different_forms_are_two(registe
     assert sorted(await stored(registered, "form")) == [("SA",), ("SRL",)]
 
 
+@pytest.mark.parametrize(
+    ("written", "company"),
+    [
+        ("EXEMPLU PROIECTE SRL BUCURESTI", NAME),
+        ("EXEMPLU PROIECTE SRL (LIDER)", NAME),
+        ("SC Exemplu Proiecte S.R.L., comuna Exemplu, județul Cluj", NAME),
+        ("EXEMPLU PROIECTE S.R.L.(fosta ALTCEVA SRL)", NAME),
+        ("EXEMPLU PROIECTE S.R.L.-D. Cluj", NAME),
+        ("Exemplu Proiecte srl Cluj", NAME),
+        ("EXEMPLU PROIECTE Societate cu răspundere limitată Cluj", NAME),
+        ("EXEMPLU PROIECTE S.A. Buzău", "EXEMPLU PROIECTE SA"),
+        ("Exemplu Proiecte SA Buzău", "EXEMPLU PROIECTE SA"),
+        ("EXEMPLU PROIECTE societate pe acțiuni Buzău", "EXEMPLU PROIECTE SA"),
+        ("EXEMPLU PROIECTE SNC Buzău", "EXEMPLU PROIECTE SNC"),
+        ("EXEMPLU PROIECTE RA/Serviciul X", "EXEMPLU PROIECTE RA"),
+        ("CABINET EXEMPLU SRL CLUJ", "CABINET EXEMPLU SRL"),
+        (f"L: EXEMPLU PROIECTE SRL Cluj CUI {OWN} ; PARTENERI:- 1-ALTA COMPANIE SA", NAME),
+        # No name comes before the first form.
+        ("SRL EXEMPLU SRL CLUJ", "SRL EXEMPLU SRL"),
+    ],
+)
+async def test_words_after_the_legal_form_do_not_hide_the_company(registered, portal, caplog, written, company):
+    caplog.set_level(logging.DEBUG)
+    await register(registered, (OWN, company))
+    portal.only(row(written))
+
+    await run(registered, portal)
+
+    result = await funds.fetch_projects(registered, OWN, company)
+    assert (result.status, result.partial, result.projects.total, result.projects.unclear) == ("ok", False, 1, 0)
+    assert "1 rows have it only without the words after the legal form" in caplog.text and "Cluj" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("written", "company"),
+    [
+        ("EXEMPLU sa fie bine", "EXEMPLU SA"),
+        ("EXEMPLU SĂ FIE BINE", "EXEMPLU SA"),
+        ("Exemplu s.a. din Cluj", "EXEMPLU SA"),
+        # Initials.
+        ("C.A.S.A. EXEMPLU", "CA SA"),
+        ("EXEMPLU S.A.R.L. PARIS", "EXEMPLU SA"),
+        ("EXEMPLU S.C.A. POPAS CLUJ", "EXEMPLU SCA"),
+        ("EXEMPLU II CLUJ", "EXEMPLU"),
+        ("SC EXEMPLU PROIECTE CLUJ", "EXEMPLU PROIECTE SRL"),
+        ("SRL EXEMPLU CLUJ", "EXEMPLU SRL"),
+        ("SC SRL CLUJ", "CLUJ SRL"),
+    ],
+)
+async def test_words_that_only_look_like_a_legal_form_are_no_end_of_a_name(registered, portal, written, company):
+    await register(registered, (OWN, company), (OTHER, NAME + " DOI"))
+    portal.only(row(written), row(NAME + " DOI", code=2, title="Altul"))
+
+    await run(registered, portal)
+
+    assert await stored(registered, "title") == [("Altul",)]
+
+
+async def test_a_name_with_a_form_in_the_middle_is_not_cut_if_a_company_has_it(registered, portal):
+    whole = "EXEMPLU PROIECTE SRL CLUJ"
+    await register(registered, (OWN, NAME), (OTHER, f"{whole} SA"))
+    portal.only(row(whole, title="Al celeilalte"))
+
+    await run(registered, portal)
+
+    assert (await funds.fetch_projects(registered, OWN, NAME)).status == "not_found"
+    projects = (await funds.fetch_projects(registered, OTHER, f"{whole} SA")).projects
+    assert [project.title for project in projects.newest] == ["Al celeilalte"]
+
+
+@pytest.mark.parametrize(
+    "companies",
+    [
+        [(OWN, NAME), (OTHER, NAME)],
+        [(OWN, "EXEMPLU PROIECTE SA")],
+        [(OWN, NAME), (OTHER, "EXEMPLU PROIECTE")],
+    ],
+    ids=["two with the form", "another form", "a form not known"],
+)
+async def test_a_cut_name_that_is_not_certainly_the_companys_is_unclear(registered, portal, companies):
+    await register(registered, *companies)
+    portal.only(row("EXEMPLU PROIECTE SRL CLUJ"))
+    await run(registered, portal)
+
+    result = await funds.fetch_projects(registered, *companies[0])
+
+    assert (result.partial, result.projects.total, result.projects.unclear) == (True, 0, 1)
+
+
+async def test_a_project_listed_with_and_without_the_place_is_counted_once(registered, portal):
+    portal.only(row(value=5), row("EXEMPLU PROIECTE SRL CLUJ", value=9, stage="Reziliat"))
+    portal.files["POC.xlsx"] = workbook(row("EXEMPLU PROIECTE SRL CLUJ", title="Alt program"))
+
+    await run(registered, portal)
+
+    assert await stored(registered, "programme, value, stage") == [("POC", 1000, "finished"), ("POR", 9, "terminated")]
+
+
 SOLE_TRADERS = [
     "PERSOANA SECRETA PFA",
     "PERSOANA SECRETA P.F.A.",
@@ -777,6 +933,8 @@ SOLE_TRADERS = [
     "CABINET DE AVOCAT PERSOANA SECRETA",
     "PERSOANA SECRETA - Cabinet stomatologic",
     "BIROU INDIVIDUAL NOTARIAL PERSOANA SECRETA",
+    "PERSOANA SECRETA PFA CLUJ",
+    "PERSOANA SECRETA II, comuna Exemplu",
 ]
 
 

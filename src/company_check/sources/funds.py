@@ -10,10 +10,12 @@ import asyncio
 import io
 import logging
 import re
+import unicodedata
 from collections.abc import Iterator
 from contextlib import aclosing
 from datetime import date, datetime
 from itertools import islice
+from typing import NamedTuple
 
 import asyncpg
 import httpx
@@ -72,7 +74,17 @@ _HEADER_ROWS = 20
 # Below the header, its translation.
 _TRANSLATED_TITLE = "project title"
 # One programme writes the beneficiary, its CUI and the partners in one cell.
-_LEADER = re.compile(r"\s*L:\s*(.+?)(?:\s*\bCUI\b\s*\d*)?\s*;\s*PARTENERI:.*", re.IGNORECASE | re.DOTALL)
+_LEADER = re.compile(r"\s*L\s*:\s*(.+?)(?:\s*\bCUI\b\s*\d*)?\s*(?:;\s*PARTENERI\b.*)?", re.IGNORECASE | re.DOTALL)
+
+# A legal form that a place or a remark can follow, at the end of the part of a name before those. "sa" and "să" are
+# also words and "s.a." means "and others", so the short forms count only in capitals. SCS and SCA are left out: they
+# cannot be told from "S.C." and an initial. Nor is a form what follows an initial with a dot, as in "C.A.S.A.".
+_FORM_WRITTEN = re.compile(
+    r"(?<![^\W_])(?<!\b[^\W_]\.)"
+    r"(?:(?i:S\W{0,2}R\W{0,2}L|LIMITAT\w|AC[TȚŢ]IUNI)|S\W{0,2}A|S\W{0,2}N\W{0,2}C|R\W{0,2}A)$"
+)
+# More initials after it, as in "S.A.R.L.".
+_MORE_INITIALS = re.compile(r"\.[^\W\d_]\b")
 
 # How the lists write sole traders, family businesses and the practices of doctors, lawyers and notaries. For a
 # normalised name.
@@ -115,7 +127,7 @@ def _day(year: str, month: int, day: str) -> date | None:
 
 
 def _file_date(name: str, created: str) -> date:
-    """The day that the data of a file is not newer than: the one in its name, but some were uploaded before that."""
+    """The date that the publisher gives a file: the one in its name, but some were uploaded before that."""
     uploaded = date.fromisoformat(created[:10])
     named = None
     if match := _NAMED_DATE.search(fold(name)):
@@ -128,16 +140,19 @@ def _file_date(name: str, created: str) -> date:
 async def _find_files(client: httpx.AsyncClient) -> dict[str, Resource]:
     """The file of each programme that was uploaded last."""
     found: dict[str, Resource] = {}
-    others = 0
+    others = []
     for resource in await fetch_resources(client, _DATASET, _PUBLISHER_ID):
         programme = _programme(resource.name)
         if programme is None:
-            others += 1
+            others.append(resource.created)
         elif programme not in found or resource.created > found[programme].created:
             found[programme] = resource
-    logger.info("%d files are not lists of projects of a known programme", others)
+    logger.info("%d files are not lists of projects of a known programme", len(others))
     if not found:
         raise ImportFailedError("no list of EU-funded projects found")
+    newest = max(resource.created for resource in found.values())
+    if newer := sum(created > newest for created in others):
+        logger.warning("%d files newer than the lists used have a name that is not recognised", newer)
     return {programme: found[programme] for programme in PROGRAMMES if programme in found}
 
 
@@ -214,17 +229,64 @@ def _form(name: str) -> str:
     return "SRL" if form == "SRL D" else form
 
 
+def _cut(name: str) -> tuple[str, str] | None:
+    """The name for searching and the legal form of a name that goes on after its form, such as with a place."""
+    name = unicodedata.normalize("NFC", name)
+    for word in re.finditer(r"[^\W_]+", name):
+        start = name[: word.end()]
+        if (
+            _FORM_WRITTEN.search(start)
+            and not _MORE_INITIALS.match(name, word.end())
+            and (form := _form(start))
+            and (key := search_name(start))
+        ):
+            return f" {key} ", form
+    return None
+
+
 def _is_sole_trader(name: str) -> bool:
     """Whether a beneficiary is one person or family by its form, and not a company with such words in its name."""
-    return not _form(name) and bool(_SOLE_TRADER.search(normalize_name(name)))
+    return not _form(name) and not _cut(name) and bool(_SOLE_TRADER.search(normalize_name(name)))
 
 
-def _read(content: bytes, programme: str) -> list[tuple]:
+class _Listed(NamedTuple):
+    """A project of one beneficiary: a row for the table, and below that what is needed only until it is stored."""
+
+    # With a space before and after, as in the names of the registry.
+    search: str
+    form: str
+    programme: str
+    title: str
+    value: int | None
+    stage: str
+    started: date | None
+    # What tells the projects of a programme apart.
+    code: str
+    # The name and the form without what comes after the form, if there is one.
+    cut: tuple[str, str] | None
+
+
+_TABLE_COLUMNS = 7
+
+
+def _add(projects: dict[tuple, _Listed], project: _Listed) -> None:
+    """Add a project. It can have several rows: one that ended early must not look as if it had not."""
+    key = (project.programme, project.search, project.form, project.code)
+    if first := projects.get(key):
+        stages = (project.stage, first.stage)
+        project = first._replace(
+            value=max(filter(None, (project.value, first.value)), default=None),
+            stage=next((ended for ended in ("terminated", "terminating") if ended in stages), first.stage),
+        )
+    projects[key] = project
+
+
+def _read(content: bytes, programme: str) -> list[_Listed]:
     """The projects in a file, each once for each beneficiary. It takes seconds, so it must not run in the event loop.
 
-    Each is a row for the table, with names that may be of people: they are not to be stored before they are checked.
+    The names may be of people: they are not to be stored before they are checked.
     """
-    projects: dict[tuple[str, str, str], tuple] = {}
+    projects: dict[tuple, _Listed] = {}
     total = bad = sole_traders = 0
     try:
         check_unpacked_size(content, programme, MAX_UNPACKED_BYTES, MAX_MEMBERS)
@@ -247,20 +309,18 @@ def _read(content: bytes, programme: str) -> list[tuple]:
             if not (key := search_name(beneficiary)):
                 bad += 1
                 continue
-            value, stage = _value(cells.get("value", "")), _stage(cells["stage"])
-            form = _form(beneficiary)
-            same = (key, form, code or f"title {fold(title)}")
-            if same in projects:
-                # A project can have several rows. One that ended early must not look as if it had not.
-                *_, title, other_value, other_stage, started = projects[same]
-                value = max(filter(None, (value, other_value)), default=None)
-                stage = next(
-                    (ended for ended in ("terminated", "terminating") if ended in (stage, other_stage)), other_stage
-                )
-            else:
-                started = _started(cells.get("started", ""))
-            # With a space before and after, as in the names of the registry.
-            projects[same] = (f" {key} ", form, programme, title, value, stage, started)
+            project = _Listed(
+                search=f" {key} ",
+                form=_form(beneficiary),
+                programme=programme,
+                title=title,
+                value=_value(cells.get("value", "")),
+                stage=_stage(cells["stage"]),
+                started=_started(cells.get("started", "")),
+                code=code or f"title {fold(title)}",
+                cut=_cut(beneficiary),
+            )
+            _add(projects, project)
     except ImportFailedError:
         raise
     # A fault inside the library is not an Exception, and would stop the bot.
@@ -275,15 +335,15 @@ def _read(content: bytes, programme: str) -> list[tuple]:
         "%s: %d projects read, %d with a value, %d terminated; left out: %d of sole traders, %d unreadable rows",
         programme,
         len(found),
-        sum(value is not None for *_, value, _, _ in found),
-        sum(stage == "terminated" for *_, stage, _ in found),
+        sum(project.value is not None for project in found),
+        sum(project.stage == "terminated" for project in found),
         sole_traders,
         bad,
     )
     return found
 
 
-async def _load(client: httpx.AsyncClient, programme: str, url: str) -> list[tuple] | None:
+async def _load(client: httpx.AsyncClient, programme: str, url: str) -> list[_Listed] | None:
     """The projects of one programme, or None if its file is not there or cannot be read."""
     logger.info("loading the projects of %s", programme)
     try:
@@ -307,17 +367,33 @@ WHERE EXISTS (SELECT FROM onrc_name n WHERE n.struck_off IN (false, true) AND n.
 """
 
 
-async def _replace(connection: asyncpg.Connection, projects: list[tuple]) -> int:
+def _of_companies(projects: list[_Listed], known: set[str]) -> list[_Listed]:
+    """The projects whose beneficiary has one of the known names, if need be without what comes after its form."""
+    kept: dict[tuple, _Listed] = {}
+    cut = 0
+    for project in projects:
+        # The whole name first: that of some companies has a form in the middle.
+        if project.search not in known:
+            if project.cut is None or project.cut[0] not in known:
+                continue
+            project = project._replace(search=project.cut[0], form=project.cut[1])
+            cut += 1
+        _add(kept, project)
+    logger.info("%d of %d projects have the name of a company in the registry", len(kept), len(projects))
+    logger.info("%d rows have it only without the words after the legal form", cut)
+    return list(kept.values())
+
+
+async def _replace(connection: asyncpg.Connection, projects: list[_Listed]) -> int:
     """Put the projects of legal entities in the place of the old ones. Return how many there are."""
     # The name table is in use from here to the commit, and an import of the registry waits for that. So not earlier.
-    names = await connection.fetch(_KNOWN_QUERY, list({row[0] for row in projects}))
-    known = {row["search"] for row in names}
-    kept = [row for row in projects if row[0] in known]
+    given = {project.search for project in projects} | {project.cut[0] for project in projects if project.cut}
+    known = {row["search"] for row in await connection.fetch(_KNOWN_QUERY, list(given))}
+    kept = [project[:_TABLE_COLUMNS] for project in _of_companies(projects, known)]
     # DELETE, not TRUNCATE: readers keep seeing the old rows until the commit.
     await connection.execute("DELETE FROM eu_project")
     await connection.copy_records_to_table("eu_project", records=kept)
     await connection.execute("ANALYZE eu_project")
-    logger.info("%d of %d projects have the name of a company in the registry", len(kept), len(projects))
     return len(kept)
 
 
@@ -361,7 +437,7 @@ async def _import(connection: asyncpg.Connection, client: httpx.AsyncClient, for
         logger.info("the lists of EU-funded projects are already imported")
         return max(before.values())
 
-    projects: list[tuple] = []
+    projects: list[_Listed] = []
     dates: dict[str, date] = {}
     for programme, resource in files.items():
         if (found := await _load(client, programme, resource.url)) is not None:
@@ -376,7 +452,8 @@ async def _import(connection: asyncpg.Connection, client: httpx.AsyncClient, for
         )
 
     logger.info("replacing the EU-funded projects")
-    previous = await connection.fetchval("SELECT count(*) FROM eu_project")
+    # Without the lists that are lost: that was decided above.
+    previous = await connection.fetchval("SELECT count(*) FROM eu_project WHERE programme = ANY($1)", list(dates))
     count = await _replace(connection, projects)
     if not count:
         raise ImportFailedError("no beneficiary of the EU-funded projects is in the trade registry")

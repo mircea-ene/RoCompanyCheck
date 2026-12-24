@@ -1074,7 +1074,7 @@ def test_the_eu_projects_in_romanian():
     )
     assert projects_part("ro", funds=funds) == (
         "💶 Proiecte cu fonduri europene\n"
-        "Programe verificate, cu date nu mai noi de: 31.08.2025 (POIM, POR, POCU, POC, POAT), "
+        "Programe verificate, cu data dată de cel care publică listele: 31.08.2025 (POIM, POR, POCU, POC, POAT), "
         "16.09.2024 (POCA, POAD)\n"
         "Proiecte găsite: 12\n"
         "Cele mai noi întâi:\n"

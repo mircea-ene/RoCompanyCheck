@@ -246,7 +246,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "awards.framework": "framework agreement",
         "awards.call_off": "under a framework agreement",
         "awards.notice": "notice {number} of {date}",
-        "funds.covered": "Programmes checked, with data no newer than: {lists}",
+        "funds.covered": "Programmes checked, by the date the publisher gives each list: {lists}",
         "funds.missing": "List missing or not readable: {programmes}. There may be more projects.",
         "funds.unclear": "Projects that may be another company's: {count}. Another company has or had the same name, "
         "or the list gives a different legal form.",
@@ -678,7 +678,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "awards.framework": "acord-cadru",
         "awards.call_off": "în baza unui acord-cadru",
         "awards.notice": "anunțul {number} din {date}",
-        "funds.covered": "Programe verificate, cu date nu mai noi de: {lists}",
+        "funds.covered": "Programe verificate, cu data dată de cel care publică listele: {lists}",
         "funds.missing": "Liste care lipsesc sau nu se pot citi: {programmes}. Pot fi mai multe proiecte.",
         "funds.unclear": "Proiecte care pot fi ale altei companii: {count}. O altă companie are sau a avut același "
         "nume ori lista dă altă formă juridică.",
