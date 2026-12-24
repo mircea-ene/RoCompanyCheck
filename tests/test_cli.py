@@ -310,7 +310,7 @@ def test_check_in_romanian_and_forced(check, capsys):
 
     assert check["args"] == (14399840, "ro", "deps", True)
     out = capsys.readouterr().out
-    assert "Dosarele din instanțe: nu s-a putut verifica" in out
+    assert "Dosarele din instanțe: nu s-au putut verifica\n" in out
     assert "(preluat la 23.12.2026, date din 03.12.2026)" in out
     assert "Doar cu scop informativ." in out
 

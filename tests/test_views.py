@@ -424,7 +424,8 @@ def test_the_ratios_say_in_a_word_why_there_is_none(debt, equity, assets, expect
     found = rows(years)
     assert (found.get("Debt / equity"), found.get("Current assets / debt")) == expected
     romanian = rows(years, "ro")
-    assert ("capitaluri negative" in str(romanian)) == ("negative equity" in str(expected))
+    assert ("capitaluri proprii negative" in str(romanian)) == ("negative equity" in str(expected))
+    assert ("capitaluri proprii zero" in str(romanian)) == ("zero equity" in str(expected))
     assert not re.search("fără raport|negative equity|no debt", str(romanian))
 
 

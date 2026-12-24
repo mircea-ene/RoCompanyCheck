@@ -20,9 +20,19 @@ class Page(NamedTuple):
     facts: list[Fact]
 
 
-def source_line(source: str, status: str, lang: Lang) -> str:
+def number_of(source: str) -> str:
+    """Whether the name of the source is singular or plural, which decides the words about it in Romanian."""
+    return "one" if source == "anaf_company" else "many"
+
+
+def status_text(source: str, status: str, lang: Lang) -> tuple[str, str]:
+    """The name of a source and how well it was checked."""
     name = TEXTS[lang][f"source.{source}"]
-    return f"{name[0].upper()}{name[1:]}: {TEXTS[lang][f'status.{status}']}"
+    return f"{name[0].upper()}{name[1:]}", TEXTS[lang][f"status.{number_of(source)}.{status}"]
+
+
+def source_line(source: str, status: str, lang: Lang) -> str:
+    return ": ".join(status_text(source, status, lang))
 
 
 def status_of(result: SourceResult) -> str:

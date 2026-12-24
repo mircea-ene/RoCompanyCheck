@@ -30,11 +30,10 @@ from company_check.messages import (
     report_keyboard,
     safe,
     stamp,
-    status_text,
     visible_length,
 )
 from company_check.models import CourtParty, Report, SourceResult
-from company_check.presentation import BUCHAREST, Page, day, pages, source_notes, status_of
+from company_check.presentation import BUCHAREST, Page, day, pages, source_line, source_notes, status_of, status_text
 from company_check.rules import checked_balance_years
 from company_check.texts import TEXTS, Lang, amount_row, format_amount, format_date, percent_change, short_amount
 
@@ -104,7 +103,7 @@ def _offered(report: Report) -> list[str]:
 
 
 def _source_line(result: SourceResult, lang: Lang) -> str:
-    return ": ".join(status_text(result.source, status_of(result), lang))
+    return source_line(result.source, status_of(result), lang)
 
 
 def _unchecked_years(report: Report, result: SourceResult, lang: Lang, after: int = 0) -> list[str]:

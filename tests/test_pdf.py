@@ -69,7 +69,7 @@ def test_the_pdf_says_that_a_source_without_flags_could_not_be_checked(lang):
 
     text = squashed(" ".join(pages(render_pdf(make_report(results, lang=lang), lang))))
 
-    for expected in ("report.no_flags.gaps", "summary.no_flags.gaps", "status.failed"):
+    for expected in ("report.no_flags.gaps", "summary.no_flags.gaps", "status.many.failed"):
         assert squashed(TEXTS[lang][expected]) in text
 
 
@@ -94,7 +94,7 @@ def test_every_source_url_is_written_and_linked():
     text = squashed(" ".join(pages(data)))
     for url in urls:
         assert squashed(url) in text
-    assert squashed(TEXTS["ro"]["status.failed"]) in text
+    assert squashed("Bilanțurile de la ANAF: nu s-au putut verifica") in text
     assert "3.12.2026" in text  # the date of the registry data
 
 

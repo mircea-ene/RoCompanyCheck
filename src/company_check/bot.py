@@ -44,7 +44,7 @@ from company_check.graph import Deps, Progress, open_deps
 from company_check.messages import Button
 from company_check.models import Report
 from company_check.pdf import render_pdf
-from company_check.presentation import BUCHAREST
+from company_check.presentation import BUCHAREST, source_line
 from company_check.report import build_report, load_latest
 from company_check.texts import TEXTS, Lang, printable
 from company_check.watch import DETAILS, watch_forever
@@ -199,7 +199,7 @@ class _Progress:
         self.paused_until = 0.0
 
     async def __call__(self, event: Progress) -> None:
-        self.lines.append(f"• {': '.join(messages.status_text(event.source, event.status, self.lang))}")
+        self.lines.append(f"• {source_line(event.source, event.status, self.lang)}")
         now = asyncio.get_running_loop().time()
         if now < self.paused_until:
             return

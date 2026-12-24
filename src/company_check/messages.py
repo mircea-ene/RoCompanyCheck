@@ -19,7 +19,7 @@ from company_check.court_names import court_name
 from company_check.cui import InvalidCui, parse_cui
 from company_check.find import Found
 from company_check.models import Report
-from company_check.presentation import day, source_notes
+from company_check.presentation import day, number_of, source_notes
 from company_check.texts import TEXTS, Lang, format_date, printable
 
 if TYPE_CHECKING:
@@ -108,17 +108,6 @@ def _closing(key: str, date_text: str, lang: Lang) -> str:
     return f"<i>{TEXTS[lang][key].format(date=date_text)} · {TEXTS[lang]['report.disclaimer']}</i>"
 
 
-def _number(source: str) -> str:
-    """Whether the name of the source is singular or plural, which decides the words about it in Romanian."""
-    return "one" if source == "anaf_company" else "many"
-
-
-def status_text(source: str, status: str, lang: Lang) -> tuple[str, str]:
-    """The name of a source and how well it was checked."""
-    name = TEXTS[lang][f"source.{source}"]
-    return f"{name[0].upper()}{name[1:]}", TEXTS[lang][f"chat.status.{_number(source)}.{status}"]
-
-
 def _change_line(change: "Change", lang: Lang) -> str:
     texts = TEXTS[lang]
     match change.kind:
@@ -135,7 +124,7 @@ def _change_line(change: "Change", lang: Lang) -> str:
             return texts["change.balance_year"].format(year=change.values[0])
         case "first_check" | "not_monitored" | "partly_monitored" | "fully_monitored":
             source = texts[f"source.{change.values[0]}"]
-            words = f".{_number(change.values[0])}" if change.kind in ("not_monitored", "partly_monitored") else ""
+            words = f".{number_of(change.values[0])}" if change.kind in ("not_monitored", "partly_monitored") else ""
             return texts[f"change.{change.kind}{words}"].format(source=f"{source[0].upper()}{source[1:]}")
         case "unchecked":
             return texts["change.unchecked"].format(date=format_date(date.fromisoformat(change.values[0]), lang))
