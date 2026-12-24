@@ -306,21 +306,25 @@ async def test_a_bot_that_stops_during_an_import_keeps_the_old_data(bot, portal)
     polling_session(telegram, lambda method: None)
     serving = asyncio.create_task(app.serve(bot, telegram))
     await asyncio.wait_for(started.wait(), 5)
-    connections = [await bot.pool.acquire(timeout=1) for _ in range(bot.pool.get_max_size())]
-    for connection in connections:
-        # Each connection of the pool is still there for checks.
-        assert await connection.fetchval("SELECT file_date FROM onrc_import") == OLDER
-        await bot.pool.release(connection)
+    # The checks still have every connection of the pool.
+    free = bot.pool.get_idle_size() + bot.pool.get_max_size() - bot.pool.get_size()
 
     os.kill(os.getpid(), signal.SIGTERM)
     await asyncio.wait_for(serving, 5)
 
+    assert free == bot.pool.get_max_size()
     assert await stored(bot.pool) == before and await file_date(bot.pool) == OLDER
     assert await bot.pool.fetchval("SELECT pg_try_advisory_lock($1)", onrc._IMPORT_LOCK)
 
 
-async def test_updates_start_only_once_polling_works(bot, portal, monkeypatch):
+async def test_updates_start_only_once_polling_works(bot, monkeypatch):
     """A second bot with the same token gives up before it could download anything."""
+    started = []
+
+    async def update_forever(deps):
+        started.append(True)
+
+    monkeypatch.setattr(app, "update_forever", update_forever)
     telegram = fake_bot()
     polling_session(
         telegram, lambda method: TelegramConflictError(method, "x") if isinstance(method, GetUpdates) else None
@@ -329,4 +333,4 @@ async def test_updates_start_only_once_polling_works(bot, portal, monkeypatch):
     with pytest.raises(app.PollingConflict):
         await asyncio.wait_for(app.serve(bot, telegram), 5)
 
-    assert portal.requested == []
+    assert started == []

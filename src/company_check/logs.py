@@ -17,7 +17,7 @@ type LogFormat = Literal["text", "json"]
 _PACKAGE = Path(__file__).parent
 # A Telegram token, as in the address of every request to Telegram.
 _TOKEN = re.compile(r"\d+(?::|%3A)[\w-]{30,}", re.IGNORECASE)
-# From which level these libraries are logged. The clients report every request, with its address, and Anthropic's whole requests.
+# From which level these libraries are logged. Below it they report each request with its address or its content.
 _LEVELS = {"httpx": logging.WARNING, "httpx2": logging.WARNING, "anthropic": logging.INFO}
 
 
