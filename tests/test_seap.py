@@ -305,7 +305,7 @@ async def test_winners_that_are_not_romanian_are_only_counted(pool, portal, capl
     await run(pool, portal)
 
     assert await stored(pool) == [(WINNER, "A"), (WINNER, "B"), (WINNER, "C")]
-    assert "2025-Q1: 3 rows read, 2 without the CUI of a Romanian company" in caplog.text
+    assert "2025-Q1: 3 rows read, 1 kept, 2 without the CUI of a Romanian company" in caplog.text
     assert "SECRET" not in caplog.text and "EXEMPLU" not in caplog.text
 
 
@@ -411,6 +411,54 @@ async def test_a_download_cut_short_fails_the_import(pool, portal):
     await assert_import_fails_and_keeps_the_data(pool, portal, httpx.RemoteProtocolError, "q2.xlsx")
 
 
+async def test_a_download_that_is_too_large_is_stopped(pool, portal, monkeypatch):
+    sent = []
+
+    async def endless():
+        while True:
+            sent.append(100)
+            yield b"x" * 100
+
+    portal.files["q2.xlsx"] = endless()
+    monkeypatch.setattr(seap, "MAX_FILE_BYTES", 50_000)
+
+    await assert_import_fails_and_keeps_the_data(pool, portal, match="q2.xlsx: more than 50000 bytes")
+
+    assert sum(sent) == 50_100
+
+
+LONG = {"Sheet": sheet(*(row(number=f"B{n}") for n in range(300)))}
+
+
+@pytest.mark.parametrize(
+    ("content", "limit", "value", "message"),
+    [
+        (xlsx(LONG), "MAX_UNPACKED_BYTES", 100_000, "bytes unpacked"),
+        (ods(LONG), "MAX_UNPACKED_BYTES", 100_000, "bytes unpacked"),
+        (xlsx({f"Sheet{n}": sheet(row()) for n in range(9)}), "MAX_MEMBERS", 10, "files in it"),
+    ],
+    ids=["xlsx", "ods", "members"],
+)
+async def test_a_file_that_unpacks_to_too_much_is_not_opened(pool, portal, monkeypatch, content, limit, value, message):
+    portal.files["q1.xlsx"] = content
+    # Between what the ordinary files of these tests have and what this one has.
+    monkeypatch.setattr(seap, limit, value)
+    opened = []
+    original = seap.CalamineWorkbook
+
+    class Workbook:
+        @staticmethod
+        def from_filelike(file):
+            opened.append(len(file.getvalue()))
+            return original.from_filelike(file)
+
+    monkeypatch.setattr(seap, "CalamineWorkbook", Workbook)
+
+    await assert_import_fails_and_keeps_the_data(pool, portal, match=f"2025-Q1: the file is too large: .* {message}")
+
+    assert len(portal.files["q1.xlsx"]) not in opened
+
+
 async def test_a_broken_download_fails_the_import(pool, portal):
     async def broken():
         yield b"PK"
@@ -485,6 +533,120 @@ async def test_a_quarter_that_is_missing_is_recorded(pool, portal, caplog):
     assert any("1 files of contracts have a name whose quarter could not be read" in text for text in warnings)
 
 
+def missing_warnings(caplog) -> list[str]:
+    found = [record.getMessage() for record in caplog.records if "no complete file" in record.getMessage()]
+    caplog.clear()
+    return found
+
+
+@pytest.mark.parametrize(
+    ("today", "missing"),
+    [
+        (date(2025, 8, 13), []),
+        # 45 days after the end of the quarter.
+        (date(2025, 8, 14), ["2025-Q2"]),
+        (date(2025, 12, 25), ["2025-Q2", "2025-Q3"]),
+        (date(2026, 2, 13), ["2025-Q2", "2025-Q3"]),
+        (date(2026, 2, 14), ["2025-Q2", "2025-Q3", "2025-Q4"]),
+    ],
+)
+async def test_quarters_missing_at_the_end_are_recorded_once_they_are_expected(pool, portal, caplog, today, missing):
+    del portal.datasets["achizitii-publice-2025"][2]
+
+    assert await run(pool, portal, today=today) == "2025-Q1"
+
+    assert (await imported(pool))["missing"] == missing
+    warnings = missing_warnings(caplog)
+    assert len(warnings) == bool(missing) and all(quarter in warnings[0] for quarter in missing)
+
+
+async def test_a_gap_before_a_newer_quarter_is_missing_at_once(pool, portal):
+    portal.datasets["achizitii-publice-2025"][2]["name"] = "Contracte TIII 2025"
+
+    assert await run(pool, portal) == "2025-Q3"
+
+    assert (await imported(pool))["missing"] == ["2025-Q2"]
+
+
+async def test_a_year_without_a_dataset_is_missing(pool, portal, caplog):
+    await run(pool, portal, today=date(2026, 12, 25))
+
+    assert (await imported(pool))["missing"] == ["2025-Q3", "2025-Q4", "2026-Q1", "2026-Q2", "2026-Q3"]
+    assert "2026-Q3" in missing_warnings(caplog)[0]
+
+
+async def test_what_is_missing_is_kept_up_to_date_without_an_import(pool, portal, caplog):
+    await run(pool, portal)
+    assert (await imported(pool))["missing"] == [] and not missing_warnings(caplog)
+    portal.requested.clear()
+
+    for _ in range(2):
+        assert await run(pool, portal, today=date(2025, 11, 20)) == "2025-Q2"
+        assert (await imported(pool))["missing"] == ["2025-Q3"]
+        assert "2025-Q3" in missing_warnings(caplog)[0]
+
+    # The publisher takes away a file that made a quarter look incomplete, for example.
+    await run(pool, portal)
+    assert (await imported(pool))["missing"] == []
+    assert portal.downloaded == []
+
+
+@pytest.mark.parametrize(
+    ("name", "missing"),
+    [
+        ("Contracte TII 2025 partea 2", ["2025-Q2"]),
+        ("Raport contracte T1 (continuare)", ["2025-Q1"]),
+        ("Contracte trim. II 2025", ["2025-Q2"]),
+        ("Contracte trimestrul 2", ["2025-Q2"]),
+        # Nobody can tell which quarter these are.
+        ("Contracte partea 2", []),
+        ("Contracte T I 2024", []),
+        ("Contracte T IV 2025", []),
+    ],
+)
+async def test_a_second_part_makes_its_quarter_incomplete(pool, portal, caplog, name, missing):
+    portal.datasets["achizitii-publice-2025"].append(resource(name, "part.xlsx"))
+
+    assert await run(pool, portal) == "2025-Q2"
+
+    assert (await imported(pool))["missing"] == missing
+    assert "1 files of contracts have a name whose quarter could not be read" in caplog.text
+    assert "part.xlsx" not in portal.downloaded
+
+
+async def test_a_newest_quarter_whose_name_cannot_be_read_is_missing(pool, portal):
+    portal.datasets["achizitii-publice-2025"][2]["name"] = "Contracte trim. II 2025"
+
+    assert await run(pool, portal) == "2025-Q1"
+
+    assert (await imported(pool))["missing"] == ["2025-Q2"]
+
+
+async def test_the_names_of_the_real_files_are_read_without_a_warning(pool, caplog):
+    portal, files = Portal(), {}
+    names = {
+        2024: ["Raport Contracte publicate T II 2024", " Contracte publicate T III 2024", "Contracte T IV"],
+        2025: ["Contracte T1 2025", "Contracte TII 2025", "Contracte TIII 2025", "Contracte T IV 2025"],
+        2026: [
+            "Contracte TI 2026",
+            "Contracte TII 2026",
+            "Contracte TIII 2026",
+            "Date din modificare contract TI 2026",
+        ],
+    }
+    for year, listed in names.items():
+        portal.datasets[f"achizitii-publice-{year}"] = [
+            resource(name, f"{year}-{index}.xlsx") for index, name in enumerate(listed)
+        ]
+        files |= {f"{year}-{index}.xlsx": workbook(row(number=f"{year}-{index}")) for index in range(len(listed))}
+    portal.files = files
+
+    assert await run(pool, portal, today=date(2026, 12, 25)) == "2026-Q3"
+
+    assert len(await stored(pool)) == 8 and (await imported(pool))["missing"] == []
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
 async def test_the_first_quarter_can_be_missing_too(pool, portal):
     del portal.datasets["achizitii-publice-2024"]
 
@@ -531,6 +693,7 @@ async def test_a_dataset_of_another_publisher_is_not_used(pool, portal, publishe
 
     assert await run(pool, portal) == "2024-Q4"
     assert portal.downloaded == ["q4.xlsx"]
+    assert (await imported(pool))["missing"] == ["2025-Q1"]
 
 
 async def test_fails_when_there_are_no_contracts_at_all(pool, portal):
@@ -587,10 +750,21 @@ async def test_much_less_than_before_fails_the_import(pool, portal):
     assert len(await stored(pool)) == 8
 
 
-async def test_a_first_import_without_a_romanian_winner_fails(pool, portal):
-    portal.files = dict.fromkeys(portal.files, workbook(row(winner="PL1")))
+async def test_a_quarter_without_a_romanian_winner_fails_the_import(pool, portal):
+    """More likely another way of writing the CUI than a quarter in which only foreign companies won."""
+    portal.files["q1.xlsx"] = workbook(*(row(number=f"B{n}", winner="CIF: ROU14399840") for n in range(3)))
 
-    with pytest.raises(ImportFailedError, match="too small"):
+    await assert_import_fails_and_keeps_the_data(pool, portal, match="2025-Q1: no row has the CUI of a Romanian")
+
+
+@pytest.mark.parametrize(("rows", "foreign", "fails"), [(100, 6, True), (100, 5, False), (99, 50, False)])
+async def test_too_many_winners_that_are_not_recognised_fail_the_import(pool, portal, rows, foreign, fails):
+    winners = ["CIF: ROU14399840"] * foreign + [WINNER] * (rows - foreign)
+    portal.files["q1.xlsx"] = workbook(*(row(number=f"B{n}", winner=winner) for n, winner in enumerate(winners)))
+
+    if fails:
+        await assert_import_fails_and_keeps_the_data(pool, portal, match="2025-Q1: 6 of 100 rows have no CUI")
+    else:
         await run(pool, portal)
 
 

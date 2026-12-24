@@ -37,12 +37,12 @@ from company_check.texts import TEXTS, Lang, format_date, printable
 logger = logging.getLogger(__name__)
 
 
-async def _import(import_latest: Callable[..., Awaitable[object]], force: bool) -> None:
+async def _import(importer: Callable[..., Awaitable[object]], force: bool) -> None:
     pool = await create_pool(Settings())
     try:
         await init_schema(pool)
         async with httpx.AsyncClient() as client:
-            await import_latest(pool, client, force=force)
+            await importer(pool, client, force=force)
     finally:
         await pool.close()
 

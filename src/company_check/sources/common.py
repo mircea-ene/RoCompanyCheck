@@ -68,12 +68,16 @@ async def _open(client: httpx.AsyncClient, url: str, host: str) -> AsyncIterator
     raise ImportFailedError("too many redirects")
 
 
-async def download(client: httpx.AsyncClient, url: str, host: str) -> AsyncIterator[bytes]:
-    """Yield a file from this host as it downloads. One that is cut short is an error."""
+async def download(
+    client: httpx.AsyncClient, url: str, host: str, max_bytes: int | None = None
+) -> AsyncIterator[bytes]:
+    """Yield a file from this host as it downloads. One that is cut short, or larger than `max_bytes`, is an error."""
     async with _open(client, url, host) as response:
         received = 0
         async for chunk in response.aiter_bytes():
             received += len(chunk)
+            if max_bytes is not None and received > max_bytes:
+                raise ImportFailedError(f"{url.rpartition('/')[2]}: more than {max_bytes} bytes")
             yield chunk
         # A server that fails can end a file early as if it were complete. data.gov.ro gives the size only here.
         size = response.headers.get("content-range", "").rpartition("/")[2]

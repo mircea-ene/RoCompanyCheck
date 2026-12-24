@@ -74,8 +74,8 @@ CREATE TABLE IF NOT EXISTS seap_contract (
     kind text NOT NULL, value bigint, notice text NOT NULL, subject text NOT NULL
 );
 {_create_index("seap_contract_cui_idx", "seap_contract", "btree (cui)")}
--- One row: the quarters, such as 2026-Q3, in the table above, and those that were not published. `resources` are the
--- files, each with the time of its last change.
+-- One row: the quarters, such as 2026-Q3, in the table above, and those that are missing or incomplete. `resources`
+-- are the files, each with the time of its last change.
 CREATE TABLE IF NOT EXISTS seap_import (
     first_quarter text NOT NULL, last_quarter text NOT NULL, dataset_url text NOT NULL,
     imported_at timestamptz NOT NULL, missing text[] NOT NULL, resources text[] NOT NULL
