@@ -631,6 +631,25 @@ async def test_reports_can_be_saved_until_the_end_of_an_import(pool, monkeypatch
     assert await cached(pool) == set()
 
 
+async def test_a_check_does_not_wait_while_the_names_are_swapped(pool, monkeypatch):
+    await run(pool, Portal())
+    swap = onrc._swap_names
+    checked = []
+
+    async def check_after(connection):
+        await swap(connection)
+        # The names are locked from here to the end of the import.
+        async with asyncio.timeout(5):
+            checked.append(await onrc.fetch_status(pool, 1590082))
+            checked.append(await onrc.fetch_representatives(pool, 1590082))
+
+    monkeypatch.setattr(onrc, "_swap_names", check_after)
+
+    await run(pool, Portal(), force=True)
+
+    assert [found.status for found in checked] == ["ok", "ok"]
+
+
 async def test_a_failed_import_drops_no_cached_report(pool):
     await run(pool, Portal())
     await cache(pool, 14399840)

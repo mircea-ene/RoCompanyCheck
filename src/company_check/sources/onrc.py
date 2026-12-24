@@ -473,8 +473,8 @@ async def import_latest(
         # a report saved from here to the commit can still hold the old data, until it is no longer fresh.
         await connection.execute(
             """
-            DELETE FROM report_cache WHERE cui IN (SELECT cui FROM onrc_company WHERE shared)
-                OR report @> '{"results": [{"representatives": {"status": "not_imported"}}]}'
+            DELETE FROM report_cache WHERE cui IN (SELECT cui FROM onrc_company WHERE shared);
+            DELETE FROM report_cache WHERE report @> '{"results": [{"representatives": {"status": "not_imported"}}]}';
             """
         )
     logger.info("imported the registry files of %s", file_date)
