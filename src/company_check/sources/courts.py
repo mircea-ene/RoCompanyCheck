@@ -7,7 +7,6 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from itertools import pairwise
 from xml.etree.ElementTree import Element
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
@@ -25,7 +24,7 @@ PORTAL_URL = "http://portal.just.ro"
 _SOURCE = "courts"
 _NAMESPACE = "portalquery.just.ro"
 # The undated search gives all years at once. For large companies the service may not answer it in time, or it
-# gives only the oldest cases. The months it leaves out are then searched one by one.
+# gives only a part, mostly the oldest cases. Then shorter periods are searched one by one.
 _TIMEOUT_SECONDS = 40
 _WINDOW_TIMEOUT_SECONDS = 15
 _WINDOWS_AT_ONCE = 3
@@ -33,6 +32,8 @@ _WINDOWS_AT_ONCE = 3
 _UNDATED_SECONDS = 60
 _TOTAL_SECONDS = 95
 _YEARS = 3
+# No case is expected from before.
+_HISTORY_START = date(1990, 1, 1)
 # The most cases the service returns for one search.
 _CAP = 1000
 # How many of the cases become facts. The others only have a key.
@@ -366,7 +367,7 @@ def _is_too_slow(error: Exception) -> bool:
 
 @dataclass
 class _Windows:
-    """What the searches of single months found."""
+    """What the searches of single periods found."""
 
     records: list[_Record]
     # The first day that any answer covers. None: there was no answer.
@@ -375,8 +376,13 @@ class _Windows:
     complete: bool = True
 
 
-async def _search_windows(client: httpx.AsyncClient, term: str, start: date, today: date, deadline: float) -> _Windows:
-    """Search the months since `start`, the newest first, until the event loop's clock shows `deadline`."""
+async def _search_windows(
+    client: httpx.AsyncClient, term: str, start: date, stop: date, months: int, deadline: float
+) -> _Windows:
+    """Search from `start` to `stop`, so many months at a time and the newest first.
+
+    The search ends when the event loop's clock shows `deadline`.
+    """
     found = _Windows([])
     slots = asyncio.Semaphore(_WINDOWS_AT_ONCE)
 
@@ -399,14 +405,14 @@ async def _search_windows(client: httpx.AsyncClient, term: str, start: date, tod
         group.create_task(search(middle + timedelta(days=1), last))
         group.create_task(search(first, middle))
 
-    # Neighbouring months share a day so that nothing falls between them. Cases found twice are merged later.
-    last, months = today, 0
+    # Neighbouring windows share a day so that nothing falls between them. Cases found twice are merged later.
+    last, count = stop, 0
     try:
         # A task group cancels and waits for every window before it lets an exception out.
         async with asyncio.timeout_at(deadline), asyncio.TaskGroup() as group:
             while last > start:
-                months += 1
-                first = max(_months_before(today, months), start)
+                count += 1
+                first = max(_months_before(stop, count * months), start)
                 group.create_task(search(first, last))
                 last = first
     except TimeoutError as error:
@@ -415,18 +421,13 @@ async def _search_windows(client: httpx.AsyncClient, term: str, start: date, tod
     return found
 
 
-def _in_order(records: list[_Record]) -> bool:
-    days = [record.day for record in records]
-    return None not in days and all(day <= later for day, later in pairwise(days))
-
-
 async def _search_all(client: httpx.AsyncClient, term: str, today: date) -> tuple[list[_Record], date, bool] | None:
     """The cases found, the day from which on all kinds were searched, and whether some may be missing.
 
     None: no search was answered.
     """
     deadline = asyncio.get_running_loop().time() + _TOTAL_SECONDS
-    since = start = _months_before(today, _YEARS * 12)
+    since = _months_before(today, _YEARS * 12)
     try:
         async with asyncio.timeout(_UNDATED_SECONDS):
             records = await _search(client, term, _TIMEOUT_SECONDS)
@@ -434,21 +435,20 @@ async def _search_all(client: httpx.AsyncClient, term: str, today: date) -> tupl
         if not _is_too_slow(error):
             raise
         log_failure(logger, _SOURCE, error)
-        windows = await _search_windows(client, term, start, today, deadline)
-        # Accepted gap: own insolvency cases filed before `start` are missed, unlike in the undated search.
+        windows = await _search_windows(client, term, since, today, 1, deadline)
+        # Accepted gap: own insolvency cases filed before `since` are missed, unlike in the undated search.
         return (windows.records, windows.first, True) if windows.first else None
     if len(records) < _CAP:
         return records, since, False
-    # The answer holds the oldest cases, but was seen live with some out of order. Then a case older than its last
-    # one may be missing too.
-    ordered = _in_order(records)
-    if ordered:
-        start = min(start, records[-1].day)
-    windows = await _search_windows(client, term, start, today, deadline)
-    if windows.first and ordered and records[-1].day < since:
-        # Without the oldest windows, the search starts later than it should.
-        since = max(since, windows.first)
-    return records + windows.records, since, not (ordered and windows.complete)
+    # The answer holds mostly the oldest cases, but not in strict order, so nothing says which ones it leaves out.
+    # The last three years come first: if the time runs out, the oldest years are missing.
+    recent = await _search_windows(client, term, since, today, 1, deadline)
+    older = await _search_windows(client, term, _HISTORY_START, since, 12, deadline)
+    complete = recent.complete and older.complete
+    if recent.first and all(record.day is None or record.day < since for record in records):
+        # Without its oldest months, the search starts later than it should.
+        since = max(since, recent.first)
+    return records + recent.records + older.records, since, not complete
 
 
 async def fetch_cases(client: httpx.AsyncClient, company_name: str) -> SourceResult:

@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import re
-from datetime import date
+from datetime import date, timedelta
 from itertools import pairwise
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -736,19 +736,24 @@ async def test_an_entity_is_still_refused():
 # --- Answers that stop at the most cases the service gives ---
 
 
-async def fetch_from(cases, monkeypatch, cap=3, ordered=True, fails=lambda first, last: False):
-    """Fetch from a service that has these cases, given as number, day and other options, and gives `cap` at most."""
+async def fetch_from(cases, monkeypatch, cap=3, ordered=True, left_out=(), fails=None, hangs=None):
+    """Fetch from a service that has these cases, given as number, day and other options, and gives `cap` at most.
+
+    The undated answer lacks the cases in `left_out`.
+    """
     monkeypatch.setattr(courts, "_CAP", cap)
     windows = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         found = sorted(cases, key=lambda each: each[1])
         if window := window_of(request):
             first, last = (moment[:10] for moment in window)
             windows.append((first, last))
-            if fails(first, last):
+            if fails and fails(first, last):
                 raise httpx.ReadTimeout("slow")
-            found = [each for each in found if first <= each[1] <= last]
+            if hangs and hangs(first, last):
+                await asyncio.sleep(30)
+            found = [each for each in [*found, *left_out] if first <= each[1] <= last]
         found = found[:cap] if ordered else found[:cap][::-1]
         return httpx.Response(200, text=answer(*(case(number, day=day, **more) for number, day, more in found)))
 
@@ -767,32 +772,55 @@ def numbers(result) -> list[str]:
     return sorted(key.number for key in result.case_keys)
 
 
-async def test_a_capped_answer_is_completed_from_where_it_stops(monkeypatch):
-    result, windows = await fetch_from(OLD + AFTER + RECENT, monkeypatch)
+@pytest.mark.parametrize("ordered", [True, False])
+async def test_after_a_capped_answer_the_whole_history_is_searched(monkeypatch, ordered):
+    # Older than the last case of the capped answer, and yet not in it.
+    left_out = ("9/99", "1999-02-02", INSOLVENT)
+    result, windows = await fetch_from(OLD + AFTER + RECENT, monkeypatch, ordered=ordered, left_out=[left_out])
 
     assert (result.status, result.partial) == ("ok", False)
     # The own insolvency cases of any age, and the others of three years.
-    assert numbers(result) == ["1/98", "4/23", "5/23", "6/24", "7/26", "8/26"]
+    assert numbers(result) == ["1/98", "4/23", "5/23", "6/24", "7/26", "8/26", "9/99"]
     assert values(result)["searched_from"] == "2023-12-23"
-    assert min(first for first, _ in windows) == "2023-08-07"
+    # The last three years by month and first, then the years before, each from its newest window on.
+    assert windows[0] == ("2026-11-23", "2026-12-23")
+    assert windows.index(("2023-12-23", "2024-01-23")) < windows.index(("2022-12-23", "2023-12-23"))
+    # Without a gap: each window starts by the day after another one stops.
+    covered = "1989-12-31"
+    for first, last in sorted(windows):
+        assert date.fromisoformat(first) <= date.fromisoformat(covered) + timedelta(days=1)
+        covered = max(covered, last)
+    assert (min(windows)[0], covered) == ("1990-01-01", "2026-12-23")
+
+
+async def test_a_capped_answer_keeps_what_no_window_can_find(monkeypatch):
+    unusual = [("1/80", "1980-01-01", INSOLVENT), ("2/0", "", INSOLVENT), ("3/0", "", {})]
+    result, _ = await fetch_from(unusual + RECENT, monkeypatch)
+    assert result.partial is False
+    assert numbers(result) == ["1/80", "2/0", "3/0", "7/26", "8/26"]
+
+
+async def test_when_the_time_is_up_the_oldest_years_are_missing(monkeypatch):
+    monkeypatch.setattr(courts, "_TOTAL_SECONDS", 0.5)
+    recent = [(f"{n}/26", f"2026-11-{n}", {}) for n in range(24, 29)]
+    result, windows = await fetch_from(OLD + AFTER + recent, monkeypatch, hangs=lambda first, last: first < "2015")
+    assert (result.status, result.partial) == ("ok", True)
+    assert {"4/23", "5/23", "6/24"} | {number for number, *_ in recent} <= set(numbers(result))
+    assert values(result)["searched_from"] == "2023-12-23"
+    # The recent months are searched to the end, halves included, before any year is.
+    assert max(n for n, (first, _) in enumerate(windows) if first >= "2023-12-23") < min(
+        n for n, (first, _) in enumerate(windows) if first < "2023-12-23"
+    )
+
+
+async def test_a_year_that_fails_makes_the_result_partial(monkeypatch):
+    result, _ = await fetch_from(OLD + AFTER + RECENT, monkeypatch, fails=lambda first, last: first < "1995")
+    assert (result.status, result.partial, len(result.case_keys)) == ("ok", True, 6)
 
 
 async def test_an_answer_below_the_cap_needs_no_more_searches(monkeypatch):
     result, windows = await fetch_from(RECENT, monkeypatch)
     assert (result.partial, windows, len(result.case_keys)) == (False, [], 2)
-
-
-async def test_a_capped_answer_that_reaches_into_the_last_three_years_is_searched_over_all_of_them(monkeypatch):
-    result, windows = await fetch_from([(f"{n}/26", f"2026-0{n}-01", {}) for n in range(1, 8)], monkeypatch)
-    assert (result.partial, len(result.case_keys)) == (False, 7)
-    assert min(first for first, _ in windows) == "2023-12-23"
-
-
-async def test_a_capped_answer_out_of_order_is_partial(monkeypatch):
-    result, windows = await fetch_from(OLD + AFTER + RECENT, monkeypatch, ordered=False)
-    assert (result.status, result.partial) == ("ok", True)
-    assert min(first for first, _ in windows) == "2023-12-23"
-    assert numbers(result) == ["1/98", "6/24", "7/26", "8/26"]
 
 
 async def test_a_window_that_reaches_the_cap_is_split(monkeypatch):
