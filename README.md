@@ -1,4 +1,4 @@
-# companycheck
+# RoCompanyCheck
 
 A Telegram bot that checks **Romanian companies**. Send a name or a tax ID (CUI) and get a short report with its sources. It only works for companies registered in Romania.
 
