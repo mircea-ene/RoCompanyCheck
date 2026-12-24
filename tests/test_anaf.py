@@ -264,6 +264,9 @@ async def test_a_status_that_is_not_yes_or_no_is_no_fact(broken):
         ([period("1993-07-01", "soon")], None),
         ([period("1993-07-01", None)], "1993-07-01"),
         ([period("1993-07-01", " ")], "1993-07-01"),
+        # Without the key, or with something else there, it cannot be told either.
+        ([{"data_inceput_ScpTVA": "1993-07-01"}], None),
+        ([period("1993-07-01", 0)], None),
         # In any order.
         ([period("2012-03-04"), period("1993-07-01", "2010-01-01"), None], "2012-03-04"),
         ([period("2012-03-04"), period("2015-03-04")], "2015-03-04"),

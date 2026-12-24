@@ -829,6 +829,13 @@ def test_what_vies_says(lang):
     assert texts["fact.valid"] not in busy and texts["vies.invalid"] not in busy
 
 
+def test_the_sources_say_that_a_vat_number_is_not_valid():
+    """Its line only says that VIES was checked."""
+    for lang, said in (("en", "The VAT number is not valid in VIES."), ("ro", "Codul de TVA nu este valabil în VIES.")):
+        assert said in read(make(vat=vies(False), lang=lang), "sources", lang)
+        assert said not in read(make(lang=lang), "sources", lang)
+
+
 @pytest.mark.parametrize("lang", ["ro", "en"])
 def test_a_busy_vies_is_named_in_the_report(lang):
     texts = TEXTS[lang]

@@ -177,16 +177,19 @@ def _iso_date(value: Any) -> str | None:
         return None
 
 
+def _is_current(period: Any) -> bool:
+    """Whether ANAF gives this period as a VAT payer without an end: None or blank, but not left out."""
+    if not isinstance(period, dict) or "data_sfarsit_ScpTVA" not in period:
+        return False
+    end = period["data_sfarsit_ScpTVA"]
+    return end is None or (isinstance(end, str) and not end.strip())
+
+
 def _vat_since(vat: _Vat, today: date) -> str | None:
     """When the current period as a VAT payer began. None: it is no payer, or ANAF does not say."""
     if not vat.scpTVA or not isinstance(vat.perioade_TVA, list):
         return None
-    # A period without an end, which ANAF leaves blank, is the current one.
-    current = [
-        _iso_date(_part(period, "data_inceput_ScpTVA"))
-        for period in vat.perioade_TVA
-        if not str(_part(period, "data_sfarsit_ScpTVA") or "").strip()
-    ]
+    current = [_iso_date(_part(period, "data_inceput_ScpTVA")) for period in vat.perioade_TVA if _is_current(period)]
     return max((start for start in current if start and start <= today.isoformat()), default=None)
 
 

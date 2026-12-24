@@ -42,7 +42,7 @@ _FILE_NAME = re.compile(
     r"(?:raport )?contracte(?: publicate)?(?: [iî]n seap)? t ?(iv|i{1,3}|[1-4])(?: (\d{4}))?", re.IGNORECASE
 )
 # What else may hold contracts: a second part, or a quarter written in another way. Files about changes do not.
-_LIKE_CONTRACTS = re.compile(r"(?:raport )?contract(?!.*\bmodific)")
+_LIKE_CONTRACTS = re.compile(r"(?!date din modificare contract)(?:(?:raport )?contract|.*contracte)")
 _MENTIONED_QUARTER = re.compile(r"\bt(?:rim[a-z]*)? ?(iv|i{1,3}|[1-4])\b")
 _QUARTERS = {"i": 1, "ii": 2, "iii": 3, "iv": 4}
 
@@ -53,6 +53,7 @@ _PUBLISHED_AFTER = timedelta(days=45)
 MAX_FILE_BYTES = 100 * 10**6
 MAX_UNPACKED_BYTES = 1_500 * 10**6
 MAX_MEMBERS = 100
+_CHUNK_BYTES = 2**20
 
 COLUMNS = (
     "CUI ofertant castigator",
@@ -251,14 +252,28 @@ def _record(winner, buyer_cui, buyer, number, signed, kind, value, notice, subje
 
 
 def _check_unpacked_size(content: bytes, quarter: str) -> None:
-    """Refuse a file that says it is far larger than any so far, before it is unpacked."""
+    """Refuse a file that is far larger than any so far, before the library unpacks it.
+
+    The bytes are counted, because the sizes that a file states about itself can be false.
+    """
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         members = archive.infolist()
-    size = sum(member.file_size for member in members)
-    if len(members) > MAX_MEMBERS:
-        raise ImportFailedError(f"{quarter}: the file is too large: {len(members)} files in it")
-    if size > MAX_UNPACKED_BYTES:
-        raise ImportFailedError(f"{quarter}: the file is too large: {size} bytes unpacked")
+        if len(members) > MAX_MEMBERS:
+            raise ImportFailedError(f"{quarter}: the file is too large: {len(members)} files in it")
+        size = 0
+        for member in members:
+            # Python unpacks other kinds without a limit for each chunk, and no spreadsheet uses them.
+            if member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise ImportFailedError(f"{quarter}: the file is packed in an unknown way")
+            # Python stops at the stated size, so state more than is allowed.
+            member.file_size = MAX_UNPACKED_BYTES + _CHUNK_BYTES
+            with archive.open(member) as unpacked:
+                while chunk := unpacked.read(_CHUNK_BYTES):
+                    size += len(chunk)
+                    if size > MAX_UNPACKED_BYTES:
+                        raise ImportFailedError(
+                            f"{quarter}: the file is too large: more than {MAX_UNPACKED_BYTES} bytes unpacked"
+                        )
 
 
 def _contract_rows(content: bytes, quarter: str) -> Iterator[list]:

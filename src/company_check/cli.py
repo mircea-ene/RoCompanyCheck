@@ -80,8 +80,9 @@ def _source_lines(report: Report, result: SourceResult, lang: Lang) -> list[str]
         # The registry is a monthly file, so its own date matters too.
         as_of = page.as_of if result.source == "registry" else None
         links.append(f"  {page.url} ({dates(page.retrieved_at, as_of, lang)})")
-    old = [f"  {note}" for note in result_notes(report, result, lang)] if result.source == "registry" else []
-    return [f"- {source_line(result.source, status_of(result), lang)}", *links, *old]
+    noted = result.source in ("registry", "vies")
+    notes = [f"  {note}" for note in result_notes(report, result, lang)] if noted else []
+    return [f"- {source_line(result.source, status_of(result), lang)}", *links, *notes]
 
 
 def _details_lines(report: Report, lang: Lang) -> list[str]:

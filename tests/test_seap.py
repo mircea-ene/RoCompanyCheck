@@ -1,6 +1,8 @@
 import asyncio
+import io
 import logging
 import threading
+import zipfile
 from datetime import date
 
 import httpx
@@ -459,6 +461,38 @@ async def test_a_file_that_unpacks_to_too_much_is_not_opened(pool, portal, monke
     assert len(portal.files["q1.xlsx"]) not in opened
 
 
+def with_false_sizes(content: bytes) -> bytes:
+    """The same archive, compressed, whose directory says that each file in it has one byte."""
+    packed = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(content)) as old, zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as new:
+        for name in old.namelist():
+            new.writestr(name, old.read(name))
+        for member in new.infolist():
+            member.file_size = 1
+    return packed.getvalue()
+
+
+@pytest.mark.parametrize("make", [xlsx, ods])
+def test_the_unpacked_size_is_counted_and_not_believed(monkeypatch, make):
+    content = with_false_sizes(make(LONG))
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        assert sum(member.file_size for member in archive.infolist()) < 10
+    monkeypatch.setattr(seap, "MAX_UNPACKED_BYTES", 100_000)
+    monkeypatch.setattr(seap, "CalamineWorkbook", None)
+
+    with pytest.raises(ImportFailedError, match="2025-Q1: the file is too large: more than 100000 bytes unpacked"):
+        seap._read(content, "2025-Q1")
+
+
+def test_a_file_packed_in_a_way_that_cannot_be_counted_in_parts_is_refused():
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_BZIP2) as archive:
+        archive.writestr("xl/workbook.xml", "x" * 1000)
+
+    with pytest.raises(ImportFailedError, match="2025-Q1: the file is packed in an unknown way"):
+        seap._read(packed.getvalue(), "2025-Q1")
+
+
 async def test_a_broken_download_fails_the_import(pool, portal):
     async def broken():
         yield b"PK"
@@ -598,6 +632,9 @@ async def test_what_is_missing_is_kept_up_to_date_without_an_import(pool, portal
         ("Raport contracte T1 (continuare)", ["2025-Q1"]),
         ("Contracte trim. II 2025", ["2025-Q2"]),
         ("Contracte trimestrul 2", ["2025-Q2"]),
+        ("Lista contracte TII 2025 partea 2", ["2025-Q2"]),
+        ("Anexa la contractele din T1 2025", ["2025-Q1"]),
+        ("Contracte modificate TII 2025", ["2025-Q2"]),
         # Nobody can tell which quarter these are.
         ("Contracte partea 2", []),
         ("Contracte T I 2024", []),
@@ -632,6 +669,8 @@ async def test_the_names_of_the_real_files_are_read_without_a_warning(pool, capl
             "Contracte TII 2026",
             "Contracte TIII 2026",
             "Date din modificare contract TI 2026",
+            "Date din modificare contract publicate în SEAP TII 2026",
+            "Date din modificare contracte T III 2026",
         ],
     }
     for year, listed in names.items():

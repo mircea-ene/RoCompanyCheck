@@ -347,3 +347,25 @@ def test_the_tax_status_in_the_command_line(lang):
     assert printed(failed("vies")).count(f"- {name}: {texts['status.one.failed']}\n") == 2
     assert printed().count(f"- {name}: {texts['details.not_in_report']}\n") == 2
     assert texts["fact.valid"] not in printed() + printed(failed("vies"))
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_a_source_of_the_tax_status_that_was_checked_only_in_part_says_so(lang):
+    texts, report = TEXTS[lang], make()
+    line = f"{texts['source.vies'][0].upper()}{texts['source.vies'][1:]}: {texts['status.one.partial']}"
+    partly = vies().model_copy(update={"partial": True})
+
+    lines = section(report.model_copy(update={"results": [*report.results, partly]}), "section.tax", lang)
+
+    assert line in lines and f"{texts['fact.valid']}: {texts['yes']}" in lines
+    assert line not in section(report.model_copy(update={"results": [*report.results, vies()]}), "section.tax", lang)
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_plain_command_line_says_that_a_vat_number_is_not_valid(lang):
+    report = make()
+    plain = [
+        cli._report_text(report.model_copy(update={"results": [*report.results, vies(valid)]}), lang, details=False)
+        for valid in (True, False)
+    ]
+    assert [f"\n  {TEXTS[lang]['vies.invalid']}\n" in text for text in plain] == [False, True]

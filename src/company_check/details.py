@@ -161,11 +161,12 @@ def _by_year(years: list[int], rows: list[tuple[str, list[str | None]]]) -> list
 
 
 def _fact_lines(result: SourceResult, keys: Sequence[str], lang: Lang) -> list[Line]:
-    """The facts of a source that the report has, or how the check of the source ended."""
-    if result.status != "ok":
-        return [Line(source_line(result.source, status_of(result), lang))]
+    """The facts of a source that the report has, and how the check of the source ended unless all is well."""
+    status = status_of(result)
+    ended = [] if status == "ok" else [Line(source_line(result.source, status, lang))]
     facts = {fact.key: fact for fact in result.facts if fact.value is not None}
-    return [Line(f"{TEXTS[lang][f'fact.{key}']}: {value_text(facts[key], lang)}") for key in keys if key in facts]
+    lines = [Line(f"{TEXTS[lang][f'fact.{key}']}: {value_text(facts[key], lang)}") for key in keys if key in facts]
+    return [*ended, *lines]
 
 
 def tax_section(report: Report, lang: Lang) -> Section:

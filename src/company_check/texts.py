@@ -262,7 +262,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "finances.no_debt": "no debt",
         "finances.zeros": "All the figures are zero.",
         "tax.note": "Not checked by this bot. Look the company up in ANAF's list:",
-        "vies.invalid": "A company has to ask to be registered in VIES, so not being there is not a problem in itself.",
+        "vies.invalid": "The VAT number is not valid in VIES. A company has to ask to be registered there, so this is "
+        "not a problem in itself.",
         "bot.start": "👋 <b>I check Romanian companies</b>\n\n"
         "Send me the CUI or the name of a company. I show what public data says about it:\n\n"
         "📊 balance sheets\n⚖️ court cases\n👥 legal representatives\n"
@@ -618,7 +619,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "finances.no_debt": "fără datorii",
         "finances.zeros": "Toate cifrele sunt zero.",
         "tax.note": "Neverificate de acest bot. Căutați compania în lista ANAF:",
-        "vies.invalid": "Înregistrarea în VIES se face la cerere, deci lipsa ei nu este o problemă în sine.",
+        "vies.invalid": "Codul de TVA nu este valabil în VIES. Înregistrarea acolo se face la cerere, deci lipsa ei nu "
+        "este o problemă în sine.",
         "bot.start": "👋 <b>Verific companii din România</b>\n\n"
         "Trimiteți CUI-ul sau numele unei companii. Vă arăt ce spun datele publice despre ea:\n\n"
         "📊 bilanțurile\n⚖️ dosarele din instanțe\n👥 reprezentanții legali\n"
