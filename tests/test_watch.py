@@ -898,7 +898,8 @@ def test_the_keys_of_cases_are_shown_nowhere():
     views = [
         "\n".join(messages.brief(built, "en")),
         "\n".join(messages.sources_view(built, "en")),
-        cli._report_text(built, "en"),
+        "\n".join(messages.details(built, "en")),
+        cli._report_text(built, "en", details=True),
         "".join(page.extract_text() for page in pages),
         # What the prompt and the summary are made from.
         str(facts_by_id(built.results)),

@@ -1,6 +1,7 @@
 """The report as a PDF: the brief, then every fact by source, with its link and dates."""
 
 import logging
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
@@ -8,7 +9,16 @@ from fpdf import FPDF
 from fpdf.fonts import FontFace
 
 from company_check.court_names import court_name
-from company_check.models import Fact, Report, SourceResult
+from company_check.details import (
+    FIGURES,
+    TAX_DEBTS_URL,
+    Section,
+    balance,
+    overview_section,
+    people_section,
+    suing_section,
+)
+from company_check.models import Fact, Report, SourceResult, SuingParty
 from company_check.presentation import (
     Page,
     dates,
@@ -20,7 +30,7 @@ from company_check.presentation import (
     source_notes,
     status_of,
 )
-from company_check.texts import TEXTS, Lang, format_amount, format_date, printable
+from company_check.texts import TEXTS, Lang, format_date, printable
 
 _FONTS = Path(__file__).parent / "fonts"
 _FAMILY = "dejavu"
@@ -34,7 +44,6 @@ _BLOCK = 20
 # Dark enough for white text, also printed in black and white.
 _SEVERITY_COLORS = {"serious": (155, 28, 28), "warning": (133, 77, 0), "info": (55, 75, 105)}
 _HEADINGS = FontFace(emphasis="BOLD", fill_color=(232, 232, 232))
-_FIGURES = ("net_revenue", "net_profit", "net_loss", "total_equity", "total_debt", "employees")
 # The widths of the columns of the cases: number, court, category, stage, role, date.
 _CASE_WIDTHS = (21, 23, 23, 11, 15, 18)
 # The most of one value from a source, so that a table row always fits on a page.
@@ -163,33 +172,44 @@ def _write_cases(document: _Document, cases: list[dict[str, Fact]], lang: Lang) 
     document.grid(rows, _CASE_WIDTHS, ("LEFT",) * len(header), size=8)
 
 
-def _write_figures(document: _Document, result: SourceResult, lang: Lang) -> None:
-    """The balance sheets as one table with a column for each year, after the links to each year's page."""
-    texts = TEXTS[lang]
-    listed = pages(result)
-    figures: dict[str, dict[int, int]] = {}
-    for fact in result.facts:
-        if fact.value is not None and fact.as_of:
-            figures.setdefault(fact.key, {})[fact.as_of.year] = fact.value
-    years = sorted({year for values in figures.values() for year in values})
-    # A year has a profit and a loss, and the one that did not happen is 0 and says nothing.
-    for one, other in (("net_profit", "net_loss"), ("net_loss", "net_profit")):
-        if not any(figures.get(one, {}).values()) and any(figures.get(other, {}).values()):
-            figures.pop(one, None)
-
-    for page in listed:
+def _write_balance(document: _Document, result: SourceResult, lang: Lang) -> None:
+    """The balance sheets and the ratios as tables with a column for each year, after the links to each year's page."""
+    for page in pages(result):
         _write_link(document, page, lang)
-    if not figures:
+    sheets = balance(result, lang)
+    if not sheets.figures:
         return
-    rows = [[texts["figures.header"], *map(str, years)]]
-    for key in _FIGURES:
-        if key in figures:
-            values = figures[key]
-            shown = [format_amount(values[year], lang) if year in values else "—" for year in years]
-            rows.append([texts[f"fact.{key}"], *shown])
+    texts = TEXTS[lang]
+    widths, align = (2, *(1 for _ in sheets.years)), ("LEFT", *("RIGHT" for _ in sheets.years))
+
+    def write(header: str, rows: list[tuple[str, list[str | None]]]) -> None:
+        shown = [[label, *(text or "—" for text in row)] for label, row in rows]
+        document.grid([[header, *map(str, sheets.years)], *shown], widths, align, size=9)
+
     document.ln(1)
-    widths = (2, *(1 for _ in years))
-    document.grid(rows, widths, ("LEFT", *("RIGHT" for _ in years)), size=9)
+    write(texts["figures.header"], sheets.figures)
+    if sheets.ratios:
+        document.heading(texts["details.ratios"], size=10, follows=6)
+        write(texts["ratio.header"], sheets.ratios)
+
+
+def _write_section(document: _Document, section: Section, table: Sequence[SuingParty] = ()) -> None:
+    """A part of the details, under its source. The parties in `table` are its first lines, written as a table."""
+    lines = section.lines[len(table) :]
+    document.heading(section.title, size=10, follows=6 if table else len(lines) + len(section.notes))
+    if table:
+        texts = TEXTS[document.lang]
+        header = [texts[f"suing.{name}"] for name in ("name", "count", "date")]
+        rows = [
+            [_cell(party.name), str(party.cases), format_date(party.latest, document.lang) if party.latest else ""]
+            for party in table
+        ]
+        document.grid([header, *rows], (6, 1, 2), ("LEFT", "RIGHT", "LEFT"), size=8)
+        document.ln(1)
+    for line in lines:
+        document.line_of_text(f"{line.name}: {line.text}" if line.name else line.text, indent=4)
+    for note in section.notes:
+        document.line_of_text(note, size=9)
 
 
 def _write_link(document: _Document, page: Page, lang: Lang) -> None:
@@ -234,7 +254,7 @@ def _first_block(result: SourceResult, lang: Lang) -> int:
     lines = len(source_notes(result.source, lang))
     if result.source == "anaf_financials":
         # Every link, then the table: a header and a row for each figure.
-        return lines + 2 * len(listed) + len(_FIGURES) + 1
+        return lines + 2 * len(listed) + len(FIGURES) + 1
     if listed:
         lines += 2 + sum(not (result.source == "courts" and fact.id[-1].isdigit()) for fact in listed[0].facts)
     return lines
@@ -246,10 +266,15 @@ def _write_source(document: _Document, result: SourceResult, lang: Lang) -> None
     for note in source_notes(result.source, lang):
         document.line_of_text(note)
     if result.source == "anaf_financials":
-        _write_figures(document, result, lang)
+        _write_balance(document, result, lang)
         return
     for page in pages(result):
         _write_page(document, result.source, page, lang)
+    if result.overview:
+        _write_section(document, overview_section(result, lang))
+        _write_section(document, suing_section(result, lang), result.overview.suing)
+    if result.source == "registry":
+        _write_section(document, people_section(result, lang))
 
 
 def render_pdf(report: Report, lang: Lang) -> bytes:
@@ -275,4 +300,10 @@ def render_pdf(report: Report, lang: Lang) -> bytes:
     document.heading(texts["report.sources"])
     for result in report.results:
         _write_source(document, result, lang)
+
+    document.heading(texts["details.taxes"], size=11)
+    document.line_of_text(texts["details.taxes_note"])
+    document.set_text_color(20, 60, 160)
+    document.line_of_text(TAX_DEBTS_URL, size=9, link=TAX_DEBTS_URL)
+    document.set_text_color(0)
     return bytes(document.output())

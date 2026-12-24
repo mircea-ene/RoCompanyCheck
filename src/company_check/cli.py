@@ -10,6 +10,7 @@ from company_check.bot import run_bot
 from company_check.config import Settings
 from company_check.cui import InvalidCui, parse_cui
 from company_check.db import SchemaError, create_pool, init_schema
+from company_check.details import TAX_DEBTS_URL, sections
 from company_check.find import InvalidName, find_companies
 from company_check.graph import Progress, mermaid_document, open_deps
 from company_check.models import Report, SourceResult
@@ -66,7 +67,18 @@ def _source_lines(result: SourceResult, lang: Lang) -> list[str]:
     return [f"- {source_line(result.source, status_of(result), lang)}", *links]
 
 
-def _report_text(report: Report, lang: Lang) -> str:
+def _details_lines(report: Report, lang: Lang) -> list[str]:
+    lines = []
+    for section in sections(report, lang):
+        lines += ["", section.title]
+        lines += [f"- {f'{line.name}: ' if line.name else ''}{line.text}" for line in section.lines]
+        lines += section.notes
+        lines += [f"  {page.url} ({dates(page.retrieved_at, page.as_of, lang)})" for page in section.pages]
+    texts = TEXTS[lang]
+    return [*lines, "", texts["details.taxes"], texts["details.taxes_note"], TAX_DEBTS_URL]
+
+
+def _report_text(report: Report, lang: Lang, details: bool) -> str:
     texts = TEXTS[lang]
     company = report.company
     flags = [f"- {texts[f'flag.{f.code}.title']}: {texts[f'flag.{f.code}.explanation']}" for f in report.flags]
@@ -80,6 +92,7 @@ def _report_text(report: Report, lang: Lang) -> str:
         "",
         texts["report.flags"],
         *(flags or [f"- {no_flags(report, lang)}"]),
+        *(_details_lines(report, lang) if details else []),
         "",
         texts["report.sources"],
         *(line for result in report.results for line in _source_lines(result, lang)),
@@ -90,7 +103,7 @@ def _report_text(report: Report, lang: Lang) -> str:
     return "\n".join(map(printable, lines))
 
 
-async def _check(cui: int, lang: Lang, force: bool) -> bool:
+async def _check(cui: int, lang: Lang, force: bool, details: bool) -> bool:
     """Print the progress and the report, or why there is none. Return whether there is a report."""
 
     async def on_progress(event: Progress) -> None:
@@ -99,7 +112,7 @@ async def _check(cui: int, lang: Lang, force: bool) -> bool:
     async with open_deps() as deps:
         outcome = await build_report(cui, lang, deps, on_progress, force=force)
     if isinstance(outcome, Report):
-        print(_report_text(outcome, lang))
+        print(_report_text(outcome, lang, details))
         return True
     print(TEXTS[lang][f"refusal.{outcome.reason}"])
     return False
@@ -114,6 +127,7 @@ def main(argv: list[str] | None = None) -> None:
     check.add_argument("cui", help="the company's CUI, with or without RO")
     check.add_argument("--lang", choices=("ro", "en"), default="en")
     check.add_argument("--force", action="store_true", help="check again even if a recent report is stored")
+    check.add_argument("--details", action="store_true", help="also print the figures, the parties in court and more")
     find = commands.add_parser("find", help="find companies by name in the imported trade registry")
     find.add_argument("name", nargs="+", help="the company's name, or a part of it")
     find.add_argument("--lang", choices=("ro", "en"), default="en")
@@ -139,7 +153,7 @@ def main(argv: list[str] | None = None) -> None:
         except InvalidCui as error:
             print(TEXTS[args.lang][f"cui.{error.reason}"])
             raise SystemExit(2) from None
-        action, run = "check", _check(cui, args.lang, args.force)
+        action, run = "check", _check(cui, args.lang, args.force, args.details)
     elif args.command == "find":
         action, run = "find", _find(" ".join(args.name), args.lang)
     else:

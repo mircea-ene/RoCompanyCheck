@@ -90,7 +90,7 @@ def test_every_source_url_is_written_and_linked():
     data = render_pdf(make_report(results), "ro")
     urls = {fact.source_url for result in results for fact in result.facts} | {results[3].url}
 
-    assert links(data) == urls
+    assert links(data) == urls | {"https://www.anaf.ro/restante/"}
     text = squashed(" ".join(pages(data)))
     for url in urls:
         assert squashed(url) in text

@@ -1,0 +1,237 @@
+"""The details of a report, for the chat, the command line and the PDF: figures, ratios, court overview and people.
+
+They hold names from the sources, so nothing here is for Claude or for a log.
+"""
+
+from collections.abc import Callable
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+from typing import NamedTuple
+
+from company_check.models import CourtOverview, Report, SourceResult
+from company_check.presentation import Page, pages, source_line, source_notes, status_of
+from company_check.texts import TEXTS, Lang, fold, format_amount, format_date
+
+# ANAF's list of companies with tax debts. A CAPTCHA protects it, so it can only be linked.
+TAX_DEBTS_URL = "https://www.anaf.ro/restante/"
+FIGURES = (
+    "net_revenue",
+    "total_income",
+    "total_expenses",
+    "net_profit",
+    "net_loss",
+    "fixed_assets",
+    "current_assets",
+    "inventories",
+    "receivables",
+    "cash",
+    "total_equity",
+    "total_debt",
+    "employees",
+)
+_GROUPS = ("started", "against", "own_insolvency", "creditor", "criminal", "other")
+# How many of the suing parties the chat lists. The PDF lists all that the report has.
+_LISTED_PARTIES = 10
+# The roles in the registry file, in lowercase and without diacritics. Others are shown as they are.
+_ROLES = {
+    "administrator": "administrator",
+    "reprezentant al persoanei juridice": "representative of the legal entity",
+    "lichidator judiciar": "judicial liquidator",
+    "lichidator": "liquidator",
+    "lichidator provizoriu": "provisional liquidator",
+    "lichidator judiciar provizoriu": "provisional judicial liquidator",
+    "administrator si reprezentant": "administrator and representative",
+    "administrator si conducator": "administrator and manager",
+    "administrator judiciar": "judicial administrator",
+    "administrator judiciar provizoriu": "provisional judicial administrator",
+    "administrator special": "special administrator",
+    "administrator provizoriu": "provisional administrator",
+    "administrator concordatar": "administrator of an arrangement with creditors",
+    "administrator repus in functie": "reinstated administrator",
+    "reprezentant administrator persoana juridica": "representative of an administrator that is a legal entity",
+    "reprezentant legal": "legal representative",
+    "director general unic": "sole general director",
+    "membru in consiliul de supraveghere": "member of the supervisory board",
+    "membru in directorat": "member of the management board",
+    "mandatar": "authorized agent",
+}
+
+
+class Line(NamedTuple):
+    text: str
+    # A name from a source, which the text is about.
+    name: str = ""
+
+
+class Section(NamedTuple):
+    title: str
+    lines: list[Line]
+    notes: list[str]
+    # Where it is from.
+    pages: list[Page]
+
+
+class Balance(NamedTuple):
+    """The balance sheets as rows of texts, each with one text for every year. None: there is no such figure."""
+
+    years: list[int]
+    figures: list[tuple[str, list[str | None]]]
+    ratios: list[tuple[str, list[str | None]]]
+
+
+def _ratio(part: int, whole: int, lang: Lang) -> str:
+    value = Decimal(part) / Decimal(whole)
+    if 0 < value < Decimal("0.005"):
+        text = "<0.01x"
+    else:
+        text = f"{value.quantize(Decimal('0.01'), ROUND_HALF_UP):,}x"
+    return text.translate(str.maketrans(",.", ".,")) if lang == "ro" else text
+
+
+def balance(result: SourceResult, lang: Lang) -> Balance:
+    texts = TEXTS[lang]
+    values: dict[str, dict[int, int]] = {}
+    for fact in result.facts:
+        if fact.value is not None and fact.as_of:
+            values.setdefault(fact.key, {})[fact.as_of.year] = fact.value
+    years = sorted({year for by_year in values.values() for year in by_year})
+    # A year has a profit and a loss, and the one that did not happen is 0 and says nothing.
+    for one, other in (("net_profit", "net_loss"), ("net_loss", "net_profit")):
+        if not any(values.get(one, {}).values()) and any(values.get(other, {}).values()):
+            values.pop(one, None)
+
+    def ratio(part: str, whole: str, without: Callable[[int], str]) -> list[str | None]:
+        row = []
+        for year in years:
+            above, below = values.get(part, {}).get(year), values.get(whole, {}).get(year)
+            if above is None or below is None:
+                row.append(None)
+            else:
+                row.append(_ratio(above, below, lang) if below > 0 else texts[without(below)])
+        return row
+
+    figures = [
+        (texts[f"fact.{key}"], [format_amount(values[key][y], lang) if y in values[key] else None for y in years])
+        for key in FIGURES
+        if key in values
+    ]
+    ratios = [
+        (
+            texts["ratio.debt_to_equity"],
+            ratio("total_debt", "total_equity", lambda equity: f"ratio.{'negative' if equity < 0 else 'zero'}_equity"),
+        ),
+        (texts["ratio.assets_to_debt"], ratio("current_assets", "total_debt", lambda debt: "ratio.no_debt")),
+    ]
+    return Balance(years, figures, [row for row in ratios if any(row[1])])
+
+
+def _by_year(years: list[int], rows: list[tuple[str, list[str | None]]]) -> list[Line]:
+    return [
+        Line(f"{label}: {', '.join(f'{text} ({year})' for year, text in zip(years, row, strict=True) if text)}")
+        for label, row in rows
+    ]
+
+
+def _overview_lines(result: SourceResult, overview: CourtOverview, lang: Lang) -> list[Line]:
+    texts = TEXTS[lang]
+    since = next((fact.value for fact in result.facts if fact.key == "searched_from"), None)
+    lines = [f"{texts['fact.case_count']}: {overview.total}"]
+    if since:
+        lines.append(f"{texts['fact.searched_from']}: {format_date(date.fromisoformat(str(since)), lang)}")
+    lines += [f"{texts[f'overview.{group}']}: {getattr(overview, group)}" for group in _GROUPS]
+    if overview.categories:
+        counts = ", ".join(f"{name or texts['overview.no_category']} {cases}" for name, cases in overview.categories)
+        lines.append(f"{texts['overview.categories']}: {counts}")
+    return [Line(line) for line in lines]
+
+
+def _courts_partial(result: SourceResult, lang: Lang) -> list[str]:
+    return [TEXTS[lang]["details.courts_partial"]] if result.partial else []
+
+
+def overview_section(result: SourceResult, lang: Lang) -> Section:
+    texts = TEXTS[lang]
+    notes = [*_courts_partial(result, lang), texts["details.overview_note"]]
+    return Section(texts["details.overview"], _overview_lines(result, result.overview, lang), notes, pages(result))
+
+
+def suing_section(result: SourceResult, lang: Lang, most: int | None = None) -> Section:
+    """Who sues the company, at most so many of them."""
+    texts = TEXTS[lang]
+    overview = result.overview
+    listed = overview.suing[:most]
+    lines = []
+    for party in listed:
+        text = texts["suing.cases"].format(count=party.cases)
+        if party.latest:
+            text += f", {texts['suing.latest'].format(date=format_date(party.latest, lang))}"
+        lines.append(Line(text, party.name))
+    more = overview.suing_more + len(overview.suing) - len(listed)
+    if more:
+        lines.append(Line(texts["suing.more"].format(count=more)))
+    if not lines:
+        lines.append(Line(texts["report.no_flags.gaps" if result.partial else "report.no_flags"]))
+    notes = [*_courts_partial(result, lang), texts["details.suing_note"]]
+    return Section(texts["details.suing"], lines, notes, pages(result))
+
+
+def _role(role: str, lang: Lang) -> str:
+    return _ROLES.get(fold(role), role) if lang == "en" else role
+
+
+def people_section(result: SourceResult, lang: Lang) -> Section:
+    """The company's legal representatives, from the registry's file."""
+    texts = TEXTS[lang]
+    known = result.representatives
+    if known is None:
+        return Section(texts["details.people"], [Line(texts["details.not_in_report"])], [], [])
+    lines = [Line(_role(person.role, lang), person.name) for person in known.people]
+    if known.more:
+        lines.append(Line(texts["people.more"].format(count=known.more)))
+    if known.status in ("unavailable", "failed"):
+        lines.append(Line(texts[f"people.{known.status}"]))
+    elif known.status == "ok" and not lines:
+        lines.append(Line(texts["people.none"]))
+    notes = [texts["people.partial"]] if known.status == "partial" else []
+    if known.file_date:
+        notes.append(texts["people.file_date"].format(date=format_date(known.file_date, lang)))
+    return Section(texts["details.people"], lines, notes, pages(result))
+
+
+def sections(report: Report, lang: Lang) -> list[Section]:
+    """The details for the chat and the command line, but for the link to the list of tax debts."""
+    texts = TEXTS[lang]
+    results = {result.source: result for result in report.results}
+
+    def without(title: str, result: SourceResult, text: str) -> Section:
+        return Section(texts[title], [Line(text)], [], pages(result))
+
+    found = []
+    sheets = results["anaf_financials"]
+    rows = balance(sheets, lang)
+    if rows.years:
+        found.append(
+            Section(
+                texts["details.balance"],
+                _by_year(rows.years, rows.figures),
+                [f"{texts['figures.header']}."],
+                pages(sheets),
+            )
+        )
+        ratios = _by_year(rows.years, rows.ratios) or [Line(texts["ratio.none"])]
+        found.append(Section(texts["details.ratios"], ratios, [], pages(sheets)))
+    else:
+        line = source_line(sheets.source, status_of(sheets), lang)
+        found += [without(title, sheets, line) for title in ("details.balance", "details.ratios")]
+
+    cases = results["courts"]
+    if cases.overview:
+        overview = overview_section(cases, lang)
+        found.append(overview._replace(notes=[*overview.notes, *source_notes("courts", lang)]))
+        found.append(suing_section(cases, lang, _LISTED_PARTIES))
+    else:
+        # A report from before the overview has cases, but nothing about their parties.
+        line = texts["details.not_in_report"] if cases.status == "ok" else source_line("courts", cases.status, lang)
+        found += [without(title, cases, line) for title in ("details.overview", "details.suing")]
+    found.append(people_section(results["registry"], lang))
+    return found

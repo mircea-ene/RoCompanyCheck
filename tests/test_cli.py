@@ -7,7 +7,17 @@ from types import SimpleNamespace
 import asyncpg
 import httpx
 import pytest
-from facts import company, registry
+from facts import (
+    HEALTHY_YEAR,
+    MORE_FIGURES,
+    PERSON,
+    SUING,
+    company,
+    detailed_courts,
+    financials,
+    registry,
+    represented,
+)
 
 from company_check import cli
 from company_check.db import SchemaError
@@ -272,6 +282,21 @@ def test_check_prints_progress_and_the_report(check, capsys):
     for text in in_order:
         assert text in out[position:], text
         position = out.index(text, position)
+
+
+def test_check_prints_the_details_only_when_asked(check, capsys):
+    results = [detailed_courts(), registry((1048, "funcțiune")).model_copy(update={"representatives": represented()})]
+    results = [company(), financials({2025: HEALTHY_YEAR | MORE_FIGURES}), *results]
+    check["outcome"] = REPORT.model_copy(update={"results": results})
+    cli.main(["check", "14399840"])
+    assert SUING not in capsys.readouterr().out
+
+    cli.main(["check", "14399840", "--details"])
+
+    out = capsys.readouterr().out
+    for text in ("Cash: 101,500 (2025)", f"- {SUING}: cases: 2", f"- {PERSON}: administrator", "anaf.ro/restante"):
+        assert text in out
+    assert out.rstrip().endswith("verify before deciding.")
 
 
 def test_check_accepts_a_labelled_cui(check):

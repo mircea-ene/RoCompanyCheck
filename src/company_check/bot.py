@@ -344,7 +344,7 @@ class _Handlers:
                     if query.message:
                         text, keyboard = _start_message(lang)
                         await _replace(bot, query.message, [text], keyboard)
-                case "pdf" | "src" | "watch":
+                case "details" | "pdf" | "src" | "watch":
                     await self._with_report(query, bot, action, cui, lang, shown)
         except Exception as error:
             await self._failed(bot, user_id, lang, error)
@@ -381,6 +381,8 @@ class _Handlers:
                 inline_keyboard=[[messages.button(TEXTS[lang]["button.check_again"], "check", cui, lang)]]
             )
             await messages.send(bot, user_id, [TEXTS[lang]["bot.report_gone"]], keyboard)
+        elif action == "details":
+            await messages.send(bot, user_id, messages.details(report, lang))
         elif action == "src":
             await messages.send(bot, user_id, messages.sources_view(report, lang))
         elif action == "watch":

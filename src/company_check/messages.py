@@ -18,9 +18,10 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 
 from company_check.court_names import court_name
 from company_check.cui import InvalidCui, parse_cui
+from company_check.details import TAX_DEBTS_URL, sections
 from company_check.find import Found
 from company_check.models import Report
-from company_check.presentation import dates, day, no_flags, pages, source_line, source_notes, status_of
+from company_check.presentation import Page, dates, day, no_flags, pages, source_line, source_notes, status_of
 from company_check.texts import TEXTS, Lang, format_date, printable
 
 if TYPE_CHECKING:
@@ -38,7 +39,9 @@ _NUMBER = re.compile(r"\+?\d(?:[ ().\-]?\d){6,}")
 # What a mention, hashtag, cashtag, command, link or address hangs on.
 _TRIGGER = re.compile(r"([@#$/\\.:])(?=\S)")
 # The buttons that watch or stop watching also say which report they are under.
-_CALLBACK = re.compile(r"(?:(check|pdf|src|remove|lang)|(watch|unwatch)):([0-9]{1,10}):(ro|en)(?(2):([0-9]{1,17}))")
+_CALLBACK = re.compile(
+    r"(?:(check|details|pdf|src|remove|lang)|(watch|unwatch)):([0-9]{1,10}):(ro|en)(?(2):([0-9]{1,17}))"
+)
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _SEVERITY_MARKS = {"serious": "🔴", "warning": "🟠", "info": "🔵"}
 _ATTEMPTS = 3
@@ -100,14 +103,41 @@ def brief(report: Report, lang: Lang) -> list[str]:
     ]
 
 
+def _link(url: str) -> str:
+    return f'<a href="{html.escape(url)}">{html.escape(urlsplit(url).netloc)}</a>'
+
+
+def _page_lines(found: Sequence[Page], lang: Lang) -> list[str]:
+    return [f"{_link(page.url)}: {dates(page.retrieved_at, page.as_of, lang)}" for page in found]
+
+
 def sources_view(report: Report, lang: Lang) -> list[str]:
     lines = [*_company_lines(report), "", _heading(TEXTS[lang]["report.sources"])]
     for result in report.results:
         lines += ["", _heading(source_line(result.source, status_of(result), lang)), *source_notes(result.source, lang)]
-        for page in pages(result):
-            link = f'<a href="{html.escape(page.url)}">{html.escape(urlsplit(page.url).netloc)}</a>'
-            lines.append(f"{link}: {dates(page.retrieved_at, page.as_of, lang)}")
+        lines += _page_lines(pages(result), lang)
     return [*lines, "", TEXTS[lang]["report.disclaimer"]]
+
+
+def details(report: Report, lang: Lang) -> list[str]:
+    """The figures, ratios, court overview and people that the brief leaves out."""
+    texts = TEXTS[lang]
+    lines = _company_lines(report)
+    for section in sections(report, lang):
+        lines += ["", _heading(section.title)]
+        lines += [f"• {f'{code(line.name)}: ' if line.name else ''}{safe(line.text)}" for line in section.lines]
+        lines += [html.escape(note, quote=False) for note in section.notes]
+        lines += _page_lines(section.pages, lang)
+    return [
+        *lines,
+        "",
+        _heading(texts["details.taxes"]),
+        texts["details.taxes_note"],
+        _link(TAX_DEBTS_URL),
+        "",
+        texts["report.checked_on"].format(date=day(report.created_at, lang)),
+        texts["report.disclaimer"],
+    ]
 
 
 def _change_line(change: "Change", lang: Lang) -> str:
@@ -254,7 +284,11 @@ def report_keyboard(cui: int, lang: Lang, watched: bool, stamp: int) -> InlineKe
     watch = "unwatch" if watched else "watch"
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [button(texts["button.pdf"], "pdf", cui, lang), button(texts["button.sources"], "src", cui, lang)],
+            [
+                button(texts["button.details"], "details", cui, lang),
+                button(texts["button.pdf"], "pdf", cui, lang),
+                button(texts["button.sources"], "src", cui, lang),
+            ],
             [button(texts[f"button.{watch}"], watch, cui, lang, stamp)],
         ]
     )

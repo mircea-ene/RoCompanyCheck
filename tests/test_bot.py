@@ -295,8 +295,8 @@ async def test_a_check_shows_progress_then_the_brief(chat, text):
     assert "ANAF company status: checked" in edits[0].text
     assert "EXEMPLU SRL" in edits[-1].text and TEXTS["en"]["report.disclaimer"] in edits[-1].text
     assert edits[-1].reply_markup
-    pdf, sources_button, watch_button = chat.buttons()
-    assert (pdf, sources_button) == (f"pdf:{CUI}:en", f"src:{CUI}:en")
+    *others, watch_button = chat.buttons()
+    assert others == [f"details:{CUI}:en", f"pdf:{CUI}:en", f"src:{CUI}:en"]
     assert re.fullmatch(rf"watch:{CUI}:en:\d+", watch_button)
     assert_no_previews(chat.session.requests)
 
@@ -621,7 +621,27 @@ async def test_the_sources_button(chat):
     assert_no_previews(chat.session.requests)
 
 
-@pytest.mark.parametrize("action", ["pdf", "src", "watch"])
+@pytest.mark.parametrize(("lang", "title"), [("en", "Parties suing the company"), ("ro", "Părți care")])
+async def test_the_details_button(chat, sources, caplog, lang, title):
+    caplog.set_level(logging.DEBUG)
+    sources.results["courts"] = detailed_courts()
+    await chat.say(str(CUI))
+    assert SUING_PERSON not in chat.texts()[-1]
+    # The language is the button's, whatever the user's is now.
+    stored = await db.fetch_report(chat.deps.pool, CUI, "en")
+    await db.save_report(chat.deps.pool, CUI, lang, stored, chat.deps.now())
+    sources.calls.clear()
+
+    await chat.tap(f"details:{CUI}:{lang}")
+
+    text = "\n".join(chat.texts())
+    assert title in text and SUING_PERSON in text
+    assert not sources.calls
+    assert_no_previews(chat.session.requests)
+    assert SUING not in caplog.text and SUING_PERSON not in caplog.text
+
+
+@pytest.mark.parametrize("action", ["details", "pdf", "src", "watch"])
 async def test_a_report_that_is_no_longer_stored(chat, sources, action):
     await chat.tap(f"{action}:{CUI}:en:0" if action == "watch" else f"{action}:{CUI}:en")
 
@@ -640,6 +660,7 @@ async def broken(*args, **kwargs):
     [
         (f"pdf:{CUI}:en", app, "render_pdf"),
         (f"src:{CUI}:en", app, "load_latest"),
+        (f"details:{CUI}:en", app, "load_latest"),
         (f"watch:{CUI}:en:0", db, "save_watch"),
     ],
 )
