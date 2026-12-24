@@ -44,7 +44,7 @@ _TRIGGER = re.compile(r"([@#$/\\.:])(?=\S)")
 # in messages from an earlier version of the code, they do not say what.
 _SECTION = rf"(brief|{'|'.join(SECTIONS)})"
 _CALLBACK = re.compile(
-    r"(?:(check|details|pdf|src|remove|lang|report)|(watch|unwatch)|(open)):([0-9]{1,10}):(ro|en)"
+    r"(?:(check|pick|list|details|pdf|src|remove|lang|report)|(watch|unwatch)|(open)):([0-9]{1,10}):(ro|en)"
     rf"(?(2):([0-9]{{1,17}})(?::{_SECTION})?)(?(3):{_SECTION})"
 )
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -293,11 +293,18 @@ def _watch_button(cui: int, lang: Lang, watched: bool, stamp: int, section: str 
 
 
 def report_keyboard(
-    cui: int, lang: Lang, watched: bool, stamp: int, opened: str = "brief", offered: Collection[str] = SECTIONS
+    cui: int,
+    lang: Lang,
+    watched: bool,
+    stamp: int,
+    opened: str = "brief",
+    offered: Collection[str] = SECTIONS,
+    chosen: bool = False,
 ) -> InlineKeyboardMarkup:
     """The buttons under a report: for the sections `offered`, and for the open one in any case.
 
-    Each says what a tap is to show, so a second tap changes nothing.
+    Each says what a tap is to show, so a second tap changes nothing. `chosen`: the company was picked from a list,
+    which a button brings back.
     """
     texts = TEXTS[lang]
     sections = []
@@ -312,6 +319,8 @@ def report_keyboard(
     if opened != "brief":
         sections.append(button(texts["button.back"], "open", cui, lang, section="brief"))
     rows = [sections[start : start + 2] for start in range(0, len(sections), 2)]
+    if chosen:
+        rows.append([button(texts["button.list"], "list", cui, lang)])
     pdf = button(texts["button.pdf"], "pdf", cui, lang)
     return InlineKeyboardMarkup(inline_keyboard=[*rows, [pdf, _watch_button(cui, lang, watched, stamp, opened)]])
 
@@ -328,14 +337,14 @@ def alert_keyboard(cui: int, lang: Lang, watched: bool, stamp: int) -> InlineKey
 
 
 def found_keyboard(found: Found, lang: Lang) -> InlineKeyboardMarkup | None:
-    """A button for each company found, which starts its check."""
+    """A button for each company found, which puts its report in the place of the list."""
     rows = []
     for match in found.matches:
         parts = [printable(match.name)[:NAME_ON_BUTTON], str(match.cui), printable(match.reg_no)]
         # First, because a phone cuts the end of a long button.
         if match.struck_off:
             parts.insert(0, TEXTS[lang]["find.struck_off"])
-        rows.append([button(" · ".join(parts), "check", match.cui, lang)])
+        rows.append([button(" · ".join(parts), "pick", match.cui, lang)])
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 

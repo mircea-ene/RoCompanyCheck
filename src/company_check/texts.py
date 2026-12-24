@@ -268,6 +268,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "bot.action_failed": "That did not work. Try again later.",
         "bot.interrupted": "The check was interrupted because the bot is stopping. Ask again later.",
         "bot.report_gone": "The report is no longer stored.",
+        "bot.list_gone": "The list of companies is no longer available. Send the name again.",
         "bot.watching": "🔔 <b>Watching</b> CUI {cui}\nI check once a day and write only if something changes.",
         "bot.already_watching": "🔔 <b>You already watch</b> CUI {cui}",
         "bot.watching_incomplete": "Not fully checked for this company: {sources}. "
@@ -299,6 +300,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "button.people": "👥 Representatives",
         "button.sources": "🔗 Sources",
         "button.back": "◀ Back",
+        "button.list": "🔎 Choose another company",
         "button.pdf": "📄 PDF",
         "button.watch": "🔔 Watch",
         "button.unwatch": "🔕 Stop watching",
@@ -613,6 +615,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "bot.action_failed": "Nu a reușit. Încercați mai târziu.",
         "bot.interrupted": "Verificarea a fost întreruptă pentru că botul se oprește. Cereți din nou mai târziu.",
         "bot.report_gone": "Raportul nu mai este păstrat.",
+        "bot.list_gone": "Lista de companii nu mai este disponibilă. Trimiteți din nou numele.",
         "bot.watching": "🔔 <b>Urmăresc</b> CUI {cui}\nVerific o dată pe zi și scriu doar dacă se schimbă ceva.",
         "bot.already_watching": "🔔 <b>Urmăriți deja</b> CUI {cui}",
         "bot.watching_incomplete": "Neverificate complet pentru această companie: {sources}. "
@@ -646,6 +649,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "button.people": "👥 Reprezentanți",
         "button.sources": "🔗 Surse",
         "button.back": "◀ Înapoi",
+        "button.list": "🔎 Alege altă companie",
         "button.pdf": "📄 PDF",
         "button.watch": "🔔 Urmărește",
         "button.unwatch": "🔕 Nu mai urmări",

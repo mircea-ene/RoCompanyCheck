@@ -10,7 +10,7 @@ import logging
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from itertools import count
-from typing import Any
+from typing import Any, NamedTuple
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F
 from aiogram.client.session.middlewares.base import BaseRequestMiddleware
@@ -222,6 +222,17 @@ class _Progress:
             logger.info("progress could not be shown: %s", kind_of(error))
 
 
+class _Choices(NamedTuple):
+    """A list of companies found by name, as it was shown."""
+
+    text: str
+    keyboard: InlineKeyboardMarkup
+
+
+# What is open in a message that shows the list, and no report.
+_LIST = "list"
+
+
 class _Opened:
     """What is open in a message with a report. Changed only by who holds the lock, together with the message."""
 
@@ -231,6 +242,8 @@ class _Opened:
         self.section = ""
         # The number of the last tap on a section.
         self.last_tap = 0
+        # The list that the company was picked from in this message. Lost when the bot stops.
+        self.choices: _Choices | None = None
 
 
 class _Handlers:
@@ -289,42 +302,65 @@ class _Handlers:
             return
         await self.check(bot, user_id, cui, lang)
 
-    async def check(self, bot: Bot, user_id: int, cui: int, lang: Lang) -> None:
-        """Check a company for a user. In a private chat the chat's ID is the user's."""
+    async def check(
+        self, bot: Bot, user_id: int, cui: int, lang: Lang, listed: MaybeInaccessibleMessageUnion | None = None
+    ) -> None:
+        """Check a company for a user. In a private chat the chat's ID is the user's.
+
+        `listed`: the message with the list it was picked from, which the report replaces.
+        """
         if user_id in self.running:
             await messages.send(bot, user_id, [messages.notice(TEXTS[lang]["bot.busy"], "⏳")])
             return
         # Before the first await, so that a second request cannot slip in.
         self.running.add(user_id)
         try:
-            await self._check(bot, user_id, cui, lang)
+            await self._check(bot, user_id, cui, lang, listed)
         finally:
             self.running.discard(user_id)
 
-    async def _check(self, bot: Bot, user_id: int, cui: int, lang: Lang) -> None:
-        text = TEXTS[lang]["bot.checking"].format(cui=f"<code>{cui}</code>")
-        message = await messages.retrying(
+    async def _start_check(
+        self, bot: Bot, user_id: int, text: str, listed: MaybeInaccessibleMessageUnion | None
+    ) -> MaybeInaccessibleMessageUnion:
+        """Say that the check runs, in the place of the list if it can be changed. Return the message that says it."""
+        if listed:
+            try:
+                await messages.retrying(lambda: _edit(bot, listed, text))
+                return listed
+            except (TelegramBadRequest, TelegramNetworkError, TelegramServerError) as error:
+                logger.info("a list could not be replaced: %s", kind_of(error))
+        return await messages.retrying(
             lambda: bot.send_message(user_id, text, parse_mode="HTML", link_preview_options=messages.NO_PREVIEW)
         )
-        keyboard = None
+
+    async def _check(
+        self, bot: Bot, user_id: int, cui: int, lang: Lang, listed: MaybeInaccessibleMessageUnion | None
+    ) -> None:
+        choices = self._opened(listed).choices if listed else None
+        text = TEXTS[lang]["bot.checking"].format(cui=f"<code>{cui}</code>")
+        message = await self._start_check(bot, user_id, text, listed)
+        # If there is no report, the buttons of the list let the user try again or choose another company.
+        keyboard, section = choices and choices.keyboard, _LIST if choices else ""
         try:
             outcome = await build_report(cui, lang, self.deps, _Progress(bot, message, cui, lang))
             if isinstance(outcome, Report):
                 lines = views.view(outcome, "brief", lang)
                 watched = await db.is_watched(self.deps.pool, user_id, cui)
-                keyboard = views.keyboard(outcome, lang, watched)
+                keyboard = views.keyboard(outcome, lang, watched, chosen=choices is not None)
+                section = "brief"
             else:
                 lines = [messages.notice(TEXTS[lang][f"refusal.{outcome.reason}"])]
         except asyncio.CancelledError:
             # The bot is shutting down, and the request will not come again.
             interrupted = messages.notice(TEXTS[lang]["bot.interrupted"])
             with contextlib.suppress(Exception):
-                await asyncio.wait_for(_edit(bot, message, interrupted), _SHUTDOWN_SECONDS)
+                await asyncio.wait_for(_edit(bot, message, interrupted, keyboard), _SHUTDOWN_SECONDS)
             raise
         except Exception as error:
             logger.error("the check of %d failed: %s", cui, kind_of(error))
             lines = [messages.notice(TEXTS[lang]["bot.failed"])]
-        await _replace(bot, message, lines, keyboard)
+        shown = self._opened(await _replace(bot, message, lines, keyboard))
+        shown.section, shown.choices = section, choices
 
     async def watches(self, message: Message, bot: Bot, lang: Lang) -> None:
         try:
@@ -373,6 +409,10 @@ class _Handlers:
             match button.action:
                 case "check":
                     await self.check(bot, user_id, button.cui, lang)
+                case "pick":
+                    await self.check(bot, user_id, button.cui, lang, self._picked_from(query))
+                case "list":
+                    await self._show_list(query, bot, lang, arrival)
                 case "lang":
                     await db.save_lang(self.deps.pool, user_id, lang)
                     if query.message:
@@ -400,9 +440,40 @@ class _Handlers:
             self.opened.popitem(last=False)
         return opened
 
-    async def _keyboard(self, user_id: int, report: Report, lang: Lang, section: str = "brief") -> InlineKeyboardMarkup:
+    def _picked_from(self, query: CallbackQuery) -> MaybeInaccessibleMessageUnion | None:
+        """The message with the list, once the list is kept. None: it is too old for Telegram to say what it shows."""
+        message = query.message
+        if message is None:
+            return None
+        opened = self._opened(message)
+        if opened.choices is None:
+            keyboard = getattr(message, "reply_markup", None)
+            if keyboard is None or not any(
+                b.callback_data == query.data for row in keyboard.inline_keyboard for b in row
+            ):
+                return None
+            opened.choices = _Choices(message.html_text, keyboard)
+        return message
+
+    async def _show_list(self, query: CallbackQuery, bot: Bot, lang: Lang, arrival: int) -> None:
+        """Bring back the list that the company was picked from."""
+        opened = self._opened(query.message) if query.message else None
+        if opened is None or opened.choices is None:
+            await messages.send(bot, query.from_user.id, [messages.notice(TEXTS[lang]["bot.list_gone"], "ℹ️")])
+            return
+        opened.last_tap = max(opened.last_tap, arrival)
+        async with opened.lock:
+            if arrival != opened.last_tap:
+                return
+            choices = opened.choices
+            shown = self._opened(await _replace(bot, query.message, [choices.text], choices.keyboard))
+            shown.section, shown.choices = _LIST, choices
+
+    async def _keyboard(
+        self, user_id: int, report: Report, lang: Lang, section: str = "brief", chosen: bool = False
+    ) -> InlineKeyboardMarkup:
         watched = await db.is_watched(self.deps.pool, user_id, report.company.cui)
-        return views.keyboard(report, lang, watched, section)
+        return views.keyboard(report, lang, watched, section, chosen)
 
     async def _open(self, query: CallbackQuery, bot: Bot, button: Button, section: str, arrival: int) -> None:
         """Show a section, or the report itself, in the message with the button."""
@@ -433,12 +504,14 @@ class _Handlers:
             await self._say_gone(bot, user_id, button)
             return None
         lines = views.view(report, section, button.lang)
-        keyboard = await self._keyboard(user_id, report, button.lang, section)
+        choices = self._opened(message).choices if message else None
+        keyboard = await self._keyboard(user_id, report, button.lang, section, choices is not None)
         if message:
             shown = await _replace(bot, message, lines, keyboard)
         else:
             shown = await messages.send(bot, user_id, lines, keyboard)
-        self._opened(shown).section = section
+        opened = self._opened(shown)
+        opened.section, opened.choices = section, choices
         return shown
 
     async def _say_gone(self, bot: Bot, user_id: int, button: Button) -> None:
@@ -456,16 +529,19 @@ class _Handlers:
         opened = self._opened(message)
         try:
             async with opened.lock:
+                if opened.section == _LIST:
+                    return
+                chosen = opened.choices is not None
                 # The button may be from before the last tap on a section.
                 section = opened.section or button.section
                 report = await load_latest(self.deps.pool, cui, lang) if section else None
                 if report:
                     text = messages.split(views.view(report, section, lang))[0]
-                    await _edit(bot, message, text, await self._keyboard(user_id, report, lang, section))
+                    await _edit(bot, message, text, await self._keyboard(user_id, report, lang, section, chosen))
                     return
                 watched = await db.is_watched(self.deps.pool, user_id, cui)
                 if section:
-                    keyboard = messages.report_keyboard(cui, lang, watched, button.stamp, section)
+                    keyboard = messages.report_keyboard(cui, lang, watched, button.stamp, section, chosen=chosen)
                 else:
                     keyboard = messages.alert_keyboard(cui, lang, watched, button.stamp)
                 await self._set_keyboard(bot, message, keyboard)
@@ -543,7 +619,8 @@ class _Handlers:
         if query.message:
             opened = self._opened(query.message)
             async with opened.lock:
-                if section := opened.section or button.section:
+                section = opened.section or button.section
+                if section and section != _LIST:
                     return await self._show(bot, user_id, query.message, button, section)
         return await self._show(bot, user_id, None, button, "brief")
 

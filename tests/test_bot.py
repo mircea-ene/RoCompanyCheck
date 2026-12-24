@@ -524,12 +524,12 @@ async def test_one_similar_company_is_confirmed_with_a_tap(chat, sources):
     (text,) = chat.texts()
     assert said("find.one", icon="🔎") in text and "ZARVON TRANS SRL" in text and "3 December 2026" in text
     assert "ONRC" in text and "CC BY 4.0" in text
-    assert chat.buttons() == [f"check:{CUI}:en"]
+    assert chat.buttons() == [f"pick:{CUI}:en"]
     assert not sources.calls and await chat.stored() == 0
 
     # Also after a restart.
     chat.dispatcher = app.create_dispatcher(chat.deps)
-    await chat.tap(f"check:{CUI}:en")
+    await chat.tap(f"pick:{CUI}:en")
 
     assert "EXEMPLU SRL" in chat.texts()[-1]
     assert await chat.deps.pool.fetchval("SELECT used FROM daily_checks") == 1
@@ -541,7 +541,7 @@ async def test_another_legal_form_than_typed_is_confirmed_with_a_tap(chat, sourc
     await chat.say("Zarvon S.A.")
 
     assert "ZARVON SRL" in chat.texts()[0]
-    assert chat.buttons() == [f"check:{CUI}:en"]
+    assert chat.buttons() == [f"pick:{CUI}:en"]
     assert not sources.calls
 
 
@@ -557,7 +557,7 @@ async def test_two_companies_are_a_choice_even_if_one_has_the_very_name(chat, so
         f"ZARVON SRL · {CUI} · J40/{CUI}/2000",
         "radiată · ZARVON TRANS SRL · 1590082 · J40/1590082/2000",
     ]
-    assert chat.buttons() == [f"check:{CUI}:ro", "check:1590082:ro"]
+    assert chat.buttons() == [f"pick:{CUI}:ro", "pick:1590082:ro"]
     assert not sources.calls
 
 
@@ -619,6 +619,130 @@ async def test_the_text_searched_for_is_not_logged(chat, caplog):
     await chat.say("secret words")
 
     assert not re.search("zarvon|secret", caplog.text, re.IGNORECASE)
+
+
+# --- Choosing from a list ---
+
+LISTED = 66
+
+
+def same_buttons(request, other) -> bool:
+    # Not the objects: aiogram also compares which bot they belong to.
+    return request.reply_markup.model_dump() == other.reply_markup.model_dump()
+
+
+async def listed(chat):
+    """Search for a name that two companies have, and return the message with the list."""
+    await add_company(chat, CUI, "ZARVON SRL")
+    await add_company(chat, 1590082, "ZARVON TRANS SRL")
+    (reply,) = await chat.say("zarvon")
+    return reply
+
+
+async def pick(chat, reply, cui=CUI, message_id=LISTED):
+    return await chat.tap(f"pick:{cui}:en", keyboard=reply.reply_markup, message_id=message_id)
+
+
+async def test_the_report_takes_the_place_of_the_list_and_a_button_brings_it_back(chat, sources):
+    reply = await listed(chat)
+
+    # Also if the bot was restarted since the search.
+    chat.dispatcher = app.create_dispatcher(chat.deps)
+    await pick(chat, reply)
+
+    assert not chat.session.of(SendMessage)
+    assert {edit.message_id for edit in chat.session.of(EditMessageText)} == {LISTED}
+    assert state(chat) == ("brief", "brief") and f"list:{CUI}:en" in chat.buttons()
+
+    # The button stays while sections open and the company is watched.
+    await chat.tap(f"open:{CUI}:en:finances", message_id=LISTED)
+    assert state(chat) == ("finances", "finances") and f"list:{CUI}:en" in chat.buttons()
+    await chat.tap(stamped(chat, "watch"), message_id=LISTED)
+    assert f"list:{CUI}:en" in chat.buttons()
+
+    await chat.tap(f"list:{CUI}:en", message_id=LISTED)
+    (edit,) = chat.session.of(EditMessageText)
+    # The fake message says "shown" where the real one has the text of the list.
+    assert (edit.message_id, edit.text) == (LISTED, "shown") and same_buttons(edit, reply)
+    assert not chat.session.of(SendMessage)
+
+    # Another company from the same list.
+    sources.calls.clear()
+    await pick(chat, reply, 1590082)
+    assert ("anaf_company", 1590082) in sources.calls and "list:1590082:en" in chat.buttons()
+
+
+async def test_a_list_that_cannot_be_changed_stays_and_the_report_is_sent(chat):
+    reply = await listed(chat)
+    chat.session.fail = lambda method: (
+        TelegramBadRequest(method, "Bad Request: message can't be edited")
+        if isinstance(method, EditMessageText) and method.message_id == LISTED
+        else None
+    )
+
+    await pick(chat, reply)
+
+    assert len(chat.session.of(SendMessage)) == 1 and state(chat) == ("brief", "brief")
+
+
+async def test_a_check_without_a_report_keeps_the_choices(chat, monkeypatch):
+    reply = await listed(chat)
+
+    async def build_report(*args, **kwargs):
+        raise OSError
+
+    with monkeypatch.context() as broken_check:
+        broken_check.setattr(app, "build_report", build_report)
+        await pick(chat, reply)
+    assert chat.texts()[-1] == said("bot.failed")
+    assert same_buttons(chat.session.requests[-1], reply)
+
+    await pick(chat, reply)
+    assert state(chat) == ("brief", "brief")
+    # The list is the first one, not the message about the failure.
+    await chat.tap(f"list:{CUI}:en", message_id=LISTED)
+    assert chat.texts() == ["shown"]
+
+
+async def test_a_list_that_is_lost_is_said(chat):
+    await pick(chat, await listed(chat))
+    chat.dispatcher = app.create_dispatcher(chat.deps)
+
+    await chat.tap(f"list:{CUI}:en", message_id=LISTED)
+
+    assert chat.texts() == [said("bot.list_gone", icon="ℹ️")]
+
+
+async def test_a_running_check_leaves_the_list_alone(chat, sources):
+    reply = await listed(chat)
+    release = asyncio.Event()
+    sources.behaviour["courts"] = release.wait
+    first = asyncio.create_task(chat.dispatcher.feed_update(chat.bot, message(USER, str(CUI))))
+    await until(lambda: "courts" in sources.called())
+    try:
+        await pick(chat, reply, 1590082)
+        assert said("bot.busy", icon="⏳") in chat.texts()
+        assert LISTED not in {edit.message_id for edit in chat.session.of(EditMessageText)}
+    finally:
+        release.set()
+    await first
+
+
+async def test_a_late_refresh_does_not_cover_the_list(chat):
+    """The watch button was tapped just before the list came back."""
+    await pick(chat, await listed(chat))
+    watch = stamped(chat, "watch")
+    await chat.tap(f"list:{CUI}:en", message_id=LISTED)
+
+    await chat.tap(watch, message_id=LISTED)
+
+    assert not chat.session.of(EditMessageText)
+    assert await db.is_watched(chat.deps.pool, USER, CUI)
+
+
+async def test_a_company_that_was_not_picked_has_no_list(chat):
+    await chat.say(str(CUI))
+    assert not [data for data in chat.buttons() if data.startswith("list:")]
 
 
 # --- Buttons ---

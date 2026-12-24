@@ -87,9 +87,11 @@ def view(report: Report, section: str, lang: Lang) -> list[str]:
     return body
 
 
-def keyboard(report: Report, lang: Lang, watched: bool, opened: str = "brief") -> InlineKeyboardMarkup:
+def keyboard(
+    report: Report, lang: Lang, watched: bool, opened: str = "brief", chosen: bool = False
+) -> InlineKeyboardMarkup:
     """The buttons under a message with this report."""
-    return report_keyboard(report.company.cui, lang, watched, stamp(report), opened, _offered(report))
+    return report_keyboard(report.company.cui, lang, watched, stamp(report), opened, _offered(report), chosen)
 
 
 def _offered(report: Report) -> list[str]:

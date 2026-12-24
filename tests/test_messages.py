@@ -53,6 +53,8 @@ def test_callback_data_is_short_and_checked():
 
     parse = messages.parse_callback
     assert parse("pdf:14399840:en") == ("pdf", 14399840, "en", 0, "")
+    assert parse("pick:14399840:en") == ("pick", 14399840, "en", 0, "")
+    assert parse("list:14399840:en") == ("list", 14399840, "en", 0, "")
     assert parse("lang:0:ro") == ("lang", 0, "ro", 0, "")
     assert parse("open:14399840:en:courts") == ("open", 14399840, "en", 0, "courts")
     assert parse("open:14399840:en:brief") == ("open", 14399840, "en", 0, "brief")
@@ -147,7 +149,7 @@ def test_found_companies_with_hostile_names(lang):
     assert "<a" not in "\n".join(lines) and "\x1b" not in "\n".join(lines) and "\u202e" not in "\n".join(lines)
     assert TEXTS[lang]["find.struck_off"] in lines[-3] and TEXTS[lang]["find.struck_off"] not in lines[-4]
     for (button,), match in zip(messages.found_keyboard(found, lang).inline_keyboard, matches, strict=True):
-        assert messages.parse_callback(button.callback_data)[:3] == ("check", CUI, lang)
+        assert messages.parse_callback(button.callback_data)[:3] == ("pick", CUI, lang)
         assert len(button.text) <= 100 and "\x1b" not in button.text and "\u202e" not in button.text
         assert str(CUI) in button.text and match.reg_no in button.text
 
@@ -188,6 +190,10 @@ def test_the_buttons_under_a_report(lang):
         [suing, people],
         [sources, texts["button.back"]],
         [texts["button.pdf"], texts["button.unwatch"]],
+    ]
+    assert labels(watched=False, chosen=True)[-2:] == [
+        [texts["button.list"]],
+        [texts["button.pdf"], texts["button.watch"]],
     ]
 
 
