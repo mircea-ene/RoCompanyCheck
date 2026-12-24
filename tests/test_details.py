@@ -431,7 +431,21 @@ def test_contracts_that_were_not_checked_or_are_not_in_the_report(lang):
         ):
             assert squashed(f"{name}: {said}") in pdf_text(report, lang)
             assert f"- {name}: {said}\n" in cli._report_text(report, lang, details=False)
+    # The quarters that are missing: also in the short form, and only once in the PDF.
+    missing = texts["contracts.missing"].format(quarters="Q3 2026" if lang == "en" else "trim. III 2026")
+    assert f"\n  {missing}\n" in cli._report_text(partly, lang, details=False)
+    assert pdf_text(partly, lang).count(squashed(missing)) == 1
     # The date of the files.
     assert texts["report.file_date"].format(date="23.12.2026" if lang == "ro" else "23 December 2026") in (
         cli._report_text(partly, lang, details=False)
     )
+
+
+def test_an_amount_in_another_currency_is_never_shown_as_lei():
+    old = make()
+    seap = won(newest=[award(value=1_500, currency="EUR"), award(value=1_600, currency="")])
+    lines = section(old.model_copy(update={"results": [*old.results, seap]}), "section.contracts")
+
+    assert "COMUNA EXEMPLU: 3 February 2026 · 1,500 EUR" in lines
+    assert "COMUNA EXEMPLU: 3 February 2026 · 1,600" in lines
+    assert not any("lei" in line for line in lines)

@@ -980,6 +980,31 @@ def test_a_count_that_is_only_a_minimum_says_so():
     assert "More, not listed here: at least 230\n" in text
 
 
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_notices_that_could_not_be_matched_are_told(lang):
+    texts = TEXTS[lang]
+    unmatched = texts["tenders.unmatched"].format(count=2)
+    listed = tenders(contracts=2, more=True, unmatched=2, newest=[eu_award(1), eu_award(2)])
+    text = read(make(ted=listed, lang=lang), "contracts", lang)
+    # All that are certain are there, so nothing is said to be missing from the list.
+    total = texts["tenders.total"].format(count=texts["awards.at_least"].format(count=2))
+    assert f"{total}\n⚠️ {unmatched}\n{texts['awards.newest']}\n" in text
+    assert texts["awards.more"].partition("{")[0] not in text
+
+    alone = make(ted=tenders(partial=True, more=True, unmatched=2), lang=lang)
+    text = read(alone, "contracts", lang)
+    assert f"{texts['tenders.none.unmatched']}\n⚠️ {unmatched}\n" in text
+    assert texts["tenders.none"] not in text and texts["tenders.none.gaps"] not in text
+    assert texts["gaps.partial"].format(sources=texts["source.tenders"]) in read(alone, "brief", lang)
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_sources_name_the_quarters_that_are_missing(lang):
+    said = TEXTS[lang]["contracts.missing"].format(quarters="Q1 2025" if lang == "en" else "trim. I 2025")
+    assert f"\n⚠️ {said}\n" in read(make(seap=contracts(("2025-Q1",)), lang=lang), "sources", lang)
+    assert "2025" not in read(make(seap=contracts(), lang=lang), "sources", lang)
+
+
 def test_the_chat_lists_fewer_contracts_when_they_do_not_fit():
     long = "INSTITUȚIA EXEMPLU " * 8
     seap = won(contracts=300, newest=[award(buyer=long)] * 10)

@@ -41,6 +41,7 @@ from company_check.presentation import (
     BUCHAREST,
     Page,
     day,
+    missing_quarters,
     not_in_report,
     pages,
     result_notes,
@@ -548,6 +549,7 @@ def _sources(report: Report, lang: Lang) -> list[str]:
             lines += [f"⚠️ {note}" for note in result_notes(report, result, lang)]
         elif result.status != "failed" and (notes := result_notes(report, result, lang)):
             lines.append(" ".join(notes))
+        lines += [f"⚠️ {text}" for text in missing_quarters(result, lang)]
         lines += _origin(pages(result), lang, dated=result.source == "registry")
     for name, text in not_in_report(report, lang):
         lines += ["", f"<b>{name}:</b> {text}"]

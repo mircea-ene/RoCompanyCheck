@@ -227,11 +227,15 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "tenders.total": "Award notices with the company as a winner: {count}",
         "tenders.none": "No award notice with this CUI as a winner.",
         "tenders.none.gaps": "No award notice with this CUI as a winner in what could be checked.",
+        "tenders.none.unmatched": "No award notice could be matched to the company with certainty.",
+        "tenders.unmatched": "Notices that may be about the company, but could not be matched with certainty: {count}. "
+        "They are not counted or listed.",
         "tenders.overlap_note": "TED is the EU's journal of large public tenders. The same contract can be here and "
         "among the public contracts in SEAP.",
         "tenders.values_note": "A notice is about a whole tender, which can have several winners and several notices, "
         "so no value is shown.",
-        "tenders.match_note": "Notices from before the end of 2023 usually lack the winner's CUI and are not found.",
+        "tenders.match_note": "Older notices, mostly from before the end of 2023, may lack the winner's CUI and may "
+        "then not be found.",
         "awards.at_least": "at least {count}",
         "awards.newest": "Newest first:",
         "awards.more": "More, not listed here: {count}",
@@ -623,12 +627,15 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "tenders.total": "Anunțuri de atribuire cu compania printre câștigători: {count}",
         "tenders.none": "Niciun anunț de atribuire cu acest CUI printre câștigători.",
         "tenders.none.gaps": "Niciun anunț de atribuire cu acest CUI printre câștigători, în ce s-a putut verifica.",
+        "tenders.none.unmatched": "Niciun anunț de atribuire nu a putut fi asociat cu certitudine companiei.",
+        "tenders.unmatched": "Anunțuri care pot fi despre companie, dar nu au putut fi asociate cu certitudine: "
+        "{count}. Ele nu sunt numărate și nici afișate.",
         "tenders.overlap_note": "TED este jurnalul UE pentru licitațiile publice mari. Același contract poate apărea "
         "și aici, și printre contractele publice din SEAP.",
         "tenders.values_note": "Un anunț privește o licitație întreagă, care poate avea mai mulți câștigători și mai "
         "multe anunțuri, deci nu este arătată nicio valoare.",
-        "tenders.match_note": "Anunțurile dinainte de sfârșitul anului 2023 de obicei nu "
-        "conțin CUI-ul câștigătorului și nu sunt găsite.",
+        "tenders.match_note": "Anunțurile mai vechi, mai ales cele dinainte de sfârșitul anului 2023, pot să nu "
+        "conțină CUI-ul câștigătorului și atunci pot să nu fie găsite.",
         "awards.at_least": "cel puțin {count}",
         "awards.newest": "Cele mai noi întâi:",
         "awards.more": "Altele, care nu apar aici: {count}",

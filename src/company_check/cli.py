@@ -20,6 +20,7 @@ from company_check.models import Report, SourceResult
 from company_check.presentation import (
     dates,
     identifiers,
+    missing_quarters,
     no_flags,
     not_in_report,
     old_registry,
@@ -82,6 +83,7 @@ def _source_lines(report: Report, result: SourceResult, lang: Lang) -> list[str]
         links.append(f"  {page.url} ({dates(page.retrieved_at, as_of, lang)})")
     noted = result.source in ("registry", "vies")
     notes = [f"  {note}" for note in result_notes(report, result, lang)] if noted else []
+    notes += [f"  {text}" for text in missing_quarters(result, lang)]
     return [f"- {source_line(result.source, status_of(result), lang)}", *links, *notes]
 
 

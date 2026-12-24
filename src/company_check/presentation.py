@@ -6,7 +6,7 @@ from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from company_check.models import SOURCES, Company, Fact, Report, SourceResult
-from company_check.texts import TEXTS, Lang, format_date
+from company_check.texts import TEXTS, Lang, format_date, format_quarter
 
 BUCHAREST = ZoneInfo("Europe/Bucharest")
 # The registry's file comes out about monthly, so older data means that something is wrong.
@@ -140,3 +140,11 @@ def result_notes(report: Report, result: SourceResult, lang: Lang) -> list[str]:
     if any(fact.id == "vies.valid" and fact.value is False for fact in result.facts):
         return [TEXTS[lang]["vies.invalid"]]
     return source_notes(result.source, lang)
+
+
+def missing_quarters(result: SourceResult, lang: Lang) -> list[str]:
+    """That quarters of public contracts are missing, if they are, and which."""
+    if not result.awards or not result.awards.missing:
+        return []
+    quarters = ", ".join(format_quarter(quarter, lang) for quarter in result.awards.missing)
+    return [TEXTS[lang]["contracts.missing"].format(quarters=quarters)]

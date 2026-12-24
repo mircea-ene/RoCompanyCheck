@@ -22,8 +22,13 @@ _TIMEOUT_SECONDS = 20
 _LIMIT = 250
 _FIELDS = ["publication-number", "publication-date", "buyer-name", "winner-identifier", "winner-country"]
 _ROMANIA = "ROU"
-# A number without letters before it, or with those of Romania.
-_MAY_BE_ROMANIAN = re.compile(r"\s*(?:RO?)?[^A-Z0-9]*[0-9]", re.IGNORECASE)
+# A whole identifier: a number, perhaps with letters that name a country before it.
+_NUMBER = re.compile(r"\s*([A-Z]{0,2})[\s.:-]*([0-9]+)[\s.,;]*", re.IGNORECASE)
+_ROMANIAN_PREFIXES = ("RO", "R")
+# Those of VAT numbers of other countries. Other letters, such as NR, do not say where a company is from.
+_FOREIGN_PREFIXES = frozenset(
+    "AT BE BG CH CY CZ DE DK EE EL ES FI FR GB GR HR HU IE IT LT LU LV MT NL NO PL PT SE SI SK XI".split()
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +40,8 @@ class _Notice(BaseModel):
     # Lists of names by language. One in another form must not cost the whole answer.
     buyers: Any = Field(None, alias="buyer-name")
     # One entry for each winner, usually in the same order, but a winner can lack one of the two.
-    identifiers: list[str] = Field([], alias="winner-identifier")
-    countries: list[str] = Field([], alias="winner-country")
+    identifiers: list[str | None] | None = Field(None, alias="winner-identifier")
+    countries: list[str | None] | None = Field(None, alias="winner-country")
 
 
 class _Answer(BaseModel):
@@ -45,14 +50,30 @@ class _Answer(BaseModel):
     timedOut: bool = False
 
 
-def _is_company(notice: _Notice, cui: int) -> bool:
-    """Whether the number that was found can be the company's. No: it clearly belongs to a winner from elsewhere."""
-    places = [place for place, written in enumerate(notice.identifiers) if re.sub(r"[^0-9]", "", written) == str(cui)]
-    if not places:
-        return True
-    if len(notice.identifiers) == len(notice.countries):
-        return any(notice.countries[place] == _ROMANIA for place in places)
-    return any(_MAY_BE_ROMANIAN.match(notice.identifiers[place]) for place in places)
+def _is_company(notice: _Notice, cui: int) -> bool | None:
+    """Whether the company is a winner in this notice. None: it cannot be told.
+
+    The search does not tell: the number and the country it asks for can be those of two winners of one notice.
+    """
+    identifiers, countries = notice.identifiers, notice.countries
+    if identifiers is None or countries is None or None in identifiers or None in countries:
+        return None
+    # Whose country is whose is only known if there is one for each winner.
+    paired = len(identifiers) == len(countries)
+    only_romanian = bool(countries) and set(countries) == {_ROMANIA}
+    foreign = []
+    for place, written in enumerate(identifiers):
+        if not re.search(rf"(?<![0-9]){cui}(?![0-9])", written):
+            continue
+        whole = _NUMBER.fullmatch(written)
+        prefix = whole[1].upper() if whole else ""
+        if paired and countries[place] != _ROMANIA:
+            foreign.append(True)
+        elif whole and (prefix in _ROMANIAN_PREFIXES or (not prefix and (paired or only_romanian))):
+            return True
+        else:
+            foreign.append(not paired and prefix in _FOREIGN_PREFIXES)
+    return False if foreign and all(foreign) else None
 
 
 def _buyer(names: Any) -> str:
@@ -83,13 +104,15 @@ async def fetch_tenders(client: httpx.AsyncClient, cui: int) -> SourceResult:
         )
         if not answer.notices and (answer.totalNoticeCount or answer.timedOut):
             raise ValueError("TED did not give the notices it found")
-        found = [_award(notice) for notice in answer.notices if _is_company(notice, cui)]
+        certain = [_is_company(notice, cui) for notice in answer.notices]
+        found = [_award(notice) for notice, own in zip(answer.notices, certain, strict=True) if own]
     except (httpx.HTTPError, ValueError) as error:
         log_failure(logger, _SOURCE, error)
         return SourceResult(source=_SOURCE, status="failed", facts=[])
 
     # The number of all notices would include those of other companies, so it is not used as a count.
-    more = answer.timedOut or answer.totalNoticeCount > len(answer.notices)
+    unmatched = certain.count(None)
+    more = answer.timedOut or answer.totalNoticeCount > len(answer.notices) or unmatched > 0
     now = datetime.now(UTC)
     return SourceResult(
         source=_SOURCE,
@@ -103,9 +126,11 @@ async def fetch_tenders(client: httpx.AsyncClient, cui: int) -> SourceResult:
             contracts=len(found),
             frameworks=0,
             call_offs=0,
+            # Not shown: one buyer can be written in several ways.
             buyers=len({fold(award.buyer) for award in found if award.buyer}),
             newest=sorted(found, key=lambda award: award.signed, reverse=True)[:NEWEST_AWARDS],
             since="",
             more=more,
+            unmatched=unmatched,
         ),
     )

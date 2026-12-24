@@ -113,6 +113,7 @@ class Award(NamedTuple):
     # For the whole contract, also when several companies share it. Never to be added up: the same value is repeated
     # across lots, partners, framework agreements and the contracts under them.
     value: int | None
+    # "RON" in SEAP, shown as lei. Empty for a notice, which has no value.
     currency: str
     # "contract", "framework", "call_off" for a contract under a framework agreement, or "notice".
     kind: str
@@ -137,6 +138,8 @@ class Awards(_Frozen):
     missing: list[str] = []
     # There are more than were counted.
     more: bool = False
+    # TED only: notices that may name the company, but not certainly. They are not counted above.
+    unmatched: int = 0
 
     @property
     def total(self) -> int:

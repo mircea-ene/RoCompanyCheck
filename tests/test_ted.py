@@ -94,26 +94,87 @@ async def test_at_most_ten_are_listed():
     assert (result.awards.contracts, len(result.awards.newest), result.awards.more) == (30, 10, False)
 
 
+def listed(identifiers, countries) -> dict:
+    return notice(**{"winner-identifier": identifiers, "winner-country": countries})
+
+
 @pytest.mark.parametrize(
-    ("changed", "kept"),
+    ("identifiers", "countries"),
     [
-        ({}, True),
-        ({"winners": (("PL123", "POL"), (f"RO {CUI}", "ROU"))}, True),
-        ({"winners": ((f"ro{CUI}", "ROU"), (str(CUI), "EST"))}, True),
-        # The number is that of a winner from elsewhere, and the Romanian winner is another company.
-        ({"winners": ((str(CUI), "EST"), ("RO1590082", "ROU"))}, False),
-        ({"winners": (("1590082", "ROU"), (f"RO{CUI}", "POL"))}, False),
-        # Which country is whose cannot be told.
-        ({"winners": ((str(CUI), "EST"),), "winner-country": ["EST", "ROU"]}, True),
-        ({"winner-country": []}, True),
-        ({"winner-identifier": [f"PL {CUI}", "1590082"], "winner-country": ["ROU"]}, False),
-        ({"winner-identifier": []}, True),
+        (["PL123", f"RO {CUI}"], ["POL", "ROU"]),
+        ([f"ro{CUI}", str(CUI)], ["ROU", "EST"]),
+        ([f" r  {CUI} ", "1590082"], ["ROU", "ROU"]),
+        # Which country is whose cannot be told, but the number is written as a Romanian one.
+        ([f"RO {CUI}"], ["EST", "ROU"]),
+        ([f"Ro{CUI}"], []),
+        # No winner is from elsewhere.
+        ([str(CUI), "1590082"], ["ROU"]),
     ],
 )
-async def test_a_number_of_another_country_is_not_the_company(changed, kept):
-    result, _ = await fetch(answer(notice(**changed)))
+async def test_a_notice_that_is_certainly_the_companys_is_counted(identifiers, countries):
+    result, _ = await fetch(answer(listed(identifiers, countries)))
 
-    assert (result.status, result.partial, result.awards.contracts) == ("ok" if kept else "not_found", False, int(kept))
+    awards = result.awards
+    assert (result.status, result.partial, awards.contracts, awards.more, awards.unmatched) == (
+        "ok",
+        False,
+        1,
+        False,
+        0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("identifiers", "countries"),
+    [
+        # The number is that of a winner from elsewhere, and the Romanian winner is another company.
+        ([str(CUI), "RO1590082"], ["EST", "ROU"]),
+        (["1590082", f"RO{CUI}"], ["ROU", "POL"]),
+        ([f"HRB 77 {CUI}", "1590082"], ["DEU", "ROU"]),
+        ([f"PL {CUI}", "1590082"], ["ROU"]),
+    ],
+)
+async def test_a_notice_that_clearly_belongs_to_someone_else_is_dropped(identifiers, countries):
+    result, _ = await fetch(answer(listed(identifiers, countries)))
+
+    awards = result.awards
+    assert (result.status, result.partial, awards.contracts, awards.more) == ("not_found", False, 0, False)
+    assert awards.unmatched == 0
+
+
+@pytest.mark.parametrize(
+    ("identifiers", "countries"),
+    [
+        ([str(CUI)], ["EST", "ROU"]),
+        ([str(CUI), "1590082"], ["EST", "ROU", "ROU"]),
+        ([str(CUI)], []),
+        # The search found it, but the number is not there, or only as a part of something else.
+        (["1590082"], ["ROU"]),
+        ([], ["ROU"]),
+        ([f"J40/{CUI}"], ["ROU"]),
+        ([f"HRB 77 {CUI}"], ["DEU", "ROU"]),
+        # Two answers in one.
+        ([f"PL{CUI}"], ["ROU"]),
+        # Something is missing.
+        (None, ["ROU"]),
+        ([str(CUI)], None),
+        ([str(CUI), None], ["ROU", "ROU"]),
+        ([f"RO{CUI}", "1590082"], ["ROU", None]),
+    ],
+)
+async def test_a_notice_that_cannot_be_decided_is_not_counted_but_told(identifiers, countries):
+    unclear = listed(identifiers, countries)
+
+    result, _ = await fetch(answer(unclear))
+    awards = result.awards
+    assert (result.status, result.partial, awards.contracts, awards.newest) == ("not_found", True, 0, [])
+    assert (awards.more, awards.unmatched) == (True, 1)
+
+    # It costs the others nothing.
+    result, _ = await fetch(answer(unclear, notice(2)))
+    awards = result.awards
+    assert (result.status, result.partial, awards.contracts, len(awards.newest)) == ("ok", False, 1, 1)
+    assert (awards.more, awards.unmatched) == (True, 1)
 
 
 async def test_more_notices_than_one_answer_has_make_the_count_a_minimum():
