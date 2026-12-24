@@ -1215,6 +1215,24 @@ async def test_a_party_can_be_a_creditor_and_sue():
     assert result.overview.suing == result.overview.creditors == both
 
 
+async def test_creditors_come_only_from_records_with_the_company_as_the_debtor():
+    """Two courts can use one old number for cases that have nothing to do with each other."""
+    result, _ = await fetch(
+        answer(
+            at("Fond", "Debitor", number="1/1", category="Faliment", others=[("BETA SRL", "Creditor")]),
+            at(
+                "Fond",
+                "Intervenient",
+                number="1/1",
+                court="TribunalulIASI",
+                category="Faliment",
+                others=[("GAMA SRL", "Creditor"), ("DELTA SRL", "Debitor")],
+            ),
+        )
+    )
+    assert [party.name for party in result.overview.creditors] == ["BETA SRL"]
+
+
 async def test_a_creditor_that_enforces_a_debt_sues():
     result, _ = await fetch(answer(at("Fond", "Debitor", others=[("BETA SRL", "Creditor")])))
     assert [party.name for party in result.overview.suing] == ["BETA SRL"]

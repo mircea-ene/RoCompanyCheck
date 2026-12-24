@@ -203,9 +203,14 @@ def test_what_is_missing_from_a_list_is_counted(title, kind):
     assert TEXTS["en"]["report.no_flags"] not in empty
 
 
-def test_nobody_sues_besides_the_creditors():
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_nobody_sues_besides_the_creditors(lang):
     cases = detailed_courts(suing=[], against=0)
-    assert section(make(cases=cases), "details.suing")[0] == TEXTS["en"]["suing.only_insolvency"]
+    assert section(make(cases=cases), "details.suing", lang)[0] == TEXTS[lang]["suing.only_insolvency"]
+    # Of courts that were checked only in part, nobody can say that.
+    partial = cases.model_copy(update={"partial": True})
+    said = section(make(cases=partial), "details.suing", lang)[0]
+    assert said.startswith("None in what could be checked, besides" if lang == "en" else "Niciuna în ce s-a putut")
 
 
 def test_a_report_from_before_the_list_of_creditors():

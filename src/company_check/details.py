@@ -187,7 +187,7 @@ def suing_section(result: SourceResult, lang: Lang, most: int | None = None) -> 
     if result.overview.creditors is None:
         none = "details.not_in_report"
     elif result.overview.creditors:
-        none = "suing.only_insolvency"
+        none = "suing.only_insolvency.gaps" if result.partial else "suing.only_insolvency"
     else:
         none = "report.no_flags.gaps" if result.partial else "report.no_flags"
     return _parties_section(result, lang, "suing", most, none)

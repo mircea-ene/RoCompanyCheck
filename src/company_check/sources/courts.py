@@ -529,12 +529,20 @@ def _claiming(
     suing_unnamed = creditors_unnamed = 0
     for case in [*against, *own]:
         is_own = case.own_insolvency
-        claimants = [party for record in by_number[case.number] for party in record.claimants]
+        records = by_number[case.number]
+        claimants = [party for record in records for party in record.claimants]
         # An owner may sue the company that bears the owner's name. In an insolvency it is more likely the company.
         sues = [
             (case, party, not party.unclear or (party.formless and not is_own)) for party in claimants if party.sues
         ]
-        owed = [(case, party, not party.unclear) for party in claimants if party.creditor and is_own]
+        # Another court can use the same old number for an insolvency that is not the company's.
+        owed = [
+            (case, party, not party.unclear)
+            for record in records
+            if is_own and any(map(_is_debtor, record.roles))
+            for party in record.claimants
+            if party.creditor
+        ]
         suing += sues
         creditors += owed
         named_owed = any(named for *_, named in owed)

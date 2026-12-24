@@ -183,6 +183,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "parties.unknown": "The parties could not be told from the court's data.",
         "parties.left_out": "Parties left out, because the name may be the company's own: {count}",
         "suing.only_insolvency": "None, besides those in the company's own insolvency, listed below.",
+        "suing.only_insolvency.gaps": "None in what could be checked, besides those in the company's own insolvency, "
+        "listed below.",
         "suing.unnamed": "Cases in which the court's data names no such party: {count}",
         "creditors.unnamed": "Insolvency cases in which the court's data names no creditor: {count}",
         "people.more": "More, not listed here: {count}",
@@ -453,6 +455,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "parties.unknown": "Părțile nu se pot afla din datele instanțelor.",
         "parties.left_out": "Părți omise, pentru că numele poate fi chiar al companiei: {count}",
         "suing.only_insolvency": "Niciuna, în afară de cele din insolvența companiei, de mai jos.",
+        "suing.only_insolvency.gaps": "Niciuna în ce s-a putut verifica, în afară de cele din insolvența companiei, "
+        "de mai jos.",
         "suing.unnamed": "Dosare în care datele instanțelor nu numesc o astfel de parte: {count}",
         "creditors.unnamed": "Dosare de insolvență în care datele instanțelor nu numesc un creditor: {count}",
         "people.more": "Alții, care nu apar aici: {count}",
