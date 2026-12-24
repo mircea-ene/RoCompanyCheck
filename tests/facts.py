@@ -2,7 +2,7 @@
 
 from datetime import UTC, date, datetime
 
-from company_check.models import Fact, SourceResult
+from company_check.models import CaseKey, Fact, SourceResult
 
 TODAY = date(2026, 12, 23)
 
@@ -53,7 +53,7 @@ def registry(*statuses: tuple[int, str]) -> SourceResult:
 
 
 def courts(*cases: dict[str, str], unclear: int = 0, unclear_insolvencies: int = 0, partial: bool = False):
-    """Each case is given by its keys without `case_`."""
+    """Each case is given by its keys without `case_`. As from the source, only the first 20 are listed."""
     facts = [
         fact("courts", "case_count", len(cases)),
         fact("courts", "own_insolvency_count", sum(case.get("insolvency") == "own" for case in cases)),
@@ -61,9 +61,15 @@ def courts(*cases: dict[str, str], unclear: int = 0, unclear_insolvencies: int =
         fact("courts", "unclear_insolvency_count", unclear_insolvencies),
         fact("courts", "searched_from", "2023-12-23"),
     ]
-    for number, case in enumerate(cases, 1):
+    for number, case in enumerate(cases[:20], 1):
         facts += [fact("courts", f"case_{key}", value, number) for key, value in case.items()]
-    return SourceResult(source="courts", status="ok", facts=facts, partial=partial)
+    keys = [
+        CaseKey(case["number"], case["court"], case.get("insolvency") == "own", date.fromisoformat(case["date"]))
+        for case in cases
+        # Some tests of single facts leave the date out, which the source never does.
+        if case.get("date")
+    ]
+    return SourceResult(source="courts", status="ok", facts=facts, partial=partial, case_keys=keys)
 
 
 def own_case(day: str, number: str = "1234/3/2025") -> dict[str, str]:

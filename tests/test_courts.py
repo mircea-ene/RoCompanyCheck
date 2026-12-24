@@ -10,6 +10,7 @@ import httpx
 import pytest
 from defusedxml import ElementTree
 
+from company_check.models import SourceResult
 from company_check.sources import courts
 from company_check.sources.courts import fetch_cases, normalize_name
 
@@ -240,6 +241,31 @@ async def test_at_most_twenty_cases_are_listed_but_all_are_counted():
     assert got["case_number.2"] == "25/1"
     assert got["case_number.20"] == "7/1"
     assert "case_number.21" not in got
+
+
+async def test_every_matched_case_has_a_key_that_names_no_party():
+    owned = [
+        case(number=f"{n}/2", category="Faliment", day="2010-01-01", parties=[("ALFA SRL", "Debitor")]) for n in (1, 2)
+    ]
+    others = [
+        case(number=f"{n}/1", parties=[("ALFA SRL", "Parat"), ("SECRET NAME SRL", "Reclamant")]) for n in range(30)
+    ]
+    unmatched = case(number="9/9", parties=[("SECRET NAME SRL", "Debitor")])
+
+    result, _ = await fetch(answer(*others, *owned, unmatched))
+
+    assert len(result.case_keys) == 32
+    assert result.case_keys[0] == ("1/2", "TribunalulCLUJ", True, date(2010, 1, 1))
+    assert {key.number for key in result.case_keys} == {f"{n}/1" for n in range(30)} | {"1/2", "2/2"}
+    assert "SECRET" not in result.model_dump_json()
+    assert SourceResult.model_validate_json(result.model_dump_json()) == result
+    assert values(result)["case_count"] == 32
+
+
+def test_a_result_stored_before_the_keys_still_loads():
+    stored = '{"source": "courts", "status": "ok", "facts": [], "partial": true}'
+
+    assert SourceResult.model_validate_json(stored).case_keys is None
 
 
 @pytest.mark.parametrize(("count", "partial"), [(999, False), (1000, True)])

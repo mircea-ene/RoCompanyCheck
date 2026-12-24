@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from defusedxml import ElementTree
 
-from company_check.models import Fact, SourceResult
+from company_check.models import CaseKey, Fact, SourceResult
 from company_check.sources.common import log_failure, request
 
 # Plain HTTP, because the service does not work over HTTPS (it answers 525).
@@ -32,7 +32,8 @@ _WINDOW_MONTHS = 12
 _YEARS = 3
 # The most cases the service is believed to return for one search.
 _CAP = 1000
-_LISTED_CASES = 20
+# How many of the cases become facts. The others only have a key.
+LISTED_CASES = 20
 
 _NAME_FORM = re.compile(r" (SRL D|SRL|SA|SNC|SCS|SCA|RA)$")
 # What courts write after a party's name: its status, or who acts for it. Matched against normalized names.
@@ -293,7 +294,7 @@ def _facts(cases: list[_Case], unclear: int, unclear_insolvencies: int, since: d
         fact("unclear_insolvency_count", unclear_insolvencies),
         fact("searched_from", since.isoformat()),
     ]
-    for number, case in enumerate(cases[:_LISTED_CASES], 1):
+    for number, case in enumerate(cases[:LISTED_CASES], 1):
         values = {
             "case_number": case.number,
             "case_court": case.court,
@@ -393,4 +394,5 @@ async def fetch_cases(client: httpx.AsyncClient, company_name: str) -> SourceRes
         url=PORTAL_URL,
         retrieved_at=datetime.now(UTC),
         as_of=today,
+        case_keys=[CaseKey(case.number, case.court, case.own_insolvency, case.day) for case in cases],
     )

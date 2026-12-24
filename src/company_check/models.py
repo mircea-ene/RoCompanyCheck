@@ -1,7 +1,7 @@
 """Typed facts that the data sources produce."""
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -20,6 +20,16 @@ class Fact(_Frozen):
     as_of: date | None
 
 
+class CaseKey(NamedTuple):
+    """One court case, only as far as watches need it to compare two answers."""
+
+    number: str
+    court: str
+    # The company is the debtor in an insolvency.
+    own: bool
+    filed: date
+
+
 class SourceResult(_Frozen):
     source: str
     status: Literal["ok", "not_found", "failed"]
@@ -30,6 +40,9 @@ class SourceResult(_Frozen):
     url: str | None = None
     retrieved_at: datetime | None = None
     as_of: date | None = None
+    # Courts only: every case found, also those beyond the listed ones. Data for comparison, never to be shown.
+    # None in what was stored before this field.
+    case_keys: list[CaseKey] | None = None
 
 
 class Company(_Frozen):
