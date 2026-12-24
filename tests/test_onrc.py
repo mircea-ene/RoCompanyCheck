@@ -577,6 +577,22 @@ async def test_an_import_drops_the_cached_reports_of_companies_with_a_shared_num
     assert await cached(pool) == {1590082, 999}
 
 
+async def test_reports_can_be_saved_until_the_end_of_an_import(pool, monkeypatch):
+    await cache(pool, 14399840)
+    swap = onrc._swap_names
+
+    async def save_meanwhile(connection):
+        # The longest step. A check that ends now must not wait for the import.
+        await asyncio.wait_for(cache(pool, 14399840), 5)
+        await swap(connection)
+
+    monkeypatch.setattr(onrc, "_swap_names", save_meanwhile)
+
+    await run_shared(pool, firm(14399840, SHARED), firm(337, SHARED, name=MANY_NAMES))
+
+    assert await cached(pool) == set()
+
+
 async def test_a_failed_import_drops_no_cached_report(pool):
     await run(pool, Portal())
     await cache(pool, 14399840)

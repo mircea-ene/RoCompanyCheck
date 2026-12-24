@@ -258,6 +258,7 @@ def _seen_from(courts: Courts, report: Report) -> Courts:
 def _case_changes(courts: Courts, new: Report) -> list[Change]:
     """The cases to tell about: every one not seen before, but for old ordinary ones until the first full check."""
     result, listed = _result(new, "courts"), _listed_cases(new)
+    today = new.created_at.astimezone(BUCHAREST).date()
     changes, untold = [], 0
     # The company's own insolvency cases come first, then the newest.
     for number, court, own, filed in result.case_keys or ():
@@ -267,8 +268,8 @@ def _case_changes(courts: Courts, new: Report) -> list[Change]:
                 continue
             kind = "own_case"
         elif own or courts.fully_checked or recent or filed is None:
-            # Without a date nothing shows that a case is old, nor that it is new.
-            kind = "new_case" if recent else "found_case"
+            # Without a date nothing shows that a case is old, nor that it is new. One in the future is mistyped.
+            kind = "misdated_case" if filed and filed > today else "new_case" if recent else "found_case"
         else:
             untold += 1
             continue

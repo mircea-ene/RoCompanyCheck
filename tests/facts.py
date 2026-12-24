@@ -6,11 +6,11 @@ from company_check.models import (
     CaseKey,
     CategoryCount,
     CourtOverview,
+    CourtParty,
     Fact,
     Representative,
     Representatives,
     SourceResult,
-    SuingParty,
 )
 
 TODAY = date(2026, 12, 23)
@@ -74,6 +74,12 @@ def overview(total: int = 0, **values) -> CourtOverview:
         "categories": [CategoryCount("Civil", total)] if total else [],
         "suing": [],
         "suing_more": 0,
+        "suing_left_out": 0,
+        "suing_unnamed": 0,
+        "creditors": [],
+        "creditors_more": 0,
+        "creditors_left_out": 0,
+        "creditors_unnamed": 0,
     } | values
     return CourtOverview(**values)
 
@@ -81,19 +87,22 @@ def overview(total: int = 0, **values) -> CourtOverview:
 # Invented names, which must never reach Claude, a log or a watch's baseline.
 SUING = "PARTEA SRL"
 SUING_PERSON = "EXEMPLU VASILE"
+CREDITOR = "CREDITOAREA SRL"
 PERSON = "PERSOANA UNU"
 
 
 def detailed_courts(**values) -> SourceResult:
-    """Seven cases, some of them against the company."""
+    """Seven cases, some of them against the company, one its own insolvency."""
     seen = {
         "started": 1,
         "against": 3,
         "creditor": 1,
         "criminal": 1,
-        "other": 1,
+        "other": 0,
+        "own_insolvency": 1,
         "categories": [CategoryCount("Litigii cu profesioniştii", 4), CategoryCount("Civil", 3)],
-        "suing": [SuingParty(SUING, 2, date(2026, 2, 3)), SuingParty(SUING_PERSON, 1, None)],
+        "suing": [CourtParty(SUING, 2, date(2026, 2, 3)), CourtParty(SUING_PERSON, 1, None)],
+        "creditors": [CourtParty(CREDITOR, 1, date(2026, 2, 3))],
     } | values
     cases = [creditor_case() | {"number": f"{n}/3/2025"} for n in range(7)]
     return courts(*cases).model_copy(update={"overview": overview(7, **seen)})

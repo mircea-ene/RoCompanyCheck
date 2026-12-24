@@ -14,11 +14,12 @@ from company_check.details import (
     TAX_DEBTS_URL,
     Section,
     balance,
+    creditors_section,
     overview_section,
     people_section,
     suing_section,
 )
-from company_check.models import Fact, Report, SourceResult, SuingParty
+from company_check.models import CourtParty, Fact, Report, SourceResult
 from company_check.presentation import (
     Page,
     dates,
@@ -50,8 +51,13 @@ _CASE_WIDTHS = (21, 23, 23, 11, 15, 18)
 _VALUE_LIMIT = 300
 _CASE_FIELDS = ("category", "stage", "role")
 
+# Stands for a character that the font does not have.
+_MISSING = "\u25a1"
+
 # It reports every table of the font at INFO, each time a PDF is made.
 logging.getLogger("fontTools").setLevel(logging.WARNING)
+# It would write the characters missing from the font, which can come from a name, to the log.
+logging.getLogger("fpdf.output").setLevel(logging.ERROR)
 
 
 class _Document(FPDF):
@@ -70,6 +76,11 @@ class _Document(FPDF):
         self.line_of_text(TEXTS[self.lang]["report.page"].format(page=self.page_no()), size=8)
         self.set_text_color(0)
 
+    def _drawable(self, text: str) -> str:
+        """The text with a mark for every character that the fonts do not have, instead of nothing at all."""
+        known = [self.fonts[f"{_FAMILY}{style}"].cmap for style in ("", "B")]
+        return "".join(char if char == "\n" or all(ord(char) in font for font in known) else _MISSING for char in text)
+
     def line_of_text(
         self, text: str, *, size: int = _SIZE, bold: bool = False, indent: int = 0, link: str = ""
     ) -> None:
@@ -77,7 +88,7 @@ class _Document(FPDF):
         self.set_font(_FAMILY, "B" if bold else "", size)
         self.set_x(self.l_margin + indent)
         height = _LINE * size / _SIZE
-        self.multi_cell(0, height, printable(text), align="L", link=link, new_x="LMARGIN", new_y="NEXT")
+        self.multi_cell(0, height, self._drawable(printable(text)), align="L", link=link, new_x="LMARGIN", new_y="NEXT")
 
     def keep_together(self, lines: int) -> None:
         """Start a new page if this one has no room for a block of so many lines."""
@@ -117,7 +128,7 @@ class _Document(FPDF):
             padding=(0.8, 1),
         ) as table:
             for row in rows:
-                table.row(row)
+                table.row([self._drawable(cell) for cell in row])
         self.set_draw_color(0)
 
     def heading(self, text: str, size: int = 12, follows: int = 3) -> None:
@@ -193,13 +204,13 @@ def _write_balance(document: _Document, result: SourceResult, lang: Lang) -> Non
         write(texts["ratio.header"], sheets.ratios)
 
 
-def _write_section(document: _Document, section: Section, table: Sequence[SuingParty] = ()) -> None:
+def _write_section(document: _Document, section: Section, table: Sequence[CourtParty] = ()) -> None:
     """A part of the details, under its source. The parties in `table` are its first lines, written as a table."""
     lines = section.lines[len(table) :]
     document.heading(section.title, size=10, follows=6 if table else len(lines) + len(section.notes))
     if table:
         texts = TEXTS[document.lang]
-        header = [texts[f"suing.{name}"] for name in ("name", "count", "date")]
+        header = [texts[f"parties.{name}"] for name in ("name", "count", "date")]
         rows = [
             [_cell(party.name), str(party.cases), format_date(party.latest, document.lang) if party.latest else ""]
             for party in table
@@ -273,6 +284,8 @@ def _write_source(document: _Document, result: SourceResult, lang: Lang) -> None
     if result.overview:
         _write_section(document, overview_section(result, lang))
         _write_section(document, suing_section(result, lang), result.overview.suing)
+        if creditors := creditors_section(result, lang):
+            _write_section(document, creditors, result.overview.creditors or ())
     if result.source == "registry":
         _write_section(document, people_section(result, lang))
 

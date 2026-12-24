@@ -8,6 +8,7 @@ import pytest
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.methods import SendMessage
 from facts import (
+    CREDITOR,
     HEALTHY_YEAR,
     MORE_FIGURES,
     PERSON,
@@ -296,6 +297,26 @@ def test_a_new_case_is_known_by_its_number_and_court():
     assert kinds(diff_reports(old, new)) == [("found_case", "77/3/2025", "TribunalulIASI", "Faliment", "2025-05-05")]
 
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_a_filing_date_in_the_future_does_not_make_a_case_new(partial):
+    """Such dates are mistyped. The search that finds these cases came later than some watches."""
+    old = make(healthy_results(courts=courts(partial=partial)))
+    future = creditor_case("2062-01-01")
+    new = make(healthy_results(courts=courts(future)))
+
+    assert kinds(diff_reports(old, new)) in (
+        [("misdated_case", "77/3/2025", "TribunalulCLUJ", "Faliment", "2062-01-01")],
+        [
+            ("first_check", "courts"),
+            ("misdated_case", "77/3/2025", "TribunalulCLUJ", "Faliment", "2062-01-01"),
+        ],
+    )
+    assert diff_reports(old, new, new) == []
+    text = "\n".join(messages.change_lines(new, diff_reports(old, new), "en")).replace("\u2060", "")
+    assert "Court case found, with a filing date in the future: 77/3/2025" in text
+    assert "New court case" not in text and "Matched by name." in text
+
+
 def test_registry_statuses():
     old = make(healthy_results(registry=registry((1048, "funcțiune"), (9001, "veche"))))
     new = make(healthy_results(registry=registry((9002, "nouă"), (1048, "funcțiune"))))
@@ -320,6 +341,19 @@ def test_a_partial_registry_result_adds_statuses_and_removes_none():
     assert kinds(diff_reports(old, new, new)) == []
     full = make(healthy_results(registry=registry(OPERATING, INSOLVENT)))
     assert kinds(diff_reports(old, new, full)) == [("status_removed", "veche")]
+
+
+def test_a_baseline_holds_each_status_once():
+    report = make(healthy_results(registry=registry(OPERATING, OLD_STATUS)))
+    watched = Watched(report, begin(report, NOW.date()))
+    for statuses in [(INSOLVENT, OPERATING)] * 3 + [(OLD_STATUS, (9002, "nouă"), INSOLVENT)] * 2:
+        new = make(healthy_results(registry=partly(registry(*statuses))))
+        _, watched = follow(watched, new, NOW.date())
+
+    facts = watched.baseline.results[3].facts
+    assert [fact.value for fact in facts if fact.key == "status_code"] == [1048, 9001, 1070, 9002]
+    assert [fact.value for fact in facts if fact.key == "status"] == ["funcțiune", "veche", "insolvență", "nouă"]
+    assert len({fact.id for fact in facts}) == 8
 
 
 def test_a_partial_registry_result_can_follow_another():
@@ -364,7 +398,7 @@ async def test_a_baseline_keeps_no_names(work, sources):
 
     stored = await work.deps.pool.fetchval("SELECT baseline::text FROM watch")
     assert "funcțiune" in stored
-    assert not [name for name in (SUING, SUING_PERSON, PERSON) if name in stored]
+    assert not [name for name in (SUING, SUING_PERSON, CREDITOR, PERSON) if name in stored]
 
 
 def test_vat_inactivity_and_name():

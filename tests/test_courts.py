@@ -10,7 +10,7 @@ import httpx
 import pytest
 from defusedxml import ElementTree
 
-from company_check.models import CategoryCount, SourceResult, SuingParty
+from company_check.models import CategoryCount, CourtParty, SourceResult
 from company_check.names import normalize_name
 from company_check.sources import courts
 from company_check.sources.courts import fetch_cases
@@ -1061,7 +1061,7 @@ async def test_an_appeal_takes_the_side_from_the_first_instance_whatever_its_age
     appeal = at("Apel", "Apelant", court="CurteadeApelCLUJ", others=[("BETA SRL", "Intimat")])
     result, _ = await fetch(answer(appeal, first))
     assert groups(result) == {"against": 1}
-    assert result.overview.suing == [SuingParty("BETA SRL", 1, date(2026, 1, 1))]
+    assert result.overview.suing == [CourtParty("BETA SRL", 1, date(2026, 1, 1))]
 
 
 async def test_the_first_instance_outweighs_a_later_role():
@@ -1096,8 +1096,8 @@ async def test_suing_parties_are_named_once_with_their_cases_and_latest_date():
         )
     )
     assert result.overview.suing == [
-        SuingParty("SC BETA SRL", 3, date(2026, 2, 2)),
-        SuingParty("MINISTERUL ALFA", 1, date(2026, 1, 1)),
+        CourtParty("SC BETA SRL", 3, date(2026, 2, 2)),
+        CourtParty("MINISTERUL ALFA", 1, date(2026, 1, 1)),
     ]
     assert result.overview.suing_more == 0
 
@@ -1110,8 +1110,8 @@ async def test_people_who_sue_are_listed_as_the_court_writes_them_and_never_logg
     result, _ = await fetch(answer(at("Fond", "Pârât", others=people)))
     day = date(2026, 1, 1)
     assert result.overview.suing == [
-        SuingParty("EXEMPLU VASILE", 1, day),
-        SuingParty("EXEMPLU-ŞTEFAN ELENA", 1, day),
+        CourtParty("EXEMPLU VASILE", 1, day),
+        CourtParty("EXEMPLU-ŞTEFAN ELENA", 1, day),
     ]
     assert not [word for word in ("EXEMPLU", "Exemplu", "ALTUL") if word in caplog.text]
     assert not [word for word in ("ALTUL", "MARTOR", "PARTE") if word in result.model_dump_json()]
@@ -1129,6 +1129,16 @@ async def test_people_who_sue_are_listed_as_the_court_writes_them_and_never_logg
         ("EXEMPLU VASILE, reprezentat prin avocat ALTUL", "EXEMPLU VASILE"),
         ("EXEMPLU VASILE - cu domiciliul ales la ALTUL", "EXEMPLU VASILE"),
         ("BETA SRL CU SEDIUL ÎN CLUJ", "BETA SRL"),
+        ("EXEMPLU VASILE, domiciliat în CLUJ", "EXEMPLU VASILE"),
+        ("EXEMPLU ELENA DOMICILIATĂ IN CLUJ", "EXEMPLU ELENA"),
+        ("EXEMPLU VASILE CU DOM. ALES LA ALTUL", "EXEMPLU VASILE"),
+        ("BETA SRL reprezentata\u0306 de ALTUL", "BETA SRL"),
+        # Here "prin" is a part of the name.
+        ("PRIN FORTA SRL", "PRIN FORTA SRL"),
+        ("SC PRIN FORTA SRL", "SC PRIN FORTA SRL"),
+        ("ASOCIATIA PRIN NOI INSINE", "ASOCIATIA PRIN NOI INSINE"),
+        ("ASOCIATIA PRIN NOI INSINE prin avocat ALTUL", "ASOCIATIA PRIN NOI INSINE"),
+        ("ASOCIATIA prin avocat ALTUL", "ASOCIATIA"),
         ("SINDICATUL ALFA SRL", "SINDICATUL ALFA SRL"),
     ],
 )
@@ -1137,10 +1147,14 @@ async def test_how_a_suing_party_is_written(written, shown):
     assert [party.name for party in result.overview.suing] == [shown]
 
 
-@pytest.mark.parametrize("written", ["", "...", "prin avocat ALTUL"])
-async def test_a_party_without_a_name_is_left_out(written):
+@pytest.mark.parametrize(
+    "written",
+    ["", "...", "prin avocat ALTUL", "PRIN MANDATAR EXEMPLU VASILE", "cu sediul ales la ALTUL", "prin av. ALTUL"],
+)
+async def test_a_party_without_a_name_is_left_out_and_its_case_counted(written):
     result, _ = await fetch(answer(at("Fond", "Pârât", others=[(written, "Reclamant")])))
     assert result.overview.suing == []
+    assert result.overview.suing_unnamed == 1
 
 
 async def test_the_records_name_only_parties_that_sue():
@@ -1174,13 +1188,66 @@ async def test_who_claims_in_the_own_insolvency_of_any_age():
         ("EXEMPLU VASILE", "Creditor"),
     ]
     result, _ = await fetch(answer(at("Fond", "Debitor", category="Faliment", day="2010-01-01", others=others)))
-    assert [party.name for party in result.overview.suing] == ["BETA SRL", "DIRECŢIA GAMA", "EXEMPLU VASILE"]
+    assert [party.name for party in result.overview.suing] == []
+    assert [party.name for party in result.overview.creditors] == ["BETA SRL", "DIRECŢIA GAMA", "EXEMPLU VASILE"]
 
 
-async def test_a_party_on_both_sides_does_not_sue():
-    others = [("BETA SRL", "Reclamant"), ("BETA SRL", "Pârât"), ("GAMA SRL", "Pârât")]
+@pytest.mark.parametrize("role", ["Debitor", "Contestator", "Creditor", "Reclamant"])
+async def test_the_debtor_role_decides_in_the_own_insolvency(role):
+    """A company in insolvency often contests something in it too, or is listed as its own creditor."""
+    others = [("ALFA SRL", role), ("BETA SRL", "Creditor"), ("GAMA SRL", "Reclamant"), ("DELTA SRL", "Creditor Pârât")]
+    result, _ = await fetch(answer(at("Fond", "Debitor", category="Faliment", others=others)))
+    assert groups(result) == {"own_insolvency": 1}
+    assert [party.name for party in result.overview.creditors] == ["BETA SRL", "DELTA SRL"]
+    assert [party.name for party in result.overview.suing] == ["GAMA SRL"]
+    assert (result.overview.suing_unnamed, result.overview.creditors_unnamed) == (0, 0)
+
+
+async def test_a_party_can_be_a_creditor_and_sue():
+    others = [("BETA SRL", "Contestator Creditor"), ("GAMA SRL", "Creditor")]
+    result, _ = await fetch(
+        answer(
+            at("Fond", "Debitor", number="1/1", category="Faliment", others=others),
+            at("Fond", "Pârât", number="2/1", others=[("GAMA SRL", "Reclamant")]),
+        )
+    )
+    both = [CourtParty(name, 1, date(2026, 1, 1)) for name in ("BETA SRL", "GAMA SRL")]
+    assert result.overview.suing == result.overview.creditors == both
+
+
+async def test_a_creditor_that_enforces_a_debt_sues():
+    result, _ = await fetch(answer(at("Fond", "Debitor", others=[("BETA SRL", "Creditor")])))
+    assert [party.name for party in result.overview.suing] == ["BETA SRL"]
+    assert result.overview.creditors == []
+
+
+@pytest.mark.parametrize(
+    "others",
+    [
+        [("BETA SRL", "Reclamant - Pârât")],
+        [("BETA SRL", "Reclamant"), ("BETA SRL", "Pârât")],
+        [("BETA SRL", "Reclamant"), ("GAMA SRL", "Pârât")],
+    ],
+)
+async def test_a_party_on_both_sides_sues_a_company_that_only_defends_itself(others):
     result, _ = await fetch(answer(at("Fond", "Pârât", others=others)))
-    assert result.overview.suing == []
+    assert [party.name for party in result.overview.suing] == ["BETA SRL"]
+    assert result.overview.suing_unnamed == 0
+
+
+async def test_cases_without_a_named_party_are_counted():
+    others = [("DELTA SPRL", "Administrator judiciar")]
+    result, _ = await fetch(
+        answer(
+            at("Fond", "Pârât", number="1/1", others=[("BETA SRL", "Intervenient")]),
+            at("Fond", "Pârât", number="2/1", others=[("BETA SRL", "Reclamant")]),
+            at("Fond", "Reclamant", number="3/1"),
+            at("Fond", "Debitor", number="4/1", category="Faliment", others=others),
+        )
+    )
+    assert [party.name for party in result.overview.suing] == ["BETA SRL"]
+    # In the own insolvency nobody is named at all, neither as a creditor nor otherwise.
+    assert (result.overview.suing_unnamed, result.overview.creditors_unnamed) == (2, 1)
 
 
 async def test_the_company_never_sues_itself():
@@ -1190,6 +1257,33 @@ async def test_the_company_never_sues_itself():
     # Its own role on both sides is unclear, so it takes a second case to look for the similar names.
     other, _ = await fetch(answer(case(parties=[parties[0], *parties[3:]])))
     assert result.overview.suing == other.overview.suing == []
+    assert (other.overview.suing_left_out, other.overview.suing_unnamed) == (2, 1)
+
+
+async def test_an_owner_with_the_name_of_the_company_is_named_only_as_a_claimant():
+    owner = "Alfa prin avocat ALTUL"
+    against, _ = await fetch(answer(at("Fond", "Pârât", others=[(owner, "Reclamant")])))
+    assert [party.name for party in against.overview.suing] == ["Alfa"]
+    assert against.overview.suing_left_out == 0
+
+    status, _ = await fetch(answer(at("Fond", "Pârât", others=[("ALFA - în insolvenţă", "Reclamant")])))
+    assert (status.overview.suing, status.overview.suing_left_out) == ([], 1)
+
+    others = [(owner, "Creditor"), (owner, "Reclamant")]
+    own, _ = await fetch(answer(at("Fond", "Debitor", category="Faliment", others=others)))
+    assert own.overview.suing == own.overview.creditors == []
+    assert (own.overview.suing_left_out, own.overview.creditors_left_out) == (1, 1)
+
+
+async def test_a_filing_date_in_the_future_is_not_the_latest():
+    others = [("BETA SRL", "Reclamant")]
+    result, _ = await fetch(
+        answer(
+            at("Fond", "Pârât", number="1/1", day="2062-01-01", others=others),
+            at("Fond", "Pârât", number="2/1", day="2026-01-01", others=others),
+        )
+    )
+    assert result.overview.suing == [CourtParty("BETA SRL", 2, date(2026, 1, 1))]
 
 
 async def test_at_most_a_hundred_are_named_those_with_most_cases_first():
@@ -1202,6 +1296,12 @@ async def test_at_most_a_hundred_are_named_those_with_most_cases_first():
     names = [party.name for party in result.overview.suing]
     assert names == ["FIRMA 103 SRL", *(f"FIRMA {n:03} SRL" for n in range(1, 100))]
     assert result.overview.suing_more == 3
+
+
+async def test_at_most_a_hundred_creditors_are_named():
+    others = [(f"FIRMA {party:03} SRL", "Creditor") for party in range(1, 104)]
+    result, _ = await fetch(answer(at("Fond", "Debitor", category="Faliment", others=others)))
+    assert (len(result.overview.creditors), result.overview.creditors_more) == (100, 3)
 
 
 async def test_a_partial_answer_has_an_overview_too():

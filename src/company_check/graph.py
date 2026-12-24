@@ -138,6 +138,7 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
             result = await onrc.fetch_status(deps.pool, state["cui"])
             try:
                 representatives = await onrc.fetch_representatives(deps.pool, state["cui"])
+                representatives = representatives or Representatives(status="not_imported")
             except Exception as error:
                 # Only the kind of error: its text may quote names. The statuses are good without them.
                 logger.error("the representatives could not be read: %s", type(error).__name__)

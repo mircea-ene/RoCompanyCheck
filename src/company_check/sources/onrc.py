@@ -329,8 +329,6 @@ INSERT INTO onrc_representative (cui, name, role)
     ) r JOIN onrc_stage_representative p USING (reg_no)
     WHERE NOT r.shared AND (r.all_struck_off OR NOT r.struck_off);
 ANALYZE onrc_representative;
--- What a stored report says of a shared number may come from an import that did not know this.
-DELETE FROM report_cache WHERE cui IN (SELECT cui FROM onrc_company WHERE shared);
 """
 
 
@@ -461,6 +459,9 @@ async def import_latest(
         )
         await connection.execute("DELETE FROM onrc_import")
         await connection.execute("INSERT INTO onrc_import VALUES ($1, $2, now())", file_date, DATASET_URL + firms.name)
+        # What a stored report says of a shared number may come from an import that did not know this. This comes last,
+        # because no report of these companies can be saved from here to the commit.
+        await connection.execute("DELETE FROM report_cache WHERE cui IN (SELECT cui FROM onrc_company WHERE shared)")
     logger.info("imported the registry files of %s", file_date)
     return file_date
 

@@ -8,6 +8,7 @@ import asyncpg
 import httpx
 import pytest
 from facts import (
+    CREDITOR,
     HEALTHY_YEAR,
     MORE_FIGURES,
     PERSON,
@@ -715,11 +716,11 @@ async def test_nothing_of_the_details_reaches_claude(deps, sources, claude, repr
     built = await build(deps)
 
     stored = built.model_dump_json()
-    assert all(name in stored for name in (SUING, SUING_PERSON, PERSON))
+    assert all(name in stored for name in (SUING, SUING_PERSON, CREDITOR, PERSON))
     assert len(claude.requests) == 2
     asked = repr(claude.requests)
     assert "net_revenue" in asked
-    names = [SUING, *SUING_PERSON.split(), *PERSON.split(), "administrator", "Litigii"]
+    names = [SUING, *SUING_PERSON.split(), CREDITOR, *PERSON.split(), "administrator", "Litigii"]
     figures = [form for value in MORE_FIGURES.values() for form in (str(value), f"{value:,}")]
     for secret in (*names, *MORE_FIGURES, *figures):
         assert secret not in asked, secret
@@ -749,10 +750,11 @@ async def test_representatives_that_cannot_be_read_do_not_cost_the_statuses(deps
     assert sources.calls
 
 
-async def test_a_report_from_before_the_details_still_loads_but_is_made_again(deps, sources, claude):
+@pytest.mark.parametrize("missing", [{"overview", "representatives"}, {"overview": {"creditors"}}])
+async def test_a_report_from_before_the_details_still_loads_but_is_made_again(deps, sources, claude, missing):
     claude.answers = [[RISE], [RISE]]
     built = await build(deps)
-    old = built.model_dump_json(exclude={"results": {"__all__": {"overview", "representatives"}}})
+    old = built.model_dump_json(exclude={"results": {"__all__": missing}})
     await deps.pool.execute("UPDATE report_cache SET report = $1", old)
     assert (await report.load_latest(deps.pool, CUI, "en")).company == built.company
     sources.calls.clear()
@@ -760,4 +762,8 @@ async def test_a_report_from_before_the_details_still_loads_but_is_made_again(de
     again = await build(deps)
 
     assert sources.calls
-    assert again.results[2].overview is not None
+    assert again.results[2].overview.creditors == []
+
+
+async def test_representatives_that_were_never_imported(deps):
+    assert registry_of(await build(deps)).representatives.status == "not_imported"

@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 from facts import (
+    CREDITOR,
     HEALTHY_YEAR,
     MORE_FIGURES,
     PERSON,
@@ -22,13 +23,21 @@ from pypdf import PdfReader
 
 from company_check import messages
 from company_check.details import sections
-from company_check.models import Company, Report, Representative, SourceResult, SuingParty
+from company_check.models import Company, CourtParty, Report, Representative, SourceResult
 from company_check.pdf import render_pdf
 from company_check.rules import evaluate
 from company_check.texts import TEXTS
 
 YEAR = HEALTHY_YEAR | MORE_FIGURES
-TITLES = ["details.balance", "details.ratios", "details.overview", "details.suing", "details.people", "details.taxes"]
+TITLES = [
+    "details.balance",
+    "details.ratios",
+    "details.overview",
+    "details.suing",
+    "details.creditors",
+    "details.people",
+    "details.taxes",
+]
 
 
 def failed(source) -> SourceResult:
@@ -106,6 +115,10 @@ def test_a_ratio_needs_both_figures_of_the_same_year():
     assert first.endswith("0.30x (2024)")
 
 
+def test_the_unit_of_the_figures_is_said_in_the_chat():
+    assert section(make(), "details.balance")[-1] == "Amounts in lei; employees: average number."
+
+
 def test_the_second_ratio_is_not_called_liquidity_of_short_term_debt():
     for lang in ("ro", "en"):
         assert "lichidit" not in TEXTS[lang]["ratio.assets_to_debt"].lower()
@@ -136,6 +149,7 @@ def test_suing_parties():
         f"{SUING}: cases: 2, latest filed on 3 February 2026",
         f"{SUING_PERSON}: cases: 1",
         TEXTS["en"]["details.suing_note"],
+        TEXTS["en"]["details.appeal_note"],
     ]
     for lang, word in (("en", "creditor"), ("ro", "creditor")):
         assert word not in "".join(text.lower() for key, text in TEXTS[lang].items() if "suing" in key)
@@ -143,7 +157,7 @@ def test_suing_parties():
 
 
 def many(count: int, more: int = 0) -> Report:
-    parties = [SuingParty(f"PARTEA {n:03} SRL", 200 - n, date(2026, 1, 1)) for n in range(count)]
+    parties = [CourtParty(f"PARTEA {n:03} SRL", 200 - n, date(2026, 1, 1)) for n in range(count)]
     return make(cases=detailed_courts(suing=parties, suing_more=more))
 
 
@@ -154,6 +168,50 @@ def test_the_chat_lists_ten_and_the_pdf_all():
     assert "More parties, not listed here: 97" in lines
     text = pdf_text(report)
     assert "PARTEA099SRL" in text and squashed("More parties, not listed here: 7") in text
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_creditors_in_the_own_insolvency(lang):
+    lines = section(make(), "details.creditors", lang)
+    assert lines[0].startswith(f"{CREDITOR}: ")
+    assert TEXTS[lang]["details.creditors_note"] in lines and TEXTS[lang]["details.appeal_note"] in lines
+
+
+def test_there_is_no_section_of_creditors_without_an_own_insolvency():
+    titles = [part.title for part in sections(make(cases=courts()), "en")]
+    assert TEXTS["en"]["details.creditors"] not in titles
+    assert squashed(TEXTS["en"]["details.creditors"]) not in pdf_text(make(cases=courts()))
+
+
+def test_the_chat_lists_ten_creditors_and_the_pdf_all():
+    creditors = [CourtParty(f"PARTEA {n:03} SRL", 1, None) for n in range(100)]
+    report = make(cases=detailed_courts(creditors=creditors, creditors_more=7))
+    assert "More parties, not listed here: 97" in section(report, "details.creditors")
+    text = pdf_text(report)
+    assert "PARTEA099SRL" in text and squashed("More parties, not listed here: 7") in text
+
+
+@pytest.mark.parametrize(("title", "kind"), [("details.suing", "suing"), ("details.creditors", "creditors")])
+def test_what_is_missing_from_a_list_is_counted(title, kind):
+    missing = {f"{kind}_unnamed": 4, f"{kind}_left_out": 2}
+    counts = [TEXTS["en"][f"{kind}.unnamed"].format(count=4), TEXTS["en"]["parties.left_out"].format(count=2)]
+    listed = section(make(cases=detailed_courts(**missing)), title)
+    assert [line for line in listed if line in counts] == counts
+
+    empty = section(make(cases=detailed_courts(**{kind: []}, **missing)), title)
+    assert empty[:3] == [TEXTS["en"]["parties.unknown"], *counts]
+    assert TEXTS["en"]["report.no_flags"] not in empty
+
+
+def test_nobody_sues_besides_the_creditors():
+    cases = detailed_courts(suing=[], against=0)
+    assert section(make(cases=cases), "details.suing")[0] == TEXTS["en"]["suing.only_insolvency"]
+
+
+def test_a_report_from_before_the_list_of_creditors():
+    old = detailed_courts(suing=[], creditors=None)
+    for title in ("details.suing", "details.creditors"):
+        assert section(make(cases=old), title)[0] == TEXTS["en"]["details.not_in_report"]
 
 
 @pytest.mark.parametrize("name", ["", "partial"])
@@ -199,6 +257,12 @@ def test_representatives_that_are_not_known(status):
     assert TEXTS["en"]["people.none"] not in lines
 
 
+def test_representatives_that_were_never_imported():
+    lines = section(make(people=represented("not_imported", people=[], file_date=None)), "details.people")
+    assert lines == [TEXTS["en"]["people.not_imported"]]
+    assert "import" in lines[0]
+
+
 def test_a_file_that_names_nobody_and_a_partial_one():
     assert section(make(people=represented(people=[])), "details.people")[0] == TEXTS["en"]["people.none"]
     partial = section(make(people=represented("partial", people=[])), "details.people")
@@ -231,7 +295,7 @@ def test_the_chat_and_the_pdf_show_all_of_it(lang):
         assert f"<b>{TEXTS[lang][title]}</b>" in chat
     for title in TITLES[1:]:
         assert squashed(TEXTS[lang][title]) in text, title
-    for name in (SUING, SUING_PERSON, PERSON):
+    for name in (SUING, SUING_PERSON, CREDITOR, PERSON):
         assert f"<code>{name}</code>" in chat and squashed(name) in text
     for key in ("details.suing_note", "details.taxes_note", "ratio.debt_to_equity", "report.disclaimer"):
         assert squashed(TEXTS[lang][key]) in text, key
@@ -239,13 +303,13 @@ def test_the_chat_and_the_pdf_show_all_of_it(lang):
     for figure in ("150,000", "101,500", "1,040,000"):
         assert (figure if lang == "en" else figure.replace(",", ".")) in text
     # Every section says where its data is from, and when it was fetched.
-    assert chat.count("source.example</a>: ") == 5
+    assert chat.count("source.example</a>: ") == 6
     assert ("retrieved" if lang == "en" else "preluat") in chat
 
 
 def test_hostile_names_are_escaped_and_link_nothing():
     hostile = "<b>@cineva</b> https://rau.example \u202eSRL #tag +40 721 000 000"
-    cases = detailed_courts(suing=[SuingParty(hostile, 1, None)])
+    cases = detailed_courts(suing=[CourtParty(hostile, 1, None)])
     report = make(cases=cases, people=represented(people=[Representative(hostile, hostile)]))
     text = "\n".join(messages.details(report, "en"))
     assert "<b>@cineva" not in text and "\u202e" not in text
@@ -253,9 +317,18 @@ def test_hostile_names_are_escaped_and_link_nothing():
     assert render_pdf(report, "en").startswith(b"%PDF")
 
 
+def test_characters_that_the_font_lacks_are_marked_and_not_logged(caplog):
+    caplog.set_level(logging.DEBUG)
+    name = "EXEMPLU \u6f22\u5b57"
+    cases = detailed_courts(suing=[CourtParty(name, 1, None)])
+    text = pdf_text(make(cases=cases, people=represented(people=[Representative(name, "administrator")])))
+    assert text.count("EXEMPLU\u25a1\u25a1") == 2
+    assert "\\u6f22" not in caplog.text and "\u6f22" not in caplog.text and "missing" not in caplog.text
+
+
 def test_long_names_fit_in_a_message_and_in_the_pdf(caplog):
     caplog.set_level(logging.DEBUG)
-    parties = [SuingParty(f"{n:03}" + "W" * 117, 1, date(2026, 1, 1)) for n in range(100)]
+    parties = [CourtParty(f"{n:03}" + "W" * 117, 1, date(2026, 1, 1)) for n in range(100)]
     people = [Representative(f"{n}" + "PERSOANA " * 18, "administrator") for n in range(10)]
     report = make(cases=detailed_courts(suing=parties), people=represented(people=people))
     parts = messages.split(messages.details(report, "ro"))

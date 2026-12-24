@@ -231,7 +231,7 @@ SEQUENCES = {
     ),
     "a case that was never there is still told after an empty answer": (
         cases(OLD),
-        [(1, cases()), (2, cases(OLD, FIRST))],
+        [(1, cases()), (10, cases(OLD, FIRST))],
         [[], [new(FIRST)]],
     ),
     "the registration status is blank for a day": (

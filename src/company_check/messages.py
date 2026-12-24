@@ -163,7 +163,7 @@ def _change_line(change: "Change", lang: Lang) -> str:
             return texts[f"change.{change.kind}"].format(count=change.values[0])
         case "courts_renamed" | "found_again" | "company_gone" | "checked_again":
             return texts[f"change.{change.kind}"]
-        case "new_case" | "found_case" | "own_case":
+        case "new_case" | "found_case" | "misdated_case" | "own_case":
             number, court, category, filed = change.values
             day_filed = format_date(date.fromisoformat(filed), lang) if filed else None
             details = [safe(value) for value in (number, court_name(court), category, day_filed) if value]
@@ -175,7 +175,7 @@ def _change_line(change: "Change", lang: Lang) -> str:
 def change_lines(report: Report, changes: Sequence["Change"], lang: Lang) -> list[str]:
     """What a watcher is told. `report` is the company's new report."""
     texts = TEXTS[lang]
-    kinds = {"new_case", "found_case", "own_case", "older_cases", "courts_renamed"}
+    kinds = {"new_case", "found_case", "misdated_case", "own_case", "older_cases", "courts_renamed"}
     about_courts = any(change.kind in kinds or "insolvency_case" in change.values for change in changes)
     court_notes = source_notes("courts", lang) if about_courts else []
     return [

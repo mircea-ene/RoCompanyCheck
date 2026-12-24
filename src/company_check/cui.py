@@ -6,8 +6,10 @@ from typing import Literal
 
 _WEIGHTS = (7, 5, 3, 2, 1, 7, 5, 3, 2)
 # What people write before the number.
-_LABEL = r"CUI(?:CIF)?|CIF(?:CUI)?|(?:COD)?TVA|CODFISCAL|CODUNICDEINREGISTRARE"
-_PREFIX = rf"(?:(?:{_LABEL})(?:NR|NUMAR)?)?(?:RO)?"
+_LABEL = r"CUI|CIF|(?:COD)?TVA|CODFISCAL|CODUNICDEINREGISTRARE"
+_NUMBER = r"(?:NR|NUMAR(?:UL)?)?"
+# One label or two, such as "CUI/CIF".
+_PREFIX = rf"(?:{_NUMBER}(?:{_LABEL}){{1,2}}{_NUMBER})?(?:RO)?"
 _CUI = re.compile(rf"{_PREFIX}([1-9][0-9]{{1,9}})")
 _ONLY_DIGITS = re.compile(rf"{_PREFIX}[0-9]+")
 _ONLY_PREFIX = re.compile(_PREFIX)

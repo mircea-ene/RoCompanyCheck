@@ -6,7 +6,7 @@ They hold names from the sources, so nothing here is for Claude or for a log.
 from collections.abc import Callable
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from company_check.models import CourtOverview, Report, SourceResult
 from company_check.presentation import Page, pages, source_line, source_notes, status_of
@@ -30,7 +30,7 @@ FIGURES = (
     "employees",
 )
 _GROUPS = ("started", "against", "own_insolvency", "creditor", "criminal", "other")
-# How many of the suing parties the chat lists. The PDF lists all that the report has.
+# How many of the suing parties, and of the creditors, the chat lists. The PDF lists all that the report has.
 _LISTED_PARTIES = 10
 # The roles in the registry file, in lowercase and without diacritics. Others are shown as they are.
 _ROLES = {
@@ -155,24 +155,50 @@ def overview_section(result: SourceResult, lang: Lang) -> Section:
     return Section(texts["details.overview"], _overview_lines(result, result.overview, lang), notes, pages(result))
 
 
-def suing_section(result: SourceResult, lang: Lang, most: int | None = None) -> Section:
-    """Who sues the company, at most so many of them."""
+def _parties_section(
+    result: SourceResult, lang: Lang, kind: Literal["suing", "creditors"], most: int | None, none: str
+) -> Section:
+    """At most so many parties, then what the list lacks. `none` is the text for when there is nothing to list."""
     texts = TEXTS[lang]
     overview = result.overview
-    listed = overview.suing[:most]
+    parties = getattr(overview, kind) or []
+    more, unnamed, left_out = (getattr(overview, f"{kind}_{count}") for count in ("more", "unnamed", "left_out"))
     lines = []
-    for party in listed:
-        text = texts["suing.cases"].format(count=party.cases)
+    for party in parties[:most]:
+        text = texts["parties.cases"].format(count=party.cases)
         if party.latest:
-            text += f", {texts['suing.latest'].format(date=format_date(party.latest, lang))}"
+            text += f", {texts['parties.latest'].format(date=format_date(party.latest, lang))}"
         lines.append(Line(text, party.name))
-    more = overview.suing_more + len(overview.suing) - len(listed)
-    if more:
-        lines.append(Line(texts["suing.more"].format(count=more)))
+    more += len(parties) - len(lines)
     if not lines:
-        lines.append(Line(texts["report.no_flags.gaps" if result.partial else "report.no_flags"]))
-    notes = [*_courts_partial(result, lang), texts["details.suing_note"]]
-    return Section(texts["details.suing"], lines, notes, pages(result))
+        lines.append(Line(texts["parties.unknown" if unnamed or left_out else none]))
+    if more:
+        lines.append(Line(texts["parties.more"].format(count=more)))
+    if unnamed:
+        lines.append(Line(texts[f"{kind}.unnamed"].format(count=unnamed)))
+    if left_out:
+        lines.append(Line(texts["parties.left_out"].format(count=left_out)))
+    notes = [*_courts_partial(result, lang), texts[f"details.{kind}_note"], texts["details.appeal_note"]]
+    return Section(texts[f"details.{kind}"], lines, notes, pages(result))
+
+
+def suing_section(result: SourceResult, lang: Lang, most: int | None = None) -> Section:
+    """Who sues the company, at most so many of them."""
+    if result.overview.creditors is None:
+        none = "details.not_in_report"
+    elif result.overview.creditors:
+        none = "suing.only_insolvency"
+    else:
+        none = "report.no_flags.gaps" if result.partial else "report.no_flags"
+    return _parties_section(result, lang, "suing", most, none)
+
+
+def creditors_section(result: SourceResult, lang: Lang, most: int | None = None) -> Section | None:
+    """The creditors in the company's own insolvency, at most so many of them. None: there is no such case."""
+    if not result.overview.own_insolvency:
+        return None
+    # Every such case has a creditor or is counted as one without, so only an older report has nothing to say.
+    return _parties_section(result, lang, "creditors", most, "details.not_in_report")
 
 
 def _role(role: str, lang: Lang) -> str:
@@ -188,7 +214,7 @@ def people_section(result: SourceResult, lang: Lang) -> Section:
     lines = [Line(_role(person.role, lang), person.name) for person in known.people]
     if known.more:
         lines.append(Line(texts["people.more"].format(count=known.more)))
-    if known.status in ("unavailable", "failed"):
+    if known.status in ("unavailable", "failed", "not_imported"):
         lines.append(Line(texts[f"people.{known.status}"]))
     elif known.status == "ok" and not lines:
         lines.append(Line(texts["people.none"]))
@@ -214,7 +240,7 @@ def sections(report: Report, lang: Lang) -> list[Section]:
             Section(
                 texts["details.balance"],
                 _by_year(rows.years, rows.figures),
-                [f"{texts['figures.header']}."],
+                [texts["figures.note"]],
                 pages(sheets),
             )
         )
@@ -229,6 +255,8 @@ def sections(report: Report, lang: Lang) -> list[Section]:
         overview = overview_section(cases, lang)
         found.append(overview._replace(notes=[*overview.notes, *source_notes("courts", lang)]))
         found.append(suing_section(cases, lang, _LISTED_PARTIES))
+        if creditors := creditors_section(cases, lang, _LISTED_PARTIES):
+            found.append(creditors)
     else:
         # A report from before the overview has cases, but nothing about their parties.
         line = texts["details.not_in_report"] if cases.status == "ok" else source_line("courts", cases.status, lang)

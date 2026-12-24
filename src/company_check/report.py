@@ -60,8 +60,9 @@ async def load_latest(pool: asyncpg.Pool, cui: int, lang: Lang) -> Report | None
 
 
 def _is_fresh(report: Report, deps: Deps) -> bool:
-    # Made before the overview of the cases existed.
-    if any(r.source == "courts" and r.status == "ok" and r.overview is None for r in report.results):
+    # Made before the overview of the cases, or its list of creditors, existed.
+    courts = next(result for result in report.results if result.source == "courts")
+    if courts.status == "ok" and (courts.overview is None or courts.overview.creditors is None):
         return False
     partial = {result.source for result in report.results if result.partial}
     failed = any(

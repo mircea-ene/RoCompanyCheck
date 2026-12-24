@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal, get_args
+from typing import Literal, NamedTuple, get_args
 from xml.etree.ElementTree import Element
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from defusedxml import ElementTree
 
-from company_check.models import CaseKey, CategoryCount, CourtOverview, Fact, SourceResult, SuingParty
+from company_check.models import CaseKey, CategoryCount, CourtOverview, CourtParty, Fact, SourceResult
 from company_check.names import NAME_FORM, fold_upper, normalize_name
 from company_check.sources.common import log_failure, request
 
@@ -48,7 +48,8 @@ _LAST_DAY = date(2100, 1, 1)
 _CAP = 1000
 # How many of the cases become facts. The others only have a key.
 LISTED_CASES = 20
-# How many of the suing parties are named, and in how many characters. A company can have thousands of them.
+# How many of the suing parties, and of the creditors, are named, and in how many characters. A
+# company can have thousands of them.
 _NAMED_PARTIES = 100
 _NAME_LENGTH = 120
 
@@ -87,8 +88,20 @@ _ACTING = frozenset({"LICHIDATOR", "ADMINISTRATOR", "REPREZENTANT", "MANDATAR", 
 _TITLES = frozenset({"SOCIETATEA", "SOCIETATE", "COMERCIALA", "SC", "DEBITOAREA", "DEBITORUL"})
 # What follows a party's name after one of these says who acts for it, or where it is.
 _AFTER_NAME = re.compile(
-    r"(^|[\s,(\-]+)(prin|(legal\s+)?reprezentat[aă]?\s+(de|prin)|cu\s+(sediul|domiciliul))\b.*",
-    re.IGNORECASE | re.DOTALL,
+    r"(^|[\s,(\-]+)((?P<by>prin)|(legal\s+)?reprezentat[aă]?\s+(de|prin)|cu\s+(sediul|domiciliul|dom\b\.?\s*ales)"
+    r"|domiciliat[aă]?\s+[iî]n)\b",
+    re.IGNORECASE,
+)
+# "Prin" can also be a part of a name, such as "Prin noi înșine". It is one if nothing but these stands before it,
+_KINDS_OF_PARTY = frozenset(
+    "S C SC SOCIETATEA SOCIETATE COMERCIALA FIRMA ASOCIATIA FUNDATIA ORGANIZATIA SINDICATUL UNIUNEA FEDERATIA LIGA "
+    "COOPERATIVA INTREPRINDEREA CLUBUL CENTRUL PARTIDUL".split()
+)
+# unless one of these follows.
+_REPRESENTATIVE = re.compile(
+    r"\W*(av|avocat\w*|c\W?a|cab\w*|sca|mandatar\w*|reprezentant\w*|repr|administrator\w*|lichidator\w*|curator\w*"
+    r"|consilier\w*|primar\w*|director\w*|pre[sșş]edinte\w*|tutore\w*|procurator\w*|[iî]mputernicit\w*)\b",
+    re.IGNORECASE,
 )
 # What XML 1.0 does not allow. The service sends such characters, and one of them makes the whole answer unreadable.
 # Those that separate something become a space, so that no two words become one.
@@ -111,8 +124,14 @@ class _Claimant:
     key: str
     # As the court writes it.
     name: str
-    # Whether the party claims something, or defends itself.
-    claims: bool
+    # Whether the party claims something, whatever else its role says.
+    sues: bool
+    # Whether it is a creditor in an insolvency.
+    creditor: bool
+    # The name may be the company's own.
+    unclear: bool
+    # It is the company's name without the legal form, so it may also be its owner's.
+    formless: bool
 
 
 @dataclass
@@ -160,11 +179,11 @@ def _role_words(role: str) -> set[str]:
     return set(re.findall(r"\w+", fold_upper(role).partition(" PRIN ")[0]))
 
 
-def _claims(role: str, stage: str, insolvency: bool) -> bool | None:
-    """Whether a party with this role started the case, or it was brought against it. None: the role does not say."""
+def _sides(role: str, stage: str, insolvency: bool) -> tuple[bool, bool]:
+    """Whether a party with this role claims something, and whether something is claimed from it."""
     words, first = _role_words(role), _is_first_instance(stage)
     if words & _ACTING:
-        return None
+        return False, False
     appeal = words & (_APPEAL | _RESPONDENT)
     # Later than at first instance, these may also be the roles in the appeal itself.
     claimant = words & (_CLAIMANT | _PETITIONER if first or appeal else _CLAIMANT)
@@ -175,9 +194,18 @@ def _claims(role: str, stage: str, insolvency: bool) -> bool | None:
             claimant, defendant = words & _CREDITOR, words & _DEBTOR
         elif not words & (_APPEAL | _CREDITOR | _DEBTOR):
             defendant = words & _RESPONDENT
-    if bool(claimant) == bool(defendant):
-        return None
-    return bool(claimant)
+    return bool(claimant), bool(defendant)
+
+
+def _claims(role: str, stage: str, insolvency: bool) -> bool | None:
+    """Whether a party with this role started the case, or it was brought against it. None: the role does not say."""
+    claimant, defendant = _sides(role, stage, insolvency)
+    return None if claimant == defendant else claimant
+
+
+def _is_creditor(role: str) -> bool:
+    words = _role_words(role)
+    return bool(words & _CREDITOR) and not words & _ACTING
 
 
 def _is_debtor(role: str) -> bool:
@@ -265,10 +293,21 @@ def _day(text: str) -> date | None:
     return day if day > date.min else None
 
 
+def _without_details(written: str) -> str:
+    """A party's name without who acts for it and where it is, and otherwise as the court writes it."""
+    text = unicodedata.normalize("NFC", written)
+    for after in _AFTER_NAME.finditer(text):
+        name = text[: after.start()]
+        named = not _KINDS_OF_PARTY.issuperset(re.findall(r"\w+", fold_upper(name)))
+        if not after["by"] or named or _REPRESENTATIVE.match(text, after.end()):
+            return name
+    return text
+
+
 def _party_name(written: str) -> str:
     """A party's name as the court writes it, without its status, address, who acts for it, and invisible characters."""
     # Those of the category "Cf" show nothing, but can turn the text around them. The others separate.
-    text = "".join(char for char in _AFTER_NAME.sub("", written) if unicodedata.category(char) != "Cf")
+    text = "".join(char for char in _without_details(written) if unicodedata.category(char) != "Cf")
     return _without_status("".join(" " if unicodedata.category(char)[0] == "C" else char for char in text))
 
 
@@ -282,24 +321,29 @@ def _may_be_company(party: str, company: str) -> bool:
 def _claimants(
     parties: list[tuple[str, str]], roles: list[str], company: str, category: str, stage: str, insolvency: bool
 ) -> list[_Claimant]:
-    """The other parties of a record, given as written name and role, if the case may be against the company."""
-    own_insolvency = insolvency and any(map(_is_debtor, roles))
-    if not roles or _is_criminal(category) or any(_claims(role, stage, insolvency) for role in roles):
+    """The other parties of a record, given as written name and role, if the case may be against the company.
+
+    In the company's own insolvency its role as the debtor decides, whatever other roles it has there.
+    """
+    if not roles or _is_criminal(category):
         return []
-    if insolvency and not own_insolvency and any(_role_words(role) & _CREDITOR for role in roles):
-        return []
+    if not (insolvency and any(map(_is_debtor, roles))):
+        if any(_claims(role, stage, insolvency) for role in roles):
+            return []
+        if insolvency and any(_role_words(role) & _CREDITOR for role in roles):
+            return []
+    bare = NAME_FORM.sub("", company)
     found = []
     for written, role in parties:
-        if _may_be_company(normalize_name(written), company):
-            continue
-        claims = _claims(role, stage, insolvency)
-        if claims is None and own_insolvency and _role_words(role) & _CREDITOR and not _role_words(role) & _ACTING:
-            claims = True
-        if claims is None:
+        sues, _ = _sides(role, stage, insolvency)
+        creditor = insolvency and _is_creditor(role)
+        party = normalize_name(written)
+        if not (sues or creditor) or _is_company(party, company):
             continue
         name = _party_name(written)
         if key := normalize_name(name):
-            found.append(_Claimant(key, name, claims))
+            formless = bare != company and normalize_name(_without_details(written)) == bare
+            found.append(_Claimant(key, name, sues, creditor, _may_be_company(party, company), formless))
     return found
 
 
@@ -445,32 +489,66 @@ def _shortened(name: str) -> str:
     return name if len(name) <= _NAME_LENGTH else name[: _NAME_LENGTH - 1].rstrip() + "\u2026"
 
 
-def _suing(cases: Iterable[_Case], by_number: dict[str, list[_Record]]) -> dict[str, object]:
-    """The parties with a claim in these cases, as the fields of an overview."""
-    found: dict[str, list[_Case]] = {}
+class _Parties(NamedTuple):
+    listed: list[CourtParty]
+    more: int
+    # How many names may be the company's own.
+    left_out: int
+
+
+def _parties(claimants: Iterable[tuple[_Case, _Claimant, bool]], today: date) -> _Parties:
+    """The parties by name, those with the most cases first. The flag says whether a party may be named."""
+    # A case can list a party more than once.
+    found: dict[str, dict[tuple[str, str], _Case]] = {}
     spellings: dict[str, Counter[str]] = {}
-    for case in cases:
-        parties = [party for record in by_number[case.number] for party in record.claimants]
-        # A party on both sides does not sue.
-        claiming = {party.key for party in parties} - {party.key for party in parties if not party.claims}
-        for key in claiming:
-            found.setdefault(key, []).append(case)
-        for party in parties:
-            if party.key in claiming:
-                spellings.setdefault(party.key, Counter())[party.name] += 1
-    suing = [
-        SuingParty(
+    left_out: set[str] = set()
+    for case, party, named in claimants:
+        if not named:
+            left_out.add(party.key)
+            continue
+        found.setdefault(party.key, {})[case.number, case.court] = case
+        spellings.setdefault(party.key, Counter())[party.name] += 1
+    parties = [
+        CourtParty(
             name=_shortened(min(counted := spellings[key], key=lambda name: (-counted[name], name))),
-            cases=len(sued),
-            latest=max((case.day for case in sued if case.day), default=None),
+            cases=len(cases),
+            # A date in the future is mistyped.
+            latest=max((case.day for case in cases.values() if case.day and case.day <= today), default=None),
         )
-        for key, sued in found.items()
+        for key, cases in found.items()
     ]
-    suing.sort(key=lambda party: (-party.cases, -(party.latest or date.min).toordinal(), party.name))
-    return {"suing": suing[:_NAMED_PARTIES], "suing_more": len(suing[_NAMED_PARTIES:])}
+    parties.sort(key=lambda party: (-party.cases, -(party.latest or date.min).toordinal(), party.name))
+    return _Parties(parties[:_NAMED_PARTIES], len(parties[_NAMED_PARTIES:]), len(left_out))
 
 
-def _overview(cases: list[_Case], records: list[_Record]) -> CourtOverview:
+def _claiming(
+    against: list[_Case], own: list[_Case], by_number: dict[str, list[_Record]], today: date
+) -> dict[str, object]:
+    """Who sues the company and who is a creditor in its insolvency, as the fields of an overview."""
+    suing, creditors = [], []
+    suing_unnamed = creditors_unnamed = 0
+    for case in [*against, *own]:
+        is_own = case.own_insolvency
+        claimants = [party for record in by_number[case.number] for party in record.claimants]
+        # An owner may sue the company that bears the owner's name. In an insolvency it is more likely the company.
+        sues = [
+            (case, party, not party.unclear or (party.formless and not is_own)) for party in claimants if party.sues
+        ]
+        owed = [(case, party, not party.unclear) for party in claimants if party.creditor and is_own]
+        suing += sues
+        creditors += owed
+        named_owed = any(named for *_, named in owed)
+        suing_unnamed += not named_owed and not any(named for *_, named in sues)
+        creditors_unnamed += is_own and not named_owed
+    return {
+        **dict(zip(("suing", "suing_more", "suing_left_out"), _parties(suing, today), strict=True)),
+        "suing_unnamed": suing_unnamed,
+        **dict(zip(("creditors", "creditors_more", "creditors_left_out"), _parties(creditors, today), strict=True)),
+        "creditors_unnamed": creditors_unnamed,
+    }
+
+
+def _overview(cases: list[_Case], records: list[_Record], today: date) -> CourtOverview:
     """Who started the company's cases, what they are about, and who sues it."""
     by_number: dict[str, list[_Record]] = {}
     for record in records:
@@ -484,7 +562,7 @@ def _overview(cases: list[_Case], records: list[_Record]) -> CourtOverview:
         total=len(cases),
         **{group: len(groups.get(group, ())) for group in get_args(_Group.__value__)},
         categories=[CategoryCount(*found) for found in sorted(categories.items(), key=lambda c: (-c[1], c[0]))],
-        **_suing([*groups.get("against", ()), *groups.get("own_insolvency", ())], by_number),
+        **_claiming(groups.get("against", []), groups.get("own_insolvency", []), by_number, today),
     )
 
 
@@ -684,7 +762,7 @@ async def fetch_cases(client: httpx.AsyncClient, company_name: str) -> SourceRes
             return failed
         records, since, partial = found
         cases, unclear, unclear_insolvencies = _matched_cases(records, since)
-        overview = _overview(cases, records)
+        overview = _overview(cases, records, today)
     except _FAILURES as error:
         log_failure(logger, _SOURCE, error)
         return failed
