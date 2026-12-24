@@ -84,6 +84,13 @@ POSITIONS = {
     "total_equity.2024": 10,
     "total_debt.2024": 7,
     "employees.2024": 20,
+    "fixed_assets.2024": 1,
+    "current_assets.2024": 2,
+    "inventories.2024": 3,
+    "receivables.2024": 4,
+    "cash.2024": 5,
+    "total_income.2024": 14,
+    "total_expenses.2024": 15,
 }
 
 
@@ -332,6 +339,13 @@ async def test_financial_facts():
         "total_equity.2024": 37621075425,
         "total_debt.2024": 8682417713,
         "employees.2024": 7207,
+        "fixed_assets.2024": 36337358077,
+        "current_assets.2024": 18898605129,
+        "inventories.2024": 2582741714,
+        "receivables.2024": 7168842949,
+        "cash.2024": 8919405021,
+        "total_income.2024": 33435310514,
+        "total_expenses.2024": 28656904834,
     }
     for fact in result.facts:
         assert fact.id == f"anaf_financials.{fact.key}.2024"
@@ -451,7 +465,7 @@ async def test_one_failed_year_makes_the_result_partial():
     handler = replies(404, load("anaf_bilant_2024"))
     result = await financials(handler, [2023, 2024])
 
-    assert (result.status, result.partial, len(result.facts)) == ("ok", True, 6)
+    assert (result.status, result.partial, len(result.facts)) == ("ok", True, 13)
 
 
 async def test_all_years_failed():

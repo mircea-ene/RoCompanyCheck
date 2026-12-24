@@ -45,3 +45,7 @@ def test_formats():
     assert format_amount(-1234567, "ro") == "-1.234.567"
     assert format_date(date(2025, 3, 5), "en") == "5 March 2025"
     assert format_date(date(2025, 3, 5), "ro") == "05.03.2025"
+
+
+def test_a_bad_cui_is_told_that_a_name_works_too():
+    assert "name" in TEXTS["en"]["cui.format"] and "nume" in TEXTS["ro"]["cui.format"]

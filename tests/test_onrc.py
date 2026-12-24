@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import date
+from datetime import UTC, date, datetime
 
 import httpx
 import pytest
@@ -534,8 +534,49 @@ async def test_fetch_representatives(pool):
         ("PERSOANA UNU", "administrator"),
         ("PERSOANA DOI", "lichidator"),
     ]
+    assert (found.status, found.more) == ("ok", 0)
     nobody = await onrc.fetch_representatives(pool, 337)
     assert (nobody.file_date, nobody.people) == (date(2026, 12, 3), [])
+
+
+async def test_administrators_come_first_and_at_most_ten_are_kept(pool):
+    roles = ["administrator judiciar", "administrator", "lichidator", "administrator si reprezentant"]
+    people = [f"J40/1/2000^PERSOANA {n:02}^{role}^^^" for role in roles for n in range(4)]
+    await run(pool, Portal(people=people))
+
+    found = await onrc.fetch_representatives(pool, 1590082)
+
+    assert [person.role for person in found.people] == [roles[1]] * 4 + [roles[3]] * 4 + [roles[0]] * 2
+    assert found.more == 6
+
+
+async def cache(pool, *cuis):
+    for cui in cuis:
+        for lang in ("ro", "en"):
+            await db.save_report(pool, cui, lang, "{}", datetime(2026, 12, 1, tzinfo=UTC))
+
+
+async def cached(pool) -> set[int]:
+    return {row["cui"] for row in await pool.fetch("SELECT cui FROM report_cache")}
+
+
+async def test_an_import_drops_the_cached_reports_of_companies_with_a_shared_number(pool):
+    await cache(pool, 14399840, 337, 1590082, 999)
+
+    await run_shared(pool, firm(14399840, SHARED), firm(337, SHARED, name=MANY_NAMES))
+
+    assert await cached(pool) == {1590082, 999}
+
+
+async def test_a_failed_import_drops_no_cached_report(pool):
+    await run(pool, Portal())
+    await cache(pool, 14399840)
+
+    with pytest.raises(onrc.ImportFailedError):
+        firms = [firm(14399840, SHARED, name="ZARVON SRL"), firm(337, SHARED, name=MANY_NAMES)]
+        await run(pool, Portal(day="06.01.2027", firms=firms), today=date(2027, 1, 7))
+
+    assert await cached(pool) == {14399840}
 
 
 @pytest.mark.parametrize("table", ["onrc_name", "onrc_representative"])

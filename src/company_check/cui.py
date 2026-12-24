@@ -1,11 +1,13 @@
 """Validation of the CUI, the Romanian company identification number."""
 
 import re
+import unicodedata
 from typing import Literal
 
 _WEIGHTS = (7, 5, 3, 2, 1, 7, 5, 3, 2)
 # What people write before the number.
-_PREFIX = r"(?:CUI|CIF|CODFISCAL)?(?:RO)?"
+_LABEL = r"CUI(?:CIF)?|CIF(?:CUI)?|(?:COD)?TVA|CODFISCAL|CODUNICDEINREGISTRARE"
+_PREFIX = rf"(?:(?:{_LABEL})(?:NR|NUMAR)?)?(?:RO)?"
 _CUI = re.compile(rf"{_PREFIX}([1-9][0-9]{{1,9}})")
 _ONLY_DIGITS = re.compile(rf"{_PREFIX}[0-9]+")
 _ONLY_PREFIX = re.compile(_PREFIX)
@@ -22,8 +24,8 @@ class InvalidCui(ValueError):
 
 
 def _compact(text: str) -> str:
-    """Only the letters and digits: without spaces, punctuation and invisible characters."""
-    return re.sub(r"[\W_]+", "", text).upper()
+    """Only the letters and digits: without diacritics, spaces, punctuation and invisible characters."""
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFD", text)).upper()
 
 
 def is_meant_as_cui(text: str) -> bool:

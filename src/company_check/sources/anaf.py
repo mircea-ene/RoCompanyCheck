@@ -54,6 +54,13 @@ _INDICATORS = {
     "capitaluritotaldincare": "total_equity",
     "datorii": "total_debt",
     "numarmediudesalariati": "employees",
+    "activeimobilizatetotal": "fixed_assets",
+    "activecirculantetotaldincare": "current_assets",
+    "stocuri": "inventories",
+    "creante": "receivables",
+    "casasiconturilabanci": "cash",
+    "venituritotale": "total_income",
+    "cheltuielitotale": "total_expenses",
 }
 
 logger = logging.getLogger(__name__)

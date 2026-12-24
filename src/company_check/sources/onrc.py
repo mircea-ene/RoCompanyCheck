@@ -9,7 +9,6 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, asynccontextmanager
 from datetime import date, datetime
-from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo
 
 import asyncpg
@@ -18,7 +17,7 @@ from pydantic import BaseModel
 
 from company_check.cui import InvalidCui, parse_cui
 from company_check.db import NAME_INDEXES
-from company_check.models import Fact, SourceResult
+from company_check.models import Fact, Representative, Representatives, SourceResult
 from company_check.names import search_name
 from company_check.rules import DEREGISTERED, OPERATING
 from company_check.sources.common import log_failure, request
@@ -59,6 +58,9 @@ _MAX_NAME = 500
 
 # Any fixed number: it keeps two imports from running at once.
 _IMPORT_LOCK = 7_301_002
+
+# How many of a company's representatives are named.
+_NAMED_PEOPLE = 10
 
 _UNKNOWN_STATUS = "cod necunoscut"
 
@@ -327,6 +329,8 @@ INSERT INTO onrc_representative (cui, name, role)
     ) r JOIN onrc_stage_representative p USING (reg_no)
     WHERE NOT r.shared AND (r.all_struck_off OR NOT r.struck_off);
 ANALYZE onrc_representative;
+-- What a stored report says of a shared number may come from an import that did not know this.
+DELETE FROM report_cache WHERE cui IN (SELECT cui FROM onrc_company WHERE shared);
 """
 
 
@@ -510,19 +514,11 @@ async def fetch_status(pool: asyncpg.Pool, cui: int) -> SourceResult:
     return SourceResult(source=_SOURCE, status="ok", facts=facts, partial=rows[0]["some_shared"], **checked)
 
 
-class Representative(NamedTuple):
-    name: str
-    # As the registry writes it, such as "administrator" or "lichidator judiciar".
-    role: str
-
-
-class Representatives(NamedTuple):
-    file_date: date
-    # "ok": all that the file has, perhaps none. "partial": there may be others, because one of the company's
-    # registration numbers stands for several companies. "unavailable": nothing can be told, because all of them do or
-    # the company is not in the file.
-    status: Literal["ok", "partial", "unavailable"]
-    people: list[Representative]
+def _rank(role: str) -> int:
+    """The place of a role in the list: administrators first, before those a court named or who act for a while."""
+    if role == "administrator" or role.startswith("administrator si "):
+        return 0
+    return 1 if role.startswith("administrator") else 2
 
 
 async def fetch_representatives(pool: asyncpg.Pool, cui: int) -> Representatives | None:
@@ -542,5 +538,12 @@ async def fetch_representatives(pool: asyncpg.Pool, cui: int) -> Representatives
     if not rows:
         return None
     people = [Representative(row["name"], row["role"]) for row in rows if row["name"] is not None]
+    # They are sorted by role and name already.
+    people.sort(key=lambda person: _rank(person.role))
     status = "unavailable" if not rows[0]["some_own"] else "partial" if rows[0]["some_shared"] else "ok"
-    return Representatives(rows[0]["file_date"], status, people)
+    return Representatives(
+        status=status,
+        file_date=rows[0]["file_date"],
+        people=people[:_NAMED_PEOPLE],
+        more=len(people[_NAMED_PEOPLE:]),
+    )

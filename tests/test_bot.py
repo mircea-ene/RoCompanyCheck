@@ -25,7 +25,7 @@ from aiogram.methods import (
     SetMyCommands,
 )
 from aiogram.types import Update
-from facts import HEALTHY_YEAR, courts, financials
+from facts import HEALTHY_YEAR, SUING, SUING_PERSON, courts, detailed_courts, financials
 from fakes import CUI, RISE, fake_bot, settings
 
 from company_check import bot as app
@@ -360,17 +360,20 @@ async def test_one_check_at_a_time_for_each_user(chat, sources):
     release = asyncio.Event()
     sources.behaviour["courts"] = release.wait
     first = asyncio.create_task(chat.dispatcher.feed_update(chat.bot, message(USER, str(CUI))))
-    # The three other sources each show their progress, which must not come later, among the answers below.
-    await until(lambda: len(chat.texts()) == 4)
+    try:
+        # A user who is not turned away waits for the first check, and this one for `release`.
+        async with asyncio.timeout(5):
+            # The three other sources each show their progress, which must not come later, among the answers below.
+            await until(lambda: len(chat.texts()) == 4)
 
-    await chat.say(str(CUI))
-    assert chat.texts() == [TEXTS["en"]["bot.busy"]]
+            await chat.say(str(CUI))
+            assert chat.texts() == [TEXTS["en"]["bot.busy"]]
 
-    # Another user is served while this check waits.
-    await chat.say("/start", user_id=OTHER)
-    assert chat.texts() == [TEXTS["en"]["bot.start"]]
-
-    release.set()
+            # Another user is served while this check waits.
+            await chat.say("/start", user_id=OTHER)
+            assert chat.texts() == [TEXTS["en"]["bot.start"]]
+    finally:
+        release.set()
     await first
     await chat.say(str(CUI))
     assert TEXTS["en"]["bot.busy"] not in chat.texts()
@@ -749,6 +752,19 @@ async def test_watch_list_and_stop(chat):
     await chat.tap(f"remove:{CUI}:en", keyboard=listing.reply_markup)
     assert chat.texts() == [TEXTS["en"]["bot.no_watches"]]
     assert not await db.is_watched(chat.deps.pool, USER, CUI)
+
+
+async def test_a_watch_keeps_no_names_of_the_details(chat, sources):
+    sources.results["courts"] = detailed_courts()
+    await chat.say(str(CUI))
+    assert SUING_PERSON in await db.fetch_report(chat.deps.pool, CUI, "en")
+
+    await chat.tap(stamped(chat, "watch"))
+
+    stored = await chat.deps.pool.fetchval("SELECT baseline::text FROM watch")
+    assert SUING not in stored and SUING_PERSON not in stored
+    # The first check compares with these.
+    assert "case_keys" in stored
 
 
 async def test_stop_watching_under_the_brief(chat):

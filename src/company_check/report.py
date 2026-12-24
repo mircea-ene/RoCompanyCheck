@@ -60,8 +60,15 @@ async def load_latest(pool: asyncpg.Pool, cui: int, lang: Lang) -> Report | None
 
 
 def _is_fresh(report: Report, deps: Deps) -> bool:
+    # Made before the overview of the cases existed.
+    if any(r.source == "courts" and r.status == "ok" and r.overview is None for r in report.results):
+        return False
     partial = {result.source for result in report.results if result.partial}
-    if report.summary_failed or partial - {"courts"} or any(result.status == "failed" for result in report.results):
+    failed = any(
+        result.status == "failed" or (result.representatives and result.representatives.status == "failed")
+        for result in report.results
+    )
+    if report.summary_failed or failed or partial - {"courts"}:
         limit = _INCOMPLETE_TTL
     elif partial:
         limit = _PARTIAL_COURTS_TTL

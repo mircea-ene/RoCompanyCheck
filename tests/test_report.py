@@ -7,7 +7,20 @@ from unittest.mock import MagicMock
 import asyncpg
 import httpx
 import pytest
-from facts import HEALTHY_YEAR, TODAY, company, courts, financials, registry
+from facts import (
+    HEALTHY_YEAR,
+    MORE_FIGURES,
+    PERSON,
+    SUING,
+    SUING_PERSON,
+    TODAY,
+    company,
+    courts,
+    detailed_courts,
+    financials,
+    registry,
+    represented,
+)
 from fakes import CUI, NOW, RISE, settings
 from langchain_core.tracers.context import tracing_v2_enabled
 from langchain_core.tracers.langchain import LangChainTracer
@@ -667,3 +680,84 @@ async def test_the_201st_new_report_of_a_day_is_blocked(deps, claude, pool):
 
     assert isinstance(await build(deps, force=True), Report)
     assert await build(deps, force=True) == Refusal(reason="daily_limit")
+
+
+# --- The details, which are for the user only ---
+
+
+@pytest.fixture
+def represent(monkeypatch):
+    """Let the registry know these representatives, or fail."""
+
+    def use(answer):
+        async def fetch_representatives(pool, cui):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(graph.onrc, "fetch_representatives", fetch_representatives)
+
+    return use
+
+
+def registry_of(built: Report) -> SourceResult:
+    return next(result for result in built.results if result.source == "registry")
+
+
+async def test_nothing_of_the_details_reaches_claude(deps, sources, claude, represent):
+    represent(represented())
+    more = HEALTHY_YEAR | MORE_FIGURES
+    sources.results["courts"] = detailed_courts()
+    sources.results["anaf_financials"] = financials({2024: more, 2025: more | {"net_revenue": 1_200_000}})
+    # A first answer that is refused is repeated with its problems.
+    claude.answers = [[BAD], [RISE]]
+
+    built = await build(deps)
+
+    stored = built.model_dump_json()
+    assert all(name in stored for name in (SUING, SUING_PERSON, PERSON))
+    assert len(claude.requests) == 2
+    asked = repr(claude.requests)
+    assert "net_revenue" in asked
+    names = [SUING, *SUING_PERSON.split(), *PERSON.split(), "administrator", "Litigii"]
+    figures = [form for value in MORE_FIGURES.values() for form in (str(value), f"{value:,}")]
+    for secret in (*names, *MORE_FIGURES, *figures):
+        assert secret not in asked, secret
+
+
+async def test_the_details_are_stored_with_the_report(deps, sources, represent):
+    represent(represented())
+    sources.results["courts"] = detailed_courts()
+
+    built = await build(deps)
+
+    assert await report.load_latest(deps.pool, CUI, "en") == built
+    assert registry_of(built).representatives == represented()
+
+
+async def test_representatives_that_cannot_be_read_do_not_cost_the_statuses(deps, clock, represent, sources, caplog):
+    represent(OSError(f"the row of {PERSON}"))
+
+    built = await build(deps)
+
+    assert (registry_of(built).status, registry_of(built).representatives.status) == ("ok", "failed")
+    assert "OSError" in caplog.text and PERSON not in caplog.text
+    # Like every failure, it is tried again soon.
+    clock.now += timedelta(minutes=15)
+    sources.calls.clear()
+    await build(deps)
+    assert sources.calls
+
+
+async def test_a_report_from_before_the_details_still_loads_but_is_made_again(deps, sources, claude):
+    claude.answers = [[RISE], [RISE]]
+    built = await build(deps)
+    old = built.model_dump_json(exclude={"results": {"__all__": {"overview", "representatives"}}})
+    await deps.pool.execute("UPDATE report_cache SET report = $1", old)
+    assert (await report.load_latest(deps.pool, CUI, "en")).company == built.company
+    sources.calls.clear()
+
+    again = await build(deps)
+
+    assert sources.calls
+    assert again.results[2].overview is not None

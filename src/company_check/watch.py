@@ -43,8 +43,10 @@ _UNTOLD_DAYS = 7
 _TOLD_CASES = 10
 # From the best to the worst.
 _STATES = ("full", "partial", "failed")
-# The comparison data in a report. The memory holds it in a smaller form, so the baseline goes without.
-_CASE_KEYS = {"results": {"__all__": {"case_keys"}}}
+# What a baseline goes without: the details, which hold names and are not watched,
+DETAILS = {"results": {"__all__": {"overview", "representatives"}}}
+# and, once the memory holds them in a smaller form, the keys.
+_NOT_KEPT = {"results": {"__all__": {"case_keys", "overview", "representatives"}}}
 
 type State = Literal["full", "partial", "failed"]
 
@@ -111,8 +113,26 @@ def _number(fact: Fact) -> str:
     return fact.id.rpartition(".")[2]
 
 
+def _with_statuses(was: SourceResult, now: SourceResult) -> SourceResult:
+    """The registry statuses known before, and those that a partial answer adds. It cannot say that one is gone."""
+    if was.status == "failed":
+        return now
+    known = {fact.value for fact in was.facts if fact.key == "status_code"}
+    added = [_number(fact) for fact in now.facts if fact.key == "status_code" and fact.value not in known]
+    last = max((int(_number(fact)) for fact in was.facts), default=0)
+    numbers = {number: last + place for place, number in enumerate(added, 1)}
+    facts = [
+        fact.model_copy(update={"id": f"{fact.id.rpartition('.')[0]}.{numbers[_number(fact)]}"})
+        for fact in now.facts
+        if _number(fact) in numbers
+    ]
+    return was.model_copy(update={"status": "ok", "facts": was.facts + facts}) if facts else was
+
+
 def _kept(was: SourceResult, now: SourceResult) -> SourceResult:
     """What is known of a source from now on. Data that is not there any more contradicts nothing, so it is kept."""
+    if now.source == "registry" and now.status == "ok" and now.partial:
+        return _with_statuses(was, now)
     if not _comparable(now):
         return was
     if now.source == "courts":
@@ -309,7 +329,9 @@ def diff_reports(old: Report, new: Report, courts: Courts) -> list[Change]:
         names = _values(report, "registry", "status")
         statuses.append({code: names.get(n) for n, code in _values(report, "registry", "status_code").items()})
     was, now = statuses
-    changes += [Change("status_added", (name,)) for code, name in now.items() if code not in was]
+    # The first statuses there are to see are not new at the company.
+    if _result(before, "registry").status != "failed":
+        changes += [Change("status_added", (name,)) for code, name in now.items() if code not in was]
     changes += [Change("status_removed", (name,)) for code, name in was.items() if code not in now]
     if not renamed:
         changes += _case_changes(courts, new)
@@ -452,7 +474,7 @@ async def _tell(
             stamp = messages.stamp(known) if known else 0
             keyboard = messages.report_keyboard(cui, lang, watched=True, stamp=stamp)
             await messages.send(bot, user_id, lines, keyboard, _MAX_WAIT_SECONDS)
-        baseline = after.baseline.model_dump_json(exclude=_CASE_KEYS) if after.baseline else None
+        baseline = after.baseline.model_dump_json(exclude=_NOT_KEPT) if after.baseline else None
         gone, memory = after.gone, after.memory.model_dump_json()
     except TelegramForbiddenError:
         logger.info("a user blocked the bot or is deleted: their watches are removed")

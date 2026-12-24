@@ -7,7 +7,22 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.methods import SendMessage
-from facts import HEALTHY_YEAR, TODAY, company, courts, creditor_case, financials, own_case, registry
+from facts import (
+    HEALTHY_YEAR,
+    MORE_FIGURES,
+    PERSON,
+    SUING,
+    SUING_PERSON,
+    TODAY,
+    company,
+    courts,
+    creditor_case,
+    detailed_courts,
+    financials,
+    own_case,
+    registry,
+    represented,
+)
 from fakes import CUI, NOW, RISE, fake_bot, settings
 from pypdf import PdfReader
 
@@ -286,6 +301,70 @@ def test_registry_statuses():
     new = make(healthy_results(registry=registry((9002, "nouă"), (1048, "funcțiune"))))
 
     assert kinds(diff_reports(old, new)) == [("status_added", "nouă"), ("status_removed", "veche")]
+
+
+def partly(result: SourceResult) -> SourceResult:
+    return result.model_copy(update={"partial": True})
+
+
+OPERATING, INSOLVENT, OLD_STATUS = (1048, "funcțiune"), (1070, "insolvență"), (9001, "veche")
+
+
+def test_a_partial_registry_result_adds_statuses_and_removes_none():
+    old = make(healthy_results(registry=registry(OPERATING, OLD_STATUS)))
+    new = make(healthy_results(registry=partly(registry(INSOLVENT, OPERATING))))
+
+    told = [("flag_raised", "insolvency_status"), ("status_added", "insolvență")]
+    assert kinds(diff_reports(old, new)) == told
+    # Once, and what a full result then lacks is told as before.
+    assert kinds(diff_reports(old, new, new)) == []
+    full = make(healthy_results(registry=registry(OPERATING, INSOLVENT)))
+    assert kinds(diff_reports(old, new, full)) == [("status_removed", "veche")]
+
+
+def test_a_partial_registry_result_can_follow_another():
+    old = make(healthy_results(registry=partly(registry(OPERATING))))
+    new = make(healthy_results(registry=partly(registry((9002, "nouă")))))
+
+    assert kinds(diff_reports(old, new)) == [("status_added", "nouă")]
+    assert kinds(diff_reports(old, new, old, new)) == []
+
+
+def test_a_partial_registry_result_can_follow_one_without_statuses():
+    nothing = SourceResult(source="registry", status="not_found", facts=[])
+    new = make(healthy_results(registry=partly(registry(OPERATING))))
+
+    assert kinds(diff_reports(make(healthy_results(registry=nothing)), new)) == [("status_added", "funcțiune")]
+
+
+def test_the_first_partial_registry_result_raises_flags_but_calls_no_status_new():
+    old = make(healthy_results(registry=failed("registry")))
+    new = make(healthy_results(registry=partly(registry(OPERATING, INSOLVENT))))
+
+    assert kinds(diff_reports(old, new)) == [("flag_raised", "insolvency_status")]
+    assert kinds(diff_reports(old, new, new)) == []
+
+
+def test_the_details_of_a_report_are_no_change():
+    old = make(healthy_results(courts=courts(*[creditor_case() | {"number": f"{n}/3/2025"} for n in range(7)])))
+    new_registry = registry(OPERATING).model_copy(update={"representatives": represented()})
+    figures = financials({2024: HEALTHY_YEAR | MORE_FIGURES, 2025: HEALTHY_YEAR | MORE_FIGURES})
+    new = make(healthy_results(courts=detailed_courts(), registry=new_registry, anaf_financials=figures))
+
+    assert diff_reports(old, new) == []
+    assert diff_reports(new, old) == []
+
+
+async def test_a_baseline_keeps_no_names(work, sources):
+    await work.add(1)
+    sources.results["courts"] = detailed_courts()
+    sources.results["registry"] = registry(OPERATING).model_copy(update={"representatives": represented()})
+
+    await work.run()
+
+    stored = await work.deps.pool.fetchval("SELECT baseline::text FROM watch")
+    assert "funcțiune" in stored
+    assert not [name for name in (SUING, SUING_PERSON, PERSON) if name in stored]
 
 
 def test_vat_inactivity_and_name():

@@ -18,7 +18,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from company_check.config import Settings
 from company_check.db import create_pool, init_schema
-from company_check.models import Company, Flag, Sentence, SourceResult
+from company_check.models import Company, Flag, Representatives, Sentence, SourceResult
 from company_check.rules import evaluate, facts_by_id
 from company_check.sources import anaf, courts, onrc
 from company_check.summary import SummaryUnavailable, TooFewFigures, summarize, template_summary, verify
@@ -134,7 +134,17 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
         return await source("courts", courts.fetch_cases(deps.http, state["company"].name))
 
     async def registry(state: CheckState) -> dict:
-        return await source("registry", onrc.fetch_status(deps.pool, state["cui"]))
+        async def fetch() -> SourceResult:
+            result = await onrc.fetch_status(deps.pool, state["cui"])
+            try:
+                representatives = await onrc.fetch_representatives(deps.pool, state["cui"])
+            except Exception as error:
+                # Only the kind of error: its text may quote names. The statuses are good without them.
+                logger.error("the representatives could not be read: %s", type(error).__name__)
+                representatives = Representatives(status="failed")
+            return result.model_copy(update={"representatives": representatives})
+
+        return await source("registry", fetch())
 
     def flags(state: CheckState) -> dict:
         return {"flags": evaluate(state["results"], deps.today())}

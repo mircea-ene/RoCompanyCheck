@@ -2,7 +2,16 @@
 
 from datetime import UTC, date, datetime
 
-from company_check.models import CaseKey, Fact, SourceResult
+from company_check.models import (
+    CaseKey,
+    CategoryCount,
+    CourtOverview,
+    Fact,
+    Representative,
+    Representatives,
+    SourceResult,
+    SuingParty,
+)
 
 TODAY = date(2026, 12, 23)
 
@@ -52,6 +61,50 @@ def registry(*statuses: tuple[int, str]) -> SourceResult:
     return SourceResult(source="registry", status="ok", facts=facts)
 
 
+def overview(total: int = 0, **values) -> CourtOverview:
+    """An overview whose cases are all unclear, unless `values` say otherwise."""
+    values = {
+        "total": total,
+        "started": 0,
+        "against": 0,
+        "own_insolvency": 0,
+        "creditor": 0,
+        "criminal": 0,
+        "other": total,
+        "categories": [CategoryCount("Civil", total)] if total else [],
+        "suing": [],
+        "suing_more": 0,
+    } | values
+    return CourtOverview(**values)
+
+
+# Invented names, which must never reach Claude, a log or a watch's baseline.
+SUING = "PARTEA SRL"
+SUING_PERSON = "EXEMPLU VASILE"
+PERSON = "PERSOANA UNU"
+
+
+def detailed_courts(**values) -> SourceResult:
+    """Seven cases, some of them against the company."""
+    seen = {
+        "started": 1,
+        "against": 3,
+        "creditor": 1,
+        "criminal": 1,
+        "other": 1,
+        "categories": [CategoryCount("Litigii cu profesioniştii", 4), CategoryCount("Civil", 3)],
+        "suing": [SuingParty(SUING, 2, date(2026, 2, 3)), SuingParty(SUING_PERSON, 1, None)],
+    } | values
+    cases = [creditor_case() | {"number": f"{n}/3/2025"} for n in range(7)]
+    return courts(*cases).model_copy(update={"overview": overview(7, **seen)})
+
+
+def represented(status: str = "ok", **values) -> Representatives:
+    people = [Representative(PERSON, "administrator"), Representative("PERSOANA DOI", "lichidator judiciar")]
+    values = {"file_date": date(2026, 12, 3), "people": people, "more": 0} | values
+    return Representatives(status=status, **values)
+
+
 def courts(*cases: dict[str, str], unclear: int = 0, unclear_insolvencies: int = 0, partial: bool = False):
     """Each case is given by its keys without `case_`. As from the source, only the first 20 are listed."""
     facts = [
@@ -72,7 +125,8 @@ def courts(*cases: dict[str, str], unclear: int = 0, unclear_insolvencies: int =
         )
         for case in cases
     ]
-    return SourceResult(source="courts", status="ok", facts=facts, partial=partial, case_keys=keys)
+    seen = overview(len(cases))
+    return SourceResult(source="courts", status="ok", facts=facts, partial=partial, case_keys=keys, overview=seen)
 
 
 def own_case(day: str, number: str = "1234/3/2025") -> dict[str, str]:
@@ -104,6 +158,18 @@ HEALTHY_YEAR = {
     "total_equity": 300_000,
     "total_debt": 90_000,
     "employees": 12,
+}
+
+
+# What a balance sheet has beside the figures above.
+MORE_FIGURES = {
+    "total_income": 1_100_000,
+    "total_expenses": 1_040_000,
+    "fixed_assets": 150_000,
+    "current_assets": 240_000,
+    "inventories": 60_000,
+    "receivables": 80_000,
+    "cash": 101_500,
 }
 
 

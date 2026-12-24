@@ -207,7 +207,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "refusal.not_legal_entity": "Only legal entities can be checked.",
         "refusal.unavailable": "The company data could not be fetched from ANAF. Try again later.",
         "refusal.daily_limit": "The daily limit of new checks has been reached. Try again tomorrow.",
-        "cui.format": "This is not a CUI: it has 2 to 10 digits, optionally after RO.",
+        "cui.format": "This is not a CUI: it has 2 to 10 digits, optionally after RO. A name works too.",
         "cui.check_digit": "This CUI is mistyped: its check digit is wrong.",
     },
     "ro": {
@@ -415,7 +415,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "refusal.not_legal_entity": "Pot fi verificate doar persoanele juridice.",
         "refusal.unavailable": "Datele companiei nu au putut fi preluate de la ANAF. Încercați mai târziu.",
         "refusal.daily_limit": "S-a atins limita zilnică de verificări noi. Încercați mâine.",
-        "cui.format": "Acesta nu este un CUI: are între 2 și 10 cifre, opțional după RO.",
+        "cui.format": "Acesta nu este un CUI: are între 2 și 10 cifre, opțional după RO. Merge și numele companiei.",
         "cui.check_digit": "CUI-ul este greșit: cifra de control nu se potrivește.",
     },
 }
