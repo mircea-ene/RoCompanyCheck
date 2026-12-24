@@ -72,6 +72,8 @@ _WRITTEN_FORM = re.compile(
     r"|SOCIETATEA? CU R[AĂ]SPUNDERE LIMITAT[AĂ]|SOCIETATEA? PE AC[TŢȚ]IUNI)\s*$",
     re.IGNORECASE,
 )
+# A number with the court and the year, which stands for one case at every court. More can follow, such as "/a1".
+_FULL_NUMBER = re.compile(r"\d+/\d+/\d{4}(?!\d)")
 # Words that may stand with "debtor" in the debtor's own role. "Creditor al debitorului" is not one.
 _DEBTOR = frozenset({"DEBITOR", "DEBITOARE"})
 _PROCEDURAL = frozenset("INTIMAT APELANT RECURENT CONTESTATOR PETENT REVIZUENT INTERVENIENT PARAT RECLAMANT".split())
@@ -535,11 +537,13 @@ def _claiming(
         sues = [
             (case, party, not party.unclear or (party.formless and not is_own)) for party in claimants if party.sues
         ]
-        # Another court can use the same old number for an insolvency that is not the company's.
+        # Old numbers have no court or year, so another court can use one for an insolvency that is not the company's.
+        # In the other records of its own insolvency the company can have any role, such as a respondent in an appeal.
+        one_case = _FULL_NUMBER.match(case.number)
         owed = [
             (case, party, not party.unclear)
             for record in records
-            if is_own and any(map(_is_debtor, record.roles))
+            if is_own and (one_case or record.court == case.court)
             for party in record.claimants
             if party.creditor
         ]

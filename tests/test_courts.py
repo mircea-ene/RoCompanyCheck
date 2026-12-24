@@ -1215,22 +1215,43 @@ async def test_a_party_can_be_a_creditor_and_sue():
     assert result.overview.suing == result.overview.creditors == both
 
 
-async def test_creditors_come_only_from_records_with_the_company_as_the_debtor():
+def in_insolvency(role: str, creditor: str, **options) -> str:
+    return at(options.pop("stage", "Fond"), role, category="Faliment", others=[(creditor, "Creditor")], **options)
+
+
+async def creditors_of(*cases: str) -> list[str]:
+    result, _ = await fetch(answer(*cases))
+    assert result.overview.creditors_unnamed == 0
+    return sorted(party.name for party in result.overview.creditors)
+
+
+@pytest.mark.parametrize("role", ["Intervenient", "Intimat", "Pârât"])
+async def test_a_number_of_two_courts_does_not_mix_their_creditors(role):
     """Two courts can use one old number for cases that have nothing to do with each other."""
-    result, _ = await fetch(
-        answer(
-            at("Fond", "Debitor", number="1/1", category="Faliment", others=[("BETA SRL", "Creditor")]),
-            at(
-                "Fond",
-                "Intervenient",
-                number="1/1",
-                court="TribunalulIASI",
-                category="Faliment",
-                others=[("GAMA SRL", "Creditor"), ("DELTA SRL", "Debitor")],
-            ),
-        )
+    found = await creditors_of(
+        in_insolvency("Debitor", "BETA SRL", number="1/1999", court="TribunalulCLUJ"),
+        in_insolvency(role, "GAMA SRL", number="1/1999", court="TribunalulIASI"),
     )
-    assert [party.name for party in result.overview.creditors] == ["BETA SRL"]
+    assert found == ["BETA SRL"]
+
+
+@pytest.mark.parametrize("role", ["Debitor", "Intimat", "Apelant", "Recurent", "Pârât"])
+@pytest.mark.parametrize(
+    ("number", "court"),
+    [
+        # At the same court, whatever the number.
+        ("1/1999", "TribunalulCLUJ"),
+        # A full number stands for one case at every court.
+        ("1234/3/2025", "CurteadeApelCLUJ"),
+        ("1234/3/2025/a1", "CurteadeApelCLUJ"),
+    ],
+)
+async def test_creditors_come_from_every_record_of_the_case(role, number, court):
+    found = await creditors_of(
+        in_insolvency("Debitor", "BETA SRL", number=number, court="TribunalulCLUJ"),
+        in_insolvency(role, "GAMA SRL", number=number, court=court, stage="Apel"),
+    )
+    assert found == ["BETA SRL", "GAMA SRL"]
 
 
 async def test_a_creditor_that_enforces_a_debt_sues():
