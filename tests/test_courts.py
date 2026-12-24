@@ -433,7 +433,13 @@ async def test_a_case_seen_in_two_windows_is_counted_once():
     assert (values(result)["case_count"], values(result)["unclear_match_count"]) == (1, 1)
 
 
-async def test_failed_windows_leave_the_others():
+async def test_failed_windows_leave_the_others(monkeypatch):
+    async def at_once(work, *args):
+        return work(*args)
+
+    # An answer that a thread reads late would end a row of failures late.
+    monkeypatch.setattr(courts.asyncio, "to_thread", at_once)
+
     def reply(start: str):
         return answer(case(start, day=start)) if start >= "2026-06" else httpx.ReadTimeout("slow")
 
