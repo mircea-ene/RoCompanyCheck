@@ -9,6 +9,9 @@ from company_check.config import Settings
 # Any fixed number: it keeps two processes from creating the tables at once.
 _SCHEMA_LOCK = 7_301_001
 
+# Which row of onrc_look is whose.
+REGISTRY_LOOK, CONTRACTS_LOOK = 1, 2
+
 # What finds companies by name. An import builds them on a new table, which then takes the place of the old one.
 NAME_INDEXES = {
     "onrc_name_search_idx": "btree (struck_off, search)",
@@ -64,7 +67,21 @@ CREATE TABLE IF NOT EXISTS onrc_status_name (code integer NOT NULL, name text NO
 CREATE TABLE IF NOT EXISTS onrc_import (
     file_date date NOT NULL, dataset_url text NOT NULL, imported_at timestamptz NOT NULL
 );
--- One row: when the bot last looked for a new registry file, which attempt of that day it was, and when it looks next.
+-- Public contracts (SEAP), one row for each contract and winner with a Romanian CUI. `value` is in lei and must not be
+-- added up: partners each have the full value, and a `framework` states a maximum that its `call_off`s repeat.
+CREATE TABLE IF NOT EXISTS seap_contract (
+    cui bigint NOT NULL, buyer_cui bigint NOT NULL, buyer text NOT NULL, number text NOT NULL, signed date NOT NULL,
+    kind text NOT NULL, value bigint, notice text NOT NULL, subject text NOT NULL
+);
+{_create_index("seap_contract_cui_idx", "seap_contract", "btree (cui)")}
+-- One row: the quarters, such as 2026-Q3, in the table above, and those that were not published. `resources` are the
+-- files, each with the time of its last change.
+CREATE TABLE IF NOT EXISTS seap_import (
+    first_quarter text NOT NULL, last_quarter text NOT NULL, dataset_url text NOT NULL,
+    imported_at timestamptz NOT NULL, missing text[] NOT NULL, resources text[] NOT NULL
+);
+-- One row for each dataset, 1 the registry and 2 the public contracts: when the bot last looked for a new file, which
+-- attempt of that day it was, and when it looks next.
 CREATE TABLE IF NOT EXISTS onrc_look (
     id integer PRIMARY KEY, looked_at timestamptz NOT NULL, attempt integer NOT NULL, next_at timestamptz NOT NULL
 );
@@ -162,20 +179,23 @@ async def count_check(pool: asyncpg.Pool, day: date, limit: int) -> bool:
     return used is not None
 
 
-async def fetch_look(pool: asyncpg.Pool) -> asyncpg.Record | None:
-    return await pool.fetchrow("SELECT looked_at, attempt, next_at FROM onrc_look")
+async def fetch_look(pool: asyncpg.Pool, look_id: int = REGISTRY_LOOK) -> asyncpg.Record | None:
+    return await pool.fetchrow("SELECT looked_at, attempt, next_at FROM onrc_look WHERE id = $1", look_id)
 
 
-async def save_look(pool: asyncpg.Pool, looked_at: datetime, attempt: int, next_at: datetime) -> None:
+async def save_look(
+    pool: asyncpg.Pool, looked_at: datetime, attempt: int, next_at: datetime, look_id: int = REGISTRY_LOOK
+) -> None:
     await pool.execute(
         """
-        INSERT INTO onrc_look VALUES (1, $1, $2, $3)
+        INSERT INTO onrc_look VALUES ($4, $1, $2, $3)
         ON CONFLICT (id) DO UPDATE SET looked_at = excluded.looked_at, attempt = excluded.attempt,
             next_at = excluded.next_at
         """,
         looked_at,
         attempt,
         next_at,
+        look_id,
     )
 
 

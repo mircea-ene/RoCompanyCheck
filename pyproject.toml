@@ -16,6 +16,7 @@ dependencies = [
     "langsmith",
     "pydantic",
     "pydantic-settings",
+    "python-calamine",
 ]
 
 [project.optional-dependencies]

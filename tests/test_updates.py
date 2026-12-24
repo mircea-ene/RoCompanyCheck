@@ -1,4 +1,4 @@
-"""The daily look for a new registry file, and its import by the running bot."""
+"""The daily look for new files of each dataset, and their import by the running bot."""
 
 import asyncio
 import logging
@@ -19,7 +19,7 @@ from test_onrc import STATUS_HEADER, STATUSES, Portal, csv, stored
 from company_check import bot as app
 from company_check import db, updates
 from company_check.presentation import BUCHAREST
-from company_check.sources import onrc
+from company_check.sources import onrc, seap
 
 NEW, OLDER = date(2026, 12, 3), date(2026, 11, 5)
 
@@ -31,7 +31,8 @@ def portal():
 
 @pytest.fixture
 async def bot(deps, portal, database_arguments, monkeypatch):
-    """The dependencies of a bot whose data.gov.ro is `portal`."""
+    """The dependencies of a bot whose data.gov.ro is `portal`, which has only the registry."""
+    monkeypatch.setattr(updates, "DATASETS", (updates.REGISTRY,))
 
     async def create_pool(settings):
         return await asyncpg.create_pool(**database_arguments, min_size=1, max_size=2)
@@ -277,10 +278,10 @@ async def test_a_database_that_is_away_does_not_end_the_updates(bot, clock, monk
     fetch = db.fetch_look
     answers = [OSError("SECRET"), OSError("SECRET")]
 
-    async def fetch_look(pool):
+    async def fetch_look(*args):
         if answers:
             raise answers.pop()
-        return await fetch(pool)
+        return await fetch(*args)
 
     monkeypatch.setattr(db, "fetch_look", fetch_look)
 
@@ -334,3 +335,90 @@ async def test_updates_start_only_once_polling_works(bot, monkeypatch):
         await asyncio.wait_for(app.serve(bot, telegram), 5)
 
     assert started == []
+
+
+# --- Several datasets ---
+
+
+@pytest.fixture
+def imports(monkeypatch):
+    """Imports that only record that they ran, or fail with the error given for them."""
+    monkeypatch.setattr(updates, "DATASETS", (updates.REGISTRY, updates.CONTRACTS))
+    ran, errors = [], {}
+
+    def importer(name, result):
+        async def import_latest(*args, **kwargs):
+            ran.append(name)
+            if name in errors:
+                raise errors[name]
+            return result
+
+        return import_latest
+
+    monkeypatch.setattr(updates, "import_latest", importer("registry", NEW))
+    monkeypatch.setattr(seap, "import_latest", importer("contracts", "2026-Q3"))
+    return ran, errors
+
+
+async def one_tick(monkeypatch, deps) -> None:
+    async def sleep(seconds):
+        raise Stopped
+
+    monkeypatch.setattr(updates.asyncio, "sleep", sleep)
+    with pytest.raises(Stopped):
+        await updates.update_forever(deps)
+
+
+def test_the_bot_updates_every_dataset_and_each_has_its_own_look():
+    assert updates.DATASETS == (updates.REGISTRY, updates.CONTRACTS)
+    assert [dataset.look_id for dataset in updates.DATASETS] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError("SECRET"), onrc.ImportFailedError("too small"), ValueError("SECRET")],
+    ids=lambda e: type(e).__name__,
+)
+@pytest.mark.parametrize("failing", ["registry", "contracts"])
+async def test_a_dataset_that_fails_does_not_stop_the_others(bot, imports, monkeypatch, caplog, failing, error):
+    ran, errors = imports
+    errors[failing] = error
+
+    await one_tick(monkeypatch, bot)
+
+    assert ran == ["registry", "contracts"]
+    assert ("the registry" if failing == "registry" else "the public contracts") in caplog.text
+    assert "SECRET" not in caplog.text
+
+
+async def test_a_look_that_cannot_be_planned_does_not_stop_the_others(bot, imports, monkeypatch, caplog):
+    fetch = db.fetch_look
+
+    async def fetch_look(pool, look_id):
+        if look_id == 1:
+            raise OSError("SECRET")
+        return await fetch(pool, look_id)
+
+    monkeypatch.setattr(db, "fetch_look", fetch_look)
+
+    await one_tick(monkeypatch, bot)
+
+    assert imports[0] == ["contracts"]
+    assert "the registry update could not be planned: OSError" in caplog.text
+
+
+async def test_each_dataset_has_its_own_schedule(bot, imports, clock, monkeypatch):
+    """A bot that already looked for the registry today still looks for the contracts, once."""
+    ran, errors = imports
+    await db.save_look(bot.pool, clock.now, 1, clock.now + timedelta(days=1))
+    errors["contracts"] = OSError()
+
+    await one_tick(monkeypatch, bot)
+    assert ran == ["contracts"]
+
+    looks = {row["id"]: row["next_at"] for row in await bot.pool.fetch("SELECT id, next_at FROM onrc_look")}
+    assert looks == {1: clock.now + timedelta(days=1), 2: clock.now + timedelta(minutes=30)}
+    clock.now += timedelta(minutes=30)
+    for dataset in updates.DATASETS:
+        await updates.look_if_due(bot, dataset)
+    assert ran == ["contracts"] * 2

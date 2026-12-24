@@ -1,11 +1,15 @@
-"""Automatic registry updates: once a day the running bot looks for a new file, and imports it in the background.
+"""Automatic updates of the imported data: once a day the running bot looks for new files of each dataset, and imports
+them in the background, one dataset after the other.
 
-When to look next is stored, so that a bot that is restarted often neither looks each time nor forgets to.
+When to look next is stored for each dataset, so that a bot that is restarted often neither looks each time nor forgets
+to.
 """
 
 import asyncio
 import logging
 import random
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import asyncpg
@@ -16,8 +20,9 @@ from company_check.db import create_pool
 from company_check.graph import Deps
 from company_check.logs import kind_of
 from company_check.presentation import BUCHAREST, is_old
-from company_check.sources.common import may_be_temporary
-from company_check.sources.onrc import ImportFailedError, ImportRunningError, import_latest
+from company_check.sources import seap
+from company_check.sources.common import ImportFailedError, ImportRunningError, may_be_temporary
+from company_check.sources.onrc import import_latest
 
 # The look is at a random minute between these hours in Romania, so that not every installation asks at once.
 _HOURS = (2, 6)
@@ -29,6 +34,30 @@ _ATTEMPTS = len(_PAUSES) + 1
 _TICK_SECONDS = 5 * 60
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Dataset:
+    # The row of onrc_look that says when to look next. It must never change.
+    look_id: int
+    # What the log calls it.
+    name: str
+    update: Callable[[asyncpg.Pool, Deps], Awaitable[None]]
+
+
+async def _update_registry(pool: asyncpg.Pool, deps: Deps) -> None:
+    file_date = await import_latest(pool, deps.http, today=deps.today())
+    if is_old(file_date, deps.today()):
+        logger.warning("the newest registry files found are of %s: has their title changed?", file_date)
+
+
+async def _update_contracts(pool: asyncpg.Pool, deps: Deps) -> None:
+    await seap.import_latest(pool, deps.http, today=deps.today())
+
+
+REGISTRY = Dataset(db.REGISTRY_LOOK, "registry", _update_registry)
+CONTRACTS = Dataset(db.CONTRACTS_LOOK, "public contracts", _update_contracts)
+DATASETS = (REGISTRY, CONTRACTS)
 
 
 def _tomorrow(now: datetime) -> datetime:
@@ -47,9 +76,9 @@ def _is_connection_failure(error: Exception) -> bool:
     )
 
 
-async def look_if_due(deps: Deps) -> None:
-    """Look for a new registry file, and import it, if it is time to."""
-    now, last = deps.now(), await db.fetch_look(deps.pool)
+async def look_if_due(deps: Deps, dataset: Dataset = REGISTRY) -> None:
+    """Look for new files of a dataset, and import them, if it is time to."""
+    now, last = deps.now(), await db.fetch_look(deps.pool, dataset.look_id)
     if last and now < last["next_at"]:
         return
     same_day = last and last["looked_at"].astimezone(BUCHAREST).date() == now.astimezone(BUCHAREST).date()
@@ -59,44 +88,45 @@ async def look_if_due(deps: Deps) -> None:
         return deps.now() + _PAUSES[attempt - 1] if attempt < _ATTEMPTS else _tomorrow(now)
 
     # As if it had failed already: a bot that is stopped or killed each time must not download without end.
-    await db.save_look(deps.pool, now, attempt, next_attempt())
+    await db.save_look(deps.pool, now, attempt, next_attempt(), dataset.look_id)
     try:
         # Its own connection, because an import keeps it for minutes.
         async with await create_pool(deps.settings) as pool:
-            file_date = await import_latest(pool, deps.http, today=deps.today())
+            await dataset.update(pool, deps)
     except ImportRunningError as error:
-        logger.info("no look for a new registry file: %s", error)
+        logger.info("no look for a new %s file: %s", dataset.name, error)
         next_at = next_attempt()
     except ImportFailedError as error:
-        logger.error("the registry could not be updated: %s", error)
+        logger.error("the %s could not be updated: %s", dataset.name, error)
         next_at = _tomorrow(now)
     except Exception as error:
         if _is_connection_failure(error):
-            logger.warning("the registry update failed, attempt %d of %d: %s", attempt, _ATTEMPTS, kind_of(error))
+            logger.warning(
+                "the %s update failed, attempt %d of %d: %s", dataset.name, attempt, _ATTEMPTS, kind_of(error)
+            )
             next_at = next_attempt()
         else:
-            logger.error("the registry could not be updated: %s", kind_of(error))
+            logger.error("the %s could not be updated: %s", dataset.name, kind_of(error))
             next_at = _tomorrow(now)
     else:
-        if is_old(file_date, deps.today()):
-            logger.warning("the newest registry files found are of %s: has their title changed?", file_date)
         next_at = _tomorrow(now)
-    await db.save_look(deps.pool, now, attempt, next_at)
+    await db.save_look(deps.pool, now, attempt, next_at, dataset.look_id)
 
 
-async def _looked_lately(deps: Deps) -> bool:
-    last = await db.fetch_look(deps.pool)
+async def _looked_lately(deps: Deps, dataset: Dataset) -> bool:
+    last = await db.fetch_look(deps.pool, dataset.look_id)
     return last is not None and deps.now() - last["looked_at"] <= _DAY
 
 
 async def update_forever(deps: Deps) -> None:
-    """Keep the registry data new. After a start the first look waits, unless the last one is more than a day old."""
+    """Keep the imported data new. After a start the first look waits, unless the last one is more than a day old."""
     starting = True
     while True:
-        try:
-            if not starting or not await _looked_lately(deps):
-                await look_if_due(deps)
-        except Exception as error:
-            logger.error("the registry update could not be planned: %s", kind_of(error))
+        for dataset in DATASETS:
+            try:
+                if not starting or not await _looked_lately(deps, dataset):
+                    await look_if_due(deps, dataset)
+            except Exception as error:
+                logger.error("the %s update could not be planned: %s", dataset.name, kind_of(error))
         starting = False
         await asyncio.sleep(_TICK_SECONDS)

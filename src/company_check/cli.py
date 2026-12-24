@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 
 import httpx
 from pydantic import ValidationError
@@ -28,13 +29,15 @@ from company_check.presentation import (
     status_of,
 )
 from company_check.report import build_report
-from company_check.sources.onrc import ImportFailedError, import_latest
+from company_check.sources import seap
+from company_check.sources.common import ImportFailedError
+from company_check.sources.onrc import import_latest
 from company_check.texts import TEXTS, Lang, format_date, printable
 
 logger = logging.getLogger(__name__)
 
 
-async def _import_onrc(force: bool) -> None:
+async def _import(import_latest: Callable[..., Awaitable[object]], force: bool) -> None:
     pool = await create_pool(Settings())
     try:
         await init_schema(pool)
@@ -138,6 +141,8 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest="command")
     import_onrc = commands.add_parser("import-onrc", help="import the trade registry from data.gov.ro")
     import_onrc.add_argument("--force", action="store_true", help="import even if this file date is already there")
+    import_contracts = commands.add_parser("import-contracts", help="import the public contracts from data.gov.ro")
+    import_contracts.add_argument("--force", action="store_true", help="import even if these files are already there")
     check = commands.add_parser("check", help="check one company and print the report")
     check.add_argument("cui", help="the company's CUI, with or without RO")
     check.add_argument("--lang", choices=("ro", "en"), default="en")
@@ -172,8 +177,10 @@ def main(argv: list[str] | None = None) -> None:
         action, run = "check", _check(cui, args.lang, args.force, args.details)
     elif args.command == "find":
         action, run = "find", _find(" ".join(args.name), args.lang)
+    elif args.command == "import-contracts":
+        action, run = "import", _import(seap.import_latest, args.force)
     else:
-        action, run = "import", _import_onrc(args.force)
+        action, run = "import", _import(import_latest, args.force)
     try:
         succeeded = asyncio.run(run)
     except InvalidName:

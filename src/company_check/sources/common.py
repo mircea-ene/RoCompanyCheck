@@ -1,13 +1,28 @@
-"""What the sources share: requests with one retry, and failure logging."""
+"""What the sources share: requests with one retry, checked downloads of files to import, and failure logging."""
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 
 import httpx
 
 from company_check.logs import kind_of
 
 _ATTEMPTS = 2
+_MAX_REDIRECTS = 5
+
+# Where the files to import are published.
+DATA_GOV_RO = "data.gov.ro"
+DATASET_URL = f"https://{DATA_GOV_RO}/dataset/"
+FILE_TIMEOUT_SECONDS = 60
+
+
+class ImportFailedError(Exception):
+    """A dataset could not be imported. The message is safe to log."""
+
+
+class ImportRunningError(ImportFailedError):
+    """There is another import of the same dataset, in this process or another."""
 
 
 async def request(
@@ -31,6 +46,39 @@ async def request(
         except (httpx.TransportError, httpx.HTTPStatusError) as error:
             if attempt == _ATTEMPTS or not may_be_temporary(error) or (give_up and give_up(error)):
                 raise
+
+
+def _checked(url: httpx.URL, host: str) -> httpx.URL:
+    if url.scheme != "https" or url.host != host:
+        raise ImportFailedError(f"{url.host or 'a download link'} is not an HTTPS address on {host}")
+    return url
+
+
+@asynccontextmanager
+async def _open(client: httpx.AsyncClient, url: str, host: str) -> AsyncIterator[httpx.Response]:
+    """Open a streamed download, checking every redirect before following it."""
+    target = _checked(httpx.URL(url), host)
+    for _ in range(_MAX_REDIRECTS + 1):
+        async with client.stream("GET", target, timeout=FILE_TIMEOUT_SECONDS, follow_redirects=False) as response:
+            if not response.has_redirect_location:
+                response.raise_for_status()
+                yield response
+                return
+            target = _checked(target.join(response.headers["location"]), host)
+    raise ImportFailedError("too many redirects")
+
+
+async def download(client: httpx.AsyncClient, url: str, host: str) -> AsyncIterator[bytes]:
+    """Yield a file from this host as it downloads. One that is cut short is an error."""
+    async with _open(client, url, host) as response:
+        received = 0
+        async for chunk in response.aiter_bytes():
+            received += len(chunk)
+            yield chunk
+        # A server that fails can end a file early as if it were complete. data.gov.ro gives the size only here.
+        size = response.headers.get("content-range", "").rpartition("/")[2]
+        if size.isdecimal() and received < int(size):
+            raise httpx.RemoteProtocolError(f"{url.rpartition('/')[2]}: {received} bytes of {size}")
 
 
 def may_be_temporary(error: httpx.HTTPError) -> bool:

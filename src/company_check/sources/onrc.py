@@ -7,7 +7,7 @@ import logging
 import re
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -20,14 +20,19 @@ from company_check.db import NAME_INDEXES
 from company_check.models import Fact, Representative, Representatives, SourceResult
 from company_check.names import search_name
 from company_check.rules import DEREGISTERED, OPERATING
-from company_check.sources.common import log_failure, request
+from company_check.sources.common import (
+    DATA_GOV_RO,
+    DATASET_URL,
+    FILE_TIMEOUT_SECONDS,
+    ImportFailedError,
+    ImportRunningError,
+    download,
+    log_failure,
+    request,
+)
 
 SEARCH_URL = "https://data.gov.ro/api/3/action/package_search"
-DATASET_URL = "https://data.gov.ro/dataset/"
 _SOURCE = "registry"
-_HOST = "data.gov.ro"
-_TIMEOUT_SECONDS = 60
-_MAX_REDIRECTS = 5
 # Anyone who publishes on data.gov.ro can copy a title, so only the trade registry's own datasets count.
 _PUBLISHER_ID = "16c83dbe-5a2b-466b-abda-7722354b665c"
 _PUBLISHER_FILTER = "organization:onrc"
@@ -65,14 +70,6 @@ _NAMED_PEOPLE = 10
 _UNKNOWN_STATUS = "cod necunoscut"
 
 logger = logging.getLogger(__name__)
-
-
-class ImportFailedError(Exception):
-    """The registry could not be imported. The message is safe to log."""
-
-
-class ImportRunningError(ImportFailedError):
-    """There is another import, in this process or another."""
 
 
 class _Resource(BaseModel):
@@ -114,7 +111,7 @@ async def _find_dataset(client: httpx.AsyncClient, query: str, title: re.Pattern
         client,
         "GET",
         SEARCH_URL,
-        request_timeout=_TIMEOUT_SECONDS,
+        request_timeout=FILE_TIMEOUT_SECONDS,
         params={"q": query, "fq": _PUBLISHER_FILTER, "sort": "metadata_modified desc", "rows": 100},
         follow_redirects=False,
     )
@@ -138,41 +135,16 @@ def _file_url(dataset: _Dataset, file_name: str) -> str:
     raise ImportFailedError(f"dataset {dataset.name} has no {file_name}")
 
 
-def _checked(url: httpx.URL) -> httpx.URL:
-    if url.scheme != "https" or url.host != _HOST:
-        raise ImportFailedError(f"{url.host or 'a download link'} is not an HTTPS address on {_HOST}")
-    return url
-
-
-@asynccontextmanager
-async def _download(client: httpx.AsyncClient, url: str) -> AsyncIterator[httpx.Response]:
-    """Open a streamed download, checking every redirect before following it."""
-    target = _checked(httpx.URL(url))
-    for _ in range(_MAX_REDIRECTS + 1):
-        async with client.stream("GET", target, timeout=_TIMEOUT_SECONDS, follow_redirects=False) as response:
-            if not response.has_redirect_location:
-                response.raise_for_status()
-                yield response
-                return
-            target = _checked(target.join(response.headers["location"]))
-    raise ImportFailedError("too many redirects")
-
-
 async def _lines(client: httpx.AsyncClient, url: str) -> AsyncIterator[bytes]:
     """Yield the lines of a file as it downloads. Only "\\n" ends a line: names may hold other break characters."""
-    async with _download(client, url) as response:
-        rest, received = b"", 0
-        async for chunk in response.aiter_bytes():
-            received += len(chunk)
+    rest = b""
+    async with aclosing(download(client, url, DATA_GOV_RO)) as chunks:
+        async for chunk in chunks:
             *lines, rest = (rest + chunk).split(b"\n")
             for line in lines:
                 yield line.rstrip(b"\r")
-        # A server that fails can end a file early as if it were complete. data.gov.ro gives the size only here.
-        size = response.headers.get("content-range", "").rpartition("/")[2]
-        if size.isdecimal() and received < int(size):
-            raise httpx.RemoteProtocolError(f"{url.rpartition('/')[2]}: {received} bytes of {size}")
-        if rest:
-            yield rest.rstrip(b"\r")
+    if rest:
+        yield rest.rstrip(b"\r")
 
 
 async def _records(

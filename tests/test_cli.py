@@ -90,6 +90,21 @@ def test_import_onrc_failure_exits_non_zero_without_leaking(fakes, caplog, error
     assert fakes["pool"].closed
 
 
+@pytest.mark.parametrize("force", [False, True])
+def test_import_contracts(fakes, monkeypatch, force):
+    async def import_latest(pool, client, force=False):
+        fakes["contracts"] = force
+        return "2026-Q3"
+
+    monkeypatch.setattr(cli.seap, "import_latest", import_latest)
+
+    cli.main(["import-contracts", *(["--force"] if force else [])])
+
+    assert (fakes["schema"], fakes["contracts"], fakes["pool"].closed) == (True, force, True)
+    # Not the registry.
+    assert "force" not in fakes
+
+
 def test_the_reason_the_tables_cannot_be_created_is_shown(fakes, monkeypatch, caplog):
     async def init_schema(pool):
         raise SchemaError("the extension pg_trgm could not be added")
