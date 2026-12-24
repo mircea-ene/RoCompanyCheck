@@ -134,7 +134,8 @@ def _change_line(change: "Change", lang: Lang) -> str:
             number, court, category, filed = change.values
             day_filed = format_date(date.fromisoformat(filed), lang) if filed else None
             details = [safe(value) for value in (number, court_name(court), category, day_filed) if value]
-            return texts[f"change.{change.kind}"].format(details=" · ".join(details))
+            kind = "undated_case" if change.kind == "found_case" and not filed else change.kind
+            return texts[f"change.{kind}"].format(details=" · ".join(details))
     raise ValueError(f"unknown change: {change.kind}")
 
 

@@ -20,7 +20,7 @@ from company_check.texts import Lang
 
 # How long a report that lacks something is reused.
 _INCOMPLETE_TTL = timedelta(minutes=15)
-# Very large companies always get partial court results, and checking them again takes over a minute.
+# Some large companies get partial court results every time, and checking them again can take up to two minutes.
 _PARTIAL_COURTS_TTL = timedelta(hours=6)
 
 logger = logging.getLogger(__name__)

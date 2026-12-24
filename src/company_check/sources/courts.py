@@ -6,7 +6,8 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 from xml.etree.ElementTree import Element
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
@@ -23,14 +24,16 @@ SEARCH_URL = "http://portalquery.just.ro/query.asmx"
 PORTAL_URL = "http://portal.just.ro"
 _SOURCE = "courts"
 _NAMESPACE = "portalquery.just.ro"
-# The undated search gives all years at once, but the service cannot answer it for very large companies.
+# The undated search gives all years at once. For large companies the service may not answer it in time, or it
+# gives only the oldest cases. The months it leaves out are then searched one by one.
 _TIMEOUT_SECONDS = 40
-# Those are then searched month by month: only short windows are answered in time.
 _WINDOW_TIMEOUT_SECONDS = 15
 _WINDOWS_AT_ONCE = 3
-_WINDOW_MONTHS = 12
+# The timeouts above are for a silent service. These are for all the undated search takes, and for all of it.
+_UNDATED_SECONDS = 60
+_TOTAL_SECONDS = 95
 _YEARS = 3
-# The most cases the service is believed to return for one search.
+# The most cases the service returns for one search.
 _CAP = 1000
 # How many of the cases become facts. The others only have a key.
 LISTED_CASES = 20
@@ -57,6 +60,9 @@ _WRITTEN_FORM = re.compile(
 # Words that may stand with "debtor" in the debtor's own role. "Creditor al debitorului" is not one.
 _DEBTOR = frozenset({"DEBITOR", "DEBITOARE"})
 _PROCEDURAL = frozenset("INTIMAT APELANT RECURENT CONTESTATOR PETENT REVIZUENT INTERVENIENT PARAT RECLAMANT".split())
+# What XML 1.0 does not allow. The service sends such characters, and one of them makes the whole answer unreadable.
+_CONTROL_BYTES = bytes(set(range(32)) - set(b"\t\n\r"))
+_REFERENCE = re.compile(rb"&#(?:x([0-9a-fA-F]+)|([0-9]+));")
 # What a search or its answer can fail with.
 _FAILURES = (httpx.HTTPError, ValueError)
 
@@ -69,7 +75,8 @@ class _Record:
 
     number: str
     court: str
-    day: date
+    # None: the service gives no date that can be read.
+    day: date | None
     category: str
     stage: str
     insolvency: bool
@@ -83,7 +90,7 @@ class _Case:
 
     number: str
     court: str
-    day: date
+    day: date | None
     category: str
     stage: str
     roles: list[str]
@@ -166,11 +173,11 @@ def _months_before(day: date, months: int) -> date:
     return date(year, month + 1, min(day.day, calendar.monthrange(year, month + 1)[1]))
 
 
-def _soap_request(term: str, window: tuple[date, str] | None = None) -> bytes:
+def _soap_request(term: str, window: tuple[date, date] | None = None) -> bytes:
     dates = ""
     if window:
-        start, stop = window
-        dates = f"<dataStart>{start}T00:00:00</dataStart><dataStop>{stop}</dataStop>"
+        first, last = window
+        dates = f"<dataStart>{first}T00:00:00</dataStart><dataStop>{last}T23:59:59</dataStop>"
     return (
         '<?xml version="1.0" encoding="utf-8"?>'
         '<soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
@@ -182,6 +189,15 @@ def _soap_request(term: str, window: tuple[date, str] | None = None) -> bytes:
 
 def _text(element: Element, tag: str) -> str:
     return (element.findtext(f"{{{_NAMESPACE}}}{tag}") or "").strip()
+
+
+def _day(text: str) -> date | None:
+    try:
+        day = date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+    # The first day there is stands for no date in the service's programming language.
+    return day if day > date.min else None
 
 
 def _record(dossier: Element) -> _Record:
@@ -201,7 +217,7 @@ def _record(dossier: Element) -> _Record:
     return _Record(
         number=number,
         court=court,
-        day=date.fromisoformat(_text(dossier, "data")[:10]),
+        day=_day(_text(dossier, "data")),
         category=category,
         stage=_text(dossier, "stadiuProcesualNume"),
         insolvency="FALIMENT" in about or "INSOLVENT" in about,
@@ -209,9 +225,24 @@ def _record(dossier: Element) -> _Record:
     )
 
 
+def _allowed(reference: re.Match[bytes]) -> bytes:
+    """The reference as it is, or nothing if XML does not allow its character."""
+    hexadecimal, decimal = reference.groups()
+    digits = (hexadecimal or decimal).lstrip(b"0")
+    # The highest character has seven decimal digits.
+    code = int(digits or b"0", 16 if hexadecimal else 10) if len(digits) <= 7 else 0
+    allowed = code in (9, 10, 13) or 0x20 <= code <= 0xD7FF or 0xE000 <= code <= 0xFFFD or 0x10000 <= code <= 0x10FFFF
+    return reference[0] if allowed else b""
+
+
+def _readable(body: bytes) -> bytes:
+    """The answer, which is in UTF-8, without the characters that XML does not allow."""
+    return _REFERENCE.sub(_allowed, body.translate(None, _CONTROL_BYTES))
+
+
 def _records(body: bytes) -> list[_Record]:
     try:
-        root = ElementTree.fromstring(body)
+        root = ElementTree.fromstring(_readable(body))
     # The parser raises more than its own error, such as LookupError for an unknown encoding.
     except Exception as error:
         raise ValueError("the answer is not readable XML") from error
@@ -232,7 +263,8 @@ def _records(body: bytes) -> list[_Record]:
 def _matched_cases(records: list[_Record], company: str, since: date) -> tuple[list[_Case], int, int]:
     """The company's cases, and counts of other cases that only may be its own.
 
-    A matched case older than `since` is kept only if it is the company's own insolvency.
+    A matched case older than `since` is kept only if it is the company's own insolvency. One without a date may
+    be recent, so it is kept.
     The counts are of the unclear matches since `since`, and of the insolvencies of any age in which
     an unclear match is the debtor.
     """
@@ -244,7 +276,7 @@ def _matched_cases(records: list[_Record], company: str, since: date) -> tuple[l
         roles = [role for name, role in record.parties if _is_company(name, company)]
         if not roles:
             unclear_roles = [role for name, role in record.parties if _is_unclear(name, company)]
-            if unclear_roles and record.day >= since:
+            if unclear_roles and (record.day is None or record.day >= since):
                 unclear.add(key)
             if record.insolvency and any(map(_is_debtor, unclear_roles)):
                 unclear_insolvencies.add(key)
@@ -260,14 +292,14 @@ def _matched_cases(records: list[_Record], company: str, since: date) -> tuple[l
                 roles=[],
             ),
         )
-        if record.day > case.day:
+        if record.day and (case.day is None or record.day > case.day):
             case.day, case.category, case.stage = record.day, record.category, record.stage
         case.roles = list(dict.fromkeys([*case.roles, *filter(None, roles)]))
         case.insolvency |= record.insolvency
         case.own_insolvency |= record.insolvency and any(map(_is_debtor, roles))
-    kept = [case for case in cases.values() if case.own_insolvency or case.day >= since]
-    # Own insolvency cases first, then the newest.
-    kept.sort(key=lambda case: (case.own_insolvency, case.day), reverse=True)
+    kept = [case for case in cases.values() if case.own_insolvency or case.day is None or case.day >= since]
+    # Own insolvency cases first, then the newest. Those without a date are last.
+    kept.sort(key=lambda case: (case.own_insolvency, case.day or date.min), reverse=True)
     return kept, len(unclear - cases.keys()), len(unclear_insolvencies - cases.keys())
 
 
@@ -298,7 +330,7 @@ def _facts(cases: list[_Case], unclear: int, unclear_insolvencies: int, since: d
         values = {
             "case_number": case.number,
             "case_court": case.court,
-            "case_date": case.day.isoformat(),
+            "case_date": case.day.isoformat() if case.day else "",
             "case_category": case.category,
             "case_stage": case.stage,
             "case_role": ", ".join(case.roles),
@@ -309,7 +341,7 @@ def _facts(cases: list[_Case], unclear: int, unclear_insolvencies: int, since: d
 
 
 async def _search(
-    client: httpx.AsyncClient, term: str, seconds: float, window: tuple[date, str] | None = None
+    client: httpx.AsyncClient, term: str, seconds: float, window: tuple[date, date] | None = None
 ) -> list[_Record]:
     body = await request(
         client,
@@ -321,43 +353,109 @@ async def _search(
         content=_soap_request(term, window),
         headers={"Content-Type": "text/xml; charset=utf-8", "SOAPAction": f'"{_NAMESPACE}/CautareDosare"'},
     )
-    return _records(body)
+    # Large answers take seconds to read, and the bot answers others meanwhile.
+    return await asyncio.to_thread(_records, body)
 
 
 def _is_too_slow(error: Exception) -> bool:
     """Whether the client, or the gateway in front of the service (524), stopped waiting."""
     if isinstance(error, httpx.HTTPStatusError):
         return error.response.status_code == 524
-    return isinstance(error, httpx.TimeoutException)
+    return isinstance(error, (httpx.TimeoutException, TimeoutError))
 
 
-async def _search_months(client: httpx.AsyncClient, term: str, today: date) -> tuple[list[_Record], bool]:
-    """Search the last months one at a time. Return the cases found and whether any month was answered."""
-    # Neighbouring windows share a day so that nothing falls between them; cases found twice are merged later.
-    edges = [_months_before(today, months) for months in range(_WINDOW_MONTHS, -1, -1)]
-    stops = [f"{edge}T00:00:00" for edge in edges[1:-1]] + [f"{today}T23:59:59"]
+@dataclass
+class _Windows:
+    """What the searches of single months found."""
+
+    records: list[_Record]
+    # The first day that any answer covers. None: there was no answer.
+    first: date | None = None
+    # Every window was answered with all its cases.
+    complete: bool = True
+
+
+async def _search_windows(client: httpx.AsyncClient, term: str, start: date, today: date, deadline: float) -> _Windows:
+    """Search the months since `start`, the newest first, until the event loop's clock shows `deadline`."""
+    found = _Windows([])
     slots = asyncio.Semaphore(_WINDOWS_AT_ONCE)
 
-    async def search(start: date, stop: str) -> list[_Record] | None:
+    async def search(first: date, last: date) -> None:
         async with slots:
             try:
-                return await _search(client, term, _WINDOW_TIMEOUT_SECONDS, (start, stop))
+                records = await _search(client, term, _WINDOW_TIMEOUT_SECONDS, (first, last))
             except _FAILURES as error:
                 log_failure(logger, _SOURCE, error)
-                return None
+                found.complete = False
+                return
+        found.records += records
+        found.first = min(found.first or first, first)
+        if len(records) < _CAP:
+            return
+        if first == last:
+            found.complete = False
+            return
+        middle = first + (last - first) // 2
+        group.create_task(search(middle + timedelta(days=1), last))
+        group.create_task(search(first, middle))
 
-    # A task group cancels and waits for every window before it lets an exception out.
-    async with asyncio.TaskGroup() as group:
-        tasks = [group.create_task(search(start, stop)) for start, stop in zip(edges, stops, strict=False)]
-    answers = [task.result() for task in tasks]
-    return [record for answer in answers if answer for record in answer], any(a is not None for a in answers)
+    # Neighbouring months share a day so that nothing falls between them. Cases found twice are merged later.
+    last, months = today, 0
+    try:
+        # A task group cancels and waits for every window before it lets an exception out.
+        async with asyncio.timeout_at(deadline), asyncio.TaskGroup() as group:
+            while last > start:
+                months += 1
+                first = max(_months_before(today, months), start)
+                group.create_task(search(first, last))
+                last = first
+    except TimeoutError as error:
+        log_failure(logger, _SOURCE, error)
+        found.complete = False
+    return found
+
+
+def _in_order(records: list[_Record]) -> bool:
+    days = [record.day for record in records]
+    return None not in days and all(day <= later for day, later in pairwise(days))
+
+
+async def _search_all(client: httpx.AsyncClient, term: str, today: date) -> tuple[list[_Record], date, bool] | None:
+    """The cases found, the day from which on all kinds were searched, and whether some may be missing.
+
+    None: no search was answered.
+    """
+    deadline = asyncio.get_running_loop().time() + _TOTAL_SECONDS
+    since = start = _months_before(today, _YEARS * 12)
+    try:
+        async with asyncio.timeout(_UNDATED_SECONDS):
+            records = await _search(client, term, _TIMEOUT_SECONDS)
+    except (httpx.HTTPError, TimeoutError) as error:
+        if not _is_too_slow(error):
+            raise
+        log_failure(logger, _SOURCE, error)
+        windows = await _search_windows(client, term, start, today, deadline)
+        # Accepted gap: own insolvency cases filed before `start` are missed, unlike in the undated search.
+        return (windows.records, windows.first, True) if windows.first else None
+    if len(records) < _CAP:
+        return records, since, False
+    # The answer holds the oldest cases, but was seen live with some out of order. Then a case older than its last
+    # one may be missing too.
+    ordered = _in_order(records)
+    if ordered:
+        start = min(start, records[-1].day)
+    windows = await _search_windows(client, term, start, today, deadline)
+    if windows.first and ordered and records[-1].day < since:
+        # Without the oldest windows, the search starts later than it should.
+        since = max(since, windows.first)
+    return records + windows.records, since, not (ordered and windows.complete)
 
 
 async def fetch_cases(client: httpx.AsyncClient, company_name: str) -> SourceResult:
     """Return the cases that name the company as a party, matched by name.
 
-    These are the cases of the last three years and the own insolvency cases of any age. If the service
-    is too slow for that, only the last twelve months are searched and the result is partial.
+    These are the cases of the last three years and the own insolvency cases of any age. The result is partial if
+    the service did not give all of them within the time there is.
     """
     today = _today()
     failed = SourceResult(source=_SOURCE, status="failed", facts=[])
@@ -366,21 +464,10 @@ async def fetch_cases(client: httpx.AsyncClient, company_name: str) -> SourceRes
         term = _search_term(name)
         if not term:
             raise ValueError("there is no name to search for")
-        try:
-            records = await _search(client, term, _TIMEOUT_SECONDS)
-            since = _months_before(today, _YEARS * 12)
-            partial = len(records) >= _CAP
-        except httpx.HTTPError as error:
-            if not _is_too_slow(error):
-                raise
-            log_failure(logger, _SOURCE, error)
-            records, answered = await _search_months(client, term, today)
-            if not answered:
-                return failed
-            # Accepted gap: own insolvency cases filed before this are missed, unlike in the undated search.
-            # `partial` and `searched_from` say that the period is shorter.
-            since = _months_before(today, _WINDOW_MONTHS)
-            partial = True
+        found = await _search_all(client, term, today)
+        if found is None:
+            return failed
+        records, since, partial = found
         cases, unclear, unclear_insolvencies = _matched_cases(records, normalize_name(name), since)
     except _FAILURES as error:
         log_failure(logger, _SOURCE, error)

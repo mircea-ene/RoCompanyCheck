@@ -57,6 +57,7 @@ OLD = creditor_case("2025-05-05")
 FIRST = numbered("1/1/2027", "2027-01-01")
 LATE = numbered("2/1/2026", "2026-12-28")
 LATE_OWN = own_case("2026-12-28", "3/1/2026")
+UNDATED = numbered("8/8/2026", "")
 INSOLVENT = own_case("2025-06-06", "4/1/2025")
 NOT_FOUND = Refusal(reason="not_found")
 UNAVAILABLE = Refusal(reason="unavailable")
@@ -139,6 +140,16 @@ SEQUENCES = {
         cases(OLD),
         [(10, cases(OLD)), (11, cases(OLD, LATE)), (12, cases(OLD, LATE, FIRST))],
         [[], [found(LATE)], [found(FIRST)]],
+    ),
+    "a case without a date is found, once": (
+        cases(OLD),
+        [(1, cases(OLD, UNDATED)), (2, cases(OLD, UNDATED))],
+        [[found(UNDATED)], []],
+    ),
+    "a case without a date is told even before the first full check": (
+        partial(OLD),
+        [(1, partial(OLD, UNDATED)), (2, cases(OLD, UNDATED))],
+        [[found(UNDATED)], [FIRST_CHECK]],
     ),
     "a source that goes from partial to failed is told again": (
         cases(OLD),
@@ -328,6 +339,7 @@ def test_the_message_about_a_company_that_cannot_be_checked(lang):
 
 NEW_BULLETS = {
     "en": [
+        "Court case found, without a filing date: 8/8/2026 · Tribunalul Cluj · Faliment",
         "Court case now listed as an insolvency of the company itself: 4/1/2025 · Tribunalul București · Faliment",
         "More court cases, not listed here: 3",
         "Older court cases that were not known before, not listed here: 6",
@@ -335,6 +347,7 @@ NEW_BULLETS = {
         "Court cases: checked in full again.",
     ],
     "ro": [
+        "Dosar găsit în instanță, fără data depunerii: 8/8/2026 · Tribunalul Cluj · Faliment",
         "Dosar care apare acum ca insolvență a companiei înseși: 4/1/2025 · Tribunalul București · Faliment",
         "Alte dosare din instanțe, neenumerate aici: 3",
         "Dosare mai vechi, necunoscute până acum și neenumerate aici: 6",
@@ -347,6 +360,7 @@ NEW_BULLETS = {
 @pytest.mark.parametrize("lang", ["en", "ro"])
 def test_the_words_of_the_other_changes(lang):
     changes = [
+        Change(*found(UNDATED)[:1], found(UNDATED)[1:]),
         Change("own_case", ("4/1/2025", "TribunalulBUCURESTI", "Faliment", "")),
         Change("more_cases", (3,)),
         Change("older_cases", (6,)),

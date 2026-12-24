@@ -241,17 +241,19 @@ def _case_changes(courts: Courts, new: Report) -> list[Change]:
     changes, untold = [], 0
     # The company's own insolvency cases come first, then the newest.
     for number, court, own, filed in result.case_keys or ():
+        recent = filed is not None and filed >= courts.since
         if number in courts.seen.get(court, ()):
             if not own or number in courts.own.get(court, ()):
                 continue
             kind = "own_case"
-        elif own or courts.fully_checked or filed >= courts.since:
-            kind = "new_case" if filed >= courts.since else "found_case"
+        elif own or courts.fully_checked or recent or filed is None:
+            # Without a date nothing shows that a case is old, nor that it is new.
+            kind = "new_case" if recent else "found_case"
         else:
             untold += 1
             continue
         category = listed.get((number, court), {}).get("case_category")
-        changes.append(Change(kind, (number, court, category, filed.isoformat())))
+        changes.append(Change(kind, (number, court, category, filed.isoformat() if filed else "")))
     if len(changes) > _TOLD_CASES:
         changes[_TOLD_CASES:] = [Change("more_cases", (len(changes) - _TOLD_CASES,))]
     if untold and _comparable(result):
@@ -497,7 +499,11 @@ async def run_watch_cycle(bot: Bot, deps: Deps) -> None:
                 limit_reached = True
         # Read now, not before the check, which takes a while: a watch may have been removed.
         for watch in await db.fetch_due_watchers(deps.pool, cui, lang, slot, users):
-            await _finishing(_tell(bot, deps, watch, cui, lang, outcome))
+            try:
+                await _finishing(_tell(bot, deps, watch, cui, lang, outcome))
+            except Exception as error:
+                # The others are still told. This one stays due.
+                logger.error("a watch of %d could not be recorded: %s", cui, type(error).__name__)
 
 
 async def watch_forever(bot: Bot, deps: Deps) -> None:

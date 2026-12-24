@@ -827,3 +827,23 @@ def test_the_keys_of_cases_are_shown_nowhere():
 
     assert "20/7/2025" in views[-1]
     assert not any("21/7/2025" in view.replace("\u2060", "") for view in views)
+
+
+async def test_a_check_that_cannot_be_recorded_does_not_hold_up_the_others(work, monkeypatch, caplog):
+    await work.add(1)
+    await work.add(2)
+    work.lose_money()
+    record = db.mark_checked
+
+    async def mark(pool, user_id, *args):
+        if user_id == 1:
+            raise OSError("secret words")
+        await record(pool, user_id, *args)
+
+    monkeypatch.setattr(db, "mark_checked", mark)
+
+    await work.run()
+
+    assert work.told() == [1, 2]
+    assert (await work.baseline(2)).created_at == NEXT_SLOT
+    assert "OSError" in caplog.text and "secret" not in caplog.text

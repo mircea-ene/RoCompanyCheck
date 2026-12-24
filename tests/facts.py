@@ -62,12 +62,15 @@ def courts(*cases: dict[str, str], unclear: int = 0, unclear_insolvencies: int =
         fact("courts", "searched_from", "2023-12-23"),
     ]
     for number, case in enumerate(cases[:20], 1):
-        facts += [fact("courts", f"case_{key}", value, number) for key, value in case.items()]
+        facts += [fact("courts", f"case_{key}", value, number) for key, value in case.items() if value != ""]
     keys = [
-        CaseKey(case["number"], case["court"], case.get("insolvency") == "own", date.fromisoformat(case["date"]))
+        CaseKey(
+            case["number"],
+            case["court"],
+            case.get("insolvency") == "own",
+            date.fromisoformat(case["date"]) if case.get("date") else None,
+        )
         for case in cases
-        # Some tests of single facts leave the date out, which the source never does.
-        if case.get("date")
     ]
     return SourceResult(source="courts", status="ok", facts=facts, partial=partial, case_keys=keys)
 

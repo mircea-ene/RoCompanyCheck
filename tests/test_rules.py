@@ -222,3 +222,8 @@ def test_order_and_evidence():
     assert [flag.code for flag in evaluate(results[::-1], TODAY)] == [flag.code for flag in flags]
     known = {fact.id for fact in all_facts(results)}
     assert all(set(flag.fact_ids) <= known for flag in flags)
+
+
+def test_an_own_insolvency_case_without_a_date_is_not_recent():
+    (flag,) = evaluate([courts(own_case(""))], TODAY)
+    assert (flag.code, flag.severity) == ("insolvency_case", "warning")

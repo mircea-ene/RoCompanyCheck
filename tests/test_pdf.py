@@ -217,3 +217,11 @@ def test_line_breaks_from_a_source_cannot_make_a_row_taller_than_a_page(field):
     data = render_pdf(make_report([company(), courts(case)]), "en")
 
     assert len(pages(data)) <= 3
+
+
+def test_a_case_without_a_date_is_still_in_the_table():
+    results = [company(), courts(own_case("") | {"date": None}), registry((1048, "funcțiune"))]
+
+    text = squashed("".join(pages(render_pdf(make_report(results), "ro"))))
+
+    assert "1234/3/2025" in text

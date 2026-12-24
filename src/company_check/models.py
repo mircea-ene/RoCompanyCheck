@@ -27,7 +27,8 @@ class CaseKey(NamedTuple):
     court: str
     # The company is the debtor in an insolvency.
     own: bool
-    filed: date
+    # None: the source gives no date.
+    filed: date | None
 
 
 class SourceResult(_Frozen):

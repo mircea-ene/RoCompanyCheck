@@ -268,13 +268,6 @@ def test_a_result_stored_before_the_keys_still_loads():
     assert SourceResult.model_validate_json(stored).case_keys is None
 
 
-@pytest.mark.parametrize(("count", "partial"), [(999, False), (1000, True)])
-async def test_capped_answer_is_partial(count, partial):
-    other = case(parties=[("BETA SRL", "Reclamant")])
-    result, _ = await fetch(answer(*[other] * count))
-    assert result.partial is partial
-
-
 async def test_request():
     _, [request] = await fetch(answer(), name="S.C. Alfa & Fiii S.R.L.")
     assert (request.method, str(request.url)) == ("POST", "http://portalquery.just.ro/query.asmx")
@@ -410,18 +403,21 @@ async def fetch_large(window_reply, undated=TOO_SLOW):
 
 
 @pytest.mark.parametrize("undated", [httpx.ReadTimeout("slow"), 524])
-async def test_slow_undated_search_falls_back_to_twelve_months(undated):
+async def test_slow_undated_search_falls_back_to_the_months_of_three_years(undated):
     result, requests = await fetch_large(lambda start: answer(), undated)
     assert (result.status, result.partial) == ("ok", True)
-    assert values(result)["searched_from"] == "2025-12-23"
+    assert values(result)["searched_from"] == "2023-12-23"
     first, *windows = [window_of(r) for r in requests]
     assert first is None
+    # The newest first, in case the time runs out.
+    assert windows[0][0] == "2026-11-23T00:00:00"
     windows.sort()
-    assert len(windows) == 12
-    assert windows[0][0] == "2025-12-23T00:00:00"
+    assert len(windows) == 36
+    assert windows[0][0] == "2023-12-23T00:00:00"
     assert windows[-1][1] == "2026-12-23T23:59:59"
     # Neighbouring windows share the boundary day, so that nothing falls between them.
-    assert all(stop == start for (_, stop), (start, _) in pairwise(windows))
+    assert all(stop[:10] == start[:10] for (_, stop), (start, _) in pairwise(windows))
+    assert {stop[10:] for _, stop in windows} == {"T23:59:59"}
     assert {r.extensions["timeout"]["read"] for r in requests[1:]} == {15}
     assert requests[0].extensions["timeout"]["read"] == 40
 
@@ -434,13 +430,15 @@ async def test_a_case_seen_in_two_windows_is_counted_once():
 
 async def test_failed_windows_leave_the_others():
     def reply(start: str):
-        return answer(case(start)) if start >= "2026-06" else httpx.ReadTimeout("slow")
+        return answer(case(start, day=start)) if start >= "2026-06" else httpx.ReadTimeout("slow")
 
     result, requests = await fetch_large(reply)
     assert (result.status, result.partial) == ("ok", True)
     assert values(result)["case_count"] == 6
+    # Nothing is known from before the oldest answer.
+    assert values(result)["searched_from"] == "2026-06-23"
     # A window that timed out is not asked again.
-    assert len(requests) == 13
+    assert len(requests) == 37
 
 
 @pytest.mark.parametrize("failure", [httpx.ReadTimeout("slow"), 524, "<html></html>"])
@@ -451,7 +449,7 @@ async def test_all_windows_failed(failure):
 
 async def test_window_is_retried_once_after_another_error():
     _, requests = await fetch_large(lambda start: 500)
-    assert len(requests) == 25
+    assert len(requests) == 73
 
 
 async def test_at_most_three_windows_run_at_once():
@@ -606,7 +604,7 @@ async def test_unknown_encoding_in_every_window_fails():
 
 
 async def test_unknown_encoding_in_one_window_leaves_the_others():
-    result, _ = await fetch_large(lambda start: BAD_ENCODING if start.startswith("2025") else answer(case(start)))
+    result, _ = await fetch_large(lambda start: BAD_ENCODING if start < "2026" else answer(case(start, day=start)))
     assert (result.status, values(result)["case_count"]) == ("ok", 11)
 
 
@@ -628,15 +626,13 @@ async def test_unexpected_structure_fails(body):
 @pytest.mark.parametrize(
     "broken",
     [
-        case().replace("<data>2026-01-01T00:00:00</data>", ""),
-        case(day="soon"),
         case(number=""),
         case(court=""),
         case(parties=[]),
     ],
 )
 async def test_a_bad_record_fails_only_its_window(broken):
-    result, _ = await fetch_large(lambda start: answer(broken) if start.startswith("2025") else answer(case(start)))
+    result, _ = await fetch_large(lambda start: answer(broken) if start < "2026" else answer(case(start, day=start)))
     assert (result.status, result.partial) == ("ok", True)
     assert values(result)["case_count"] == 11
 
@@ -711,3 +707,169 @@ async def test_the_result_says_where_and_when_it_looked():
 
     assert (result.url, result.as_of) == (courts.PORTAL_URL, TODAY)
     assert result.retrieved_at is not None
+
+
+# --- Characters that XML does not allow ---
+
+
+@pytest.mark.parametrize(
+    "illegal",
+    ["\x00", "\x0b", "\x1f", "&#0;", "&#x0;", "&#x0000;", "&#11;", "&#x1F;", "&#0008;"]
+    + ["&#xD800;", "&#xdfff;", "&#55296;", "&#xFFFE;", "&#65535;", "&#x110000;", f"&#{'9' * 5000};"],
+)
+async def test_a_character_that_xml_forbids_does_not_cost_the_answer(illegal):
+    result, _ = await fetch(answer(case(subject="pretentii").replace("pretentii", f"pre{illegal}tentii")))
+    assert (result.status, values(result)["case_count"]) == ("ok", 1)
+
+
+def test_the_characters_that_xml_allows_stay():
+    text = "a&#13;&#x103;&#xFFFD;&#x10FFFF;&#0065;\t\r\nș&amp;&#xE000;".encode()
+    assert courts._readable(text) == text
+
+
+async def test_an_entity_is_still_refused():
+    bomb = answer(case()).replace("<soap:Envelope", '<!DOCTYPE x [<!ENTITY a "b">]><soap:Envelope', 1)
+    result, _ = await fetch(bomb)
+    assert result.status == "failed"
+
+
+# --- Answers that stop at the most cases the service gives ---
+
+
+async def fetch_from(cases, monkeypatch, cap=3, ordered=True, fails=lambda first, last: False):
+    """Fetch from a service that has these cases, given as number, day and other options, and gives `cap` at most."""
+    monkeypatch.setattr(courts, "_CAP", cap)
+    windows = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        found = sorted(cases, key=lambda each: each[1])
+        if window := window_of(request):
+            first, last = (moment[:10] for moment in window)
+            windows.append((first, last))
+            if fails(first, last):
+                raise httpx.ReadTimeout("slow")
+            found = [each for each in found if first <= each[1] <= last]
+        found = found[:cap] if ordered else found[:cap][::-1]
+        return httpx.Response(200, text=answer(*(case(number, day=day, **more) for number, day, more in found)))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await fetch_cases(client, "ALFA SRL")
+    return result, windows
+
+
+INSOLVENT = {"category": "Faliment", "parties": [("ALFA SRL", "Debitor")]}
+OLD = [("1/98", "1998-09-21", INSOLVENT), ("2/99", "1999-01-01", {}), ("3/23", "2023-08-07", {})]
+AFTER = [("4/23", "2023-08-07", INSOLVENT), ("5/23", "2023-10-01", INSOLVENT), ("6/24", "2024-02-02", {})]
+RECENT = [("7/26", "2026-01-01", {}), ("8/26", "2026-12-23", {})]
+
+
+def numbers(result) -> list[str]:
+    return sorted(key.number for key in result.case_keys)
+
+
+async def test_a_capped_answer_is_completed_from_where_it_stops(monkeypatch):
+    result, windows = await fetch_from(OLD + AFTER + RECENT, monkeypatch)
+
+    assert (result.status, result.partial) == ("ok", False)
+    # The own insolvency cases of any age, and the others of three years.
+    assert numbers(result) == ["1/98", "4/23", "5/23", "6/24", "7/26", "8/26"]
+    assert values(result)["searched_from"] == "2023-12-23"
+    assert min(first for first, _ in windows) == "2023-08-07"
+
+
+async def test_an_answer_below_the_cap_needs_no_more_searches(monkeypatch):
+    result, windows = await fetch_from(RECENT, monkeypatch)
+    assert (result.partial, windows, len(result.case_keys)) == (False, [], 2)
+
+
+async def test_a_capped_answer_that_reaches_into_the_last_three_years_is_searched_over_all_of_them(monkeypatch):
+    result, windows = await fetch_from([(f"{n}/26", f"2026-0{n}-01", {}) for n in range(1, 8)], monkeypatch)
+    assert (result.partial, len(result.case_keys)) == (False, 7)
+    assert min(first for first, _ in windows) == "2023-12-23"
+
+
+async def test_a_capped_answer_out_of_order_is_partial(monkeypatch):
+    result, windows = await fetch_from(OLD + AFTER + RECENT, monkeypatch, ordered=False)
+    assert (result.status, result.partial) == ("ok", True)
+    assert min(first for first, _ in windows) == "2023-12-23"
+    assert numbers(result) == ["1/98", "6/24", "7/26", "8/26"]
+
+
+async def test_a_window_that_reaches_the_cap_is_split(monkeypatch):
+    month = [(f"{day}/26", f"2026-11-{day}", {}) for day in range(24, 31)]
+    result, windows = await fetch_from(OLD + month, monkeypatch)
+    assert result.partial is False
+    assert set(numbers(result)) == {"1/98"} | {number for number, *_ in month}
+    assert len(windows) == len(set(windows))
+
+
+async def test_a_day_that_reaches_the_cap_makes_the_result_partial(monkeypatch):
+    day = [(f"{n}/26", "2026-11-25", {}) for n in range(3)]
+    result, windows = await fetch_from(OLD + day, monkeypatch)
+    assert (result.status, result.partial) == ("ok", True)
+    assert ("2026-11-25", "2026-11-25") in windows
+
+
+async def test_a_failed_window_after_a_capped_answer_makes_the_result_partial(monkeypatch):
+    result, _ = await fetch_from(OLD + AFTER + RECENT, monkeypatch, fails=lambda first, last: first == "2025-12-23")
+    assert (result.status, result.partial) == ("ok", True)
+    assert numbers(result) == ["1/98", "4/23", "5/23", "6/24", "8/26"]
+
+
+async def test_when_the_time_is_up_what_was_found_is_returned_as_partial(monkeypatch):
+    monkeypatch.setattr(courts, "_TOTAL_SECONDS", 0.3)
+    monkeypatch.setattr(courts, "_CAP", 1)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        window = window_of(request)
+        if window and window[0] < "2026-11":
+            await asyncio.sleep(30)
+        day = window[0][:10] if window else "2001-01-01"
+        return httpx.Response(200, text=answer(case(day, day=day)) if not window else answer())
+
+    async with asyncio.timeout(5), httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await fetch_cases(client, "ALFA SRL")
+    assert (result.status, result.partial) == ("ok", True)
+    assert values(result)["searched_from"] == "2026-11-23"
+
+
+async def test_an_undated_search_that_trickles_in_is_given_up(monkeypatch):
+    monkeypatch.setattr(courts, "_UNDATED_SECONDS", 0.05)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if window_of(request) is None:
+            await asyncio.sleep(30)
+        return httpx.Response(200, text=answer(case()))
+
+    async with asyncio.timeout(5), httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await fetch_cases(client, "ALFA SRL")
+    assert (result.status, result.partial, numbers(result)) == ("ok", True, ["1/3/2026"])
+
+
+# --- Cases without a date ---
+
+
+@pytest.mark.parametrize("day", ["", "soon", "0001-01-01"])
+async def test_a_case_without_a_date_is_kept_last_and_without_one(day):
+    undated = [case("9/1", day=day), case("8/1", day=day, **INSOLVENT)]
+    result, _ = await fetch(answer(*undated, case("7/1")))
+    assert [(key.number, key.filed) for key in result.case_keys] == [
+        ("8/1", None),
+        ("7/1", date(2026, 1, 1)),
+        ("9/1", None),
+    ]
+    got = values(result)
+    assert (got["case_date.2"], "case_date.1" in got, "case_date.3" in got) == ("2026-01-01", False, False)
+
+
+async def test_a_record_with_a_date_gives_it_to_the_case():
+    result, _ = await fetch(answer(case(day=""), case(day="2026-05-05"), case(day="")))
+    assert [key.filed for key in result.case_keys] == [date(2026, 5, 5)]
+
+
+async def test_a_case_of_the_capped_answer_is_kept_when_the_windows_fail(monkeypatch):
+    result, _ = await fetch_from(
+        [(f"{n}/26", f"2026-0{n}-01", {}) for n in range(1, 8)], monkeypatch, fails=lambda first, _: first < "2026-06"
+    )
+    assert (result.partial, values(result)["searched_from"]) == (True, "2023-12-23")
+    assert numbers(result) == ["1/26", "2/26", "3/26", "7/26"]
