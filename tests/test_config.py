@@ -1,3 +1,6 @@
+import re
+from pathlib import Path
+
 import pytest
 from pydantic import SecretStr, ValidationError
 
@@ -30,6 +33,14 @@ def test_defaults():
     assert settings.daily_reports_total == 200
     assert settings.cache_hours == 24
     assert settings.log_format == "text"
+
+
+def test_the_example_file_lists_every_setting():
+    example = (Path(__file__).parents[1] / ".env.example").read_text()
+
+    names = set(re.findall(r"^(?:# )?([A-Z_]+)=", example, re.MULTILINE))
+
+    assert names == {name.upper() for name in Settings.model_fields}
 
 
 def test_secrets_are_masked():

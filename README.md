@@ -37,9 +37,11 @@ You need Python 3.12, Docker, a bot token from [@BotFather](https://t.me/BotFath
 cp .env.example .env            # fill in the values
 docker compose up -d --wait     # Postgres
 pip install -e .
-company-check import-onrc       # trade registry, about 6 minutes and 1.3 GB; repeat monthly
+company-check import-onrc       # trade registry, about 6 minutes and 1.1 GB
 company-check bot
 ```
+
+While it runs, the bot looks for a new registry file once a day and imports it by itself.
 
 Send `/start` to your bot. It replies with your Telegram ID: add it to `ALLOWED_USER_IDS` in `.env` and restart. Only the users listed there can use the bot.
 
