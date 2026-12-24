@@ -1,6 +1,7 @@
 """User-facing texts in Romanian and English, and the helpers that fit values into them."""
 
 import unicodedata
+from collections.abc import Sequence
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal, NamedTuple
@@ -100,7 +101,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "severity.warning": "warning",
         "severity.info": "note",
         "amount.thousand": "thousand",
-        "amount.million": "mn",
+        "amount.million": "m",
         "amount.billion": "bn",
         "yes": "yes",
         "no": "no",
@@ -240,24 +241,27 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "section.finances": "Finances",
         "section.courts": "Court cases",
         "section.suing": "Who is suing the company",
-        "table.thousand": "Thousands of lei{employees}.",
-        "table.million": "Millions of lei{employees}.",
-        "table.of_employees": "; employees: average number",
-        "table.net_revenue": "Revenue",
-        "table.total_income": "All income",
-        "table.total_expenses": "Expenses",
-        "table.net_profit": "Net profit",
-        "table.net_loss": "Net loss",
-        "table.fixed_assets": "Fix.assets",
-        "table.current_assets": "Cur.assets",
-        "table.inventories": "Stock",
-        "table.receivables": "Owed to it",
-        "table.cash": "Cash",
-        "table.total_equity": "Equity",
-        "table.total_debt": "Debt",
-        "table.employees": "Employees",
-        "ratio.debt_to_equity.short": "Total debt / equity",
-        "ratio.assets_to_debt.short": "Current assets / total debt",
+        "finances.results": "Results",
+        "finances.owns": "What it owns",
+        "finances.financed": "How it is financed",
+        "finances.net_revenue": "Revenue",
+        "finances.total_income": "Total income",
+        "finances.total_expenses": "Total expenses",
+        "finances.net_result": "Net result",
+        "finances.fixed_assets": "Fixed assets",
+        "finances.current_assets": "Current assets",
+        "finances.inventories": "Stock",
+        "finances.receivables": "Receivables",
+        "finances.cash": "Cash and bank",
+        "finances.total_equity": "Equity",
+        "finances.total_debt": "Debt",
+        "finances.employees": "Employees (average)",
+        "finances.debt_to_equity": "Debt / equity",
+        "finances.assets_to_debt": "Current assets / debt",
+        "finances.negative_equity": "negative equity",
+        "finances.zero_equity": "zero equity",
+        "finances.no_debt": "no debt",
+        "finances.zeros": "All the figures are zero.",
         "tax.note": "Not checked by this bot. Look the company up in ANAF's list:",
         "bot.start": "👋 <b>I check Romanian companies</b>\n\n"
         "Send me the CUI or the name of a company. I show what public data says about it:\n\n"
@@ -585,24 +589,27 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "section.finances": "Finanțe",
         "section.courts": "Dosare în instanță",
         "section.suing": "Cine a acționat compania în instanță",
-        "table.thousand": "Mii de lei{employees}.",
-        "table.million": "Milioane de lei{employees}.",
-        "table.of_employees": "; salariați: număr mediu",
-        "table.net_revenue": "Cifra af.",
-        "table.total_income": "Venituri",
-        "table.total_expenses": "Cheltuieli",
-        "table.net_profit": "Profit net",
-        "table.net_loss": "Pierdere",
-        "table.fixed_assets": "Act. imob.",
-        "table.current_assets": "Act. circ.",
-        "table.inventories": "Stocuri",
-        "table.receivables": "Creanțe",
-        "table.cash": "Numerar",
-        "table.total_equity": "Capitaluri",
-        "table.total_debt": "Datorii",
-        "table.employees": "Salariați",
-        "ratio.debt_to_equity.short": "Datorii totale / capitaluri proprii",
-        "ratio.assets_to_debt.short": "Active circulante / datorii totale",
+        "finances.results": "Rezultate",
+        "finances.owns": "Ce deține",
+        "finances.financed": "Cum se finanțează",
+        "finances.net_revenue": "Cifra de afaceri",
+        "finances.total_income": "Venituri totale",
+        "finances.total_expenses": "Cheltuieli totale",
+        "finances.net_result": "Rezultat net",
+        "finances.fixed_assets": "Active imobilizate",
+        "finances.current_assets": "Active circulante",
+        "finances.inventories": "Stocuri",
+        "finances.receivables": "Creanțe",
+        "finances.cash": "Casa și conturi la bănci",
+        "finances.total_equity": "Capitaluri proprii",
+        "finances.total_debt": "Datorii",
+        "finances.employees": "Salariați (număr mediu)",
+        "finances.debt_to_equity": "Datorii / capitaluri proprii",
+        "finances.assets_to_debt": "Active circulante / datorii",
+        "finances.negative_equity": "capitaluri negative",
+        "finances.zero_equity": "capitaluri zero",
+        "finances.no_debt": "fără datorii",
+        "finances.zeros": "Toate cifrele sunt zero.",
         "tax.note": "Neverificate de acest bot. Căutați compania în lista ANAF:",
         "bot.start": "👋 <b>Verific companii din România</b>\n\n"
         "Trimiteți CUI-ul sau numele unei companii. Vă arăt ce spun datele publice despre ea:\n\n"
@@ -788,23 +795,77 @@ def format_amount(amount: int, lang: Lang) -> str:
     return localized(f"{amount:,}", lang)
 
 
+def _in_unit(size: Decimal) -> tuple[Decimal, int, str]:
+    """An amount rounded to thousands, millions or billions, with the exponent of the unit and its word."""
+    for unit in ((3, "thousand"), (6, "million"), (9, "billion")):
+        scaled = size.scaleb(-unit[0])
+        digits = scaled.quantize(Decimal("0.01") if scaled < Decimal("9.995") else Decimal("0.1"), ROUND_HALF_UP)
+        # What rounds up to a thousand is one of the next unit.
+        if digits < 1000:
+            break
+    return digits, *unit
+
+
 def short_amount(amount: int, lang: Lang) -> str:
     """An amount in lei, rounded so that it can be read at a glance. Below ten thousand it is exact."""
     sign, size = "\u2212" if amount < 0 else "", Decimal(abs(amount))
     unit = ""
     if size >= 10_000:
-        for exponent, word in ((3, "thousand"), (6, "million"), (9, "billion")):
-            scaled = size.scaleb(-exponent)
-            digits = scaled.quantize(Decimal("0.01") if scaled < Decimal("9.995") else Decimal("0.1"), ROUND_HALF_UP)
-            unit = f"{TEXTS[lang][f'amount.{word}']} "
-            # What rounds up to a thousand is one of the next unit.
-            if digits < 1000:
-                break
-        size = digits
+        size, _, word = _in_unit(size)
+        unit = f"{TEXTS[lang][f'amount.{word}']} "
     text = f"{size:,f}"
     if "." in text:
         text = text.rstrip("0").rstrip(".")
     return f"{sign}{localized(text, lang)} {unit}lei"
+
+
+class AmountRow(NamedTuple):
+    """Amounts in one unit, which they do not repeat."""
+
+    texts: list[str | None]
+    unit: str
+    rounded: bool
+
+
+def amount_row(amounts: Sequence[int | None], lang: Lang) -> AmountRow:
+    """Amounts to compare: in the unit that fits the largest, or exact if that is below a hundred thousand."""
+    largest = max((abs(amount) for amount in amounts if amount is not None), default=0)
+    if largest < 100_000:
+        texts = [None if amount is None else _signed(format_amount(abs(amount), lang), amount) for amount in amounts]
+        return AmountRow(texts, "lei", False)
+    digits, exponent, word = _in_unit(Decimal(largest))
+    cent, least = Decimal("0.01"), Decimal("0.001")
+    scaled = [None if amount is None else Decimal(abs(amount)).scaleb(-exponent) for amount in amounts]
+    # What is less than one has more decimals beside a large amount, so that it does not look like nothing.
+    shown = [
+        None
+        if size is None
+        else size.quantize(digits if size >= 1 else cent if size >= Decimal("0.1") else least, ROUND_HALF_UP)
+        for size in scaled
+    ]
+    # The decimals that every amount has as zeros are left out.
+    places = max((_places(size) for size in shown if size is not None and size >= 1), default=0)
+    texts: list[str | None] = []
+    for amount, size in zip(amounts, shown, strict=True):
+        if amount is None or size is None:
+            texts.append(None)
+        elif not amount:
+            texts.append("0")
+        elif not size:
+            texts.append(f"{'>' if amount < 0 else '<'}{_signed(localized(str(least), lang), amount)}")
+        else:
+            texts.append(_signed(localized(f"{size:,.{max(places, _places(size))}f}", lang), amount))
+    return AmountRow(texts, f"{TEXTS[lang][f'amount.{word}']} lei", scaled != shown)
+
+
+def _places(size: Decimal) -> int:
+    """How many decimals a number needs."""
+    text = f"{size:f}"
+    return len(text.partition(".")[2].rstrip("0"))
+
+
+def _signed(text: str, amount: int) -> str:
+    return f"\u2212{text}" if amount < 0 else text
 
 
 def percent_change(before: int | None, after: int | None, lang: Lang, limit: int | None = None) -> str | None:

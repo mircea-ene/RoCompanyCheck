@@ -741,7 +741,7 @@ async def test_a_newer_report_is_shown_with_its_date(chat, clock, sources):
     await chat.tap(f"open:{CUI}:en:finances", message_id=SHOWN)
 
     (text,) = chat.texts()
-    assert "7.0" in text and "Checked on 25 December 2026" in text
+    assert "7,000\u00a0lei" in text and "Checked on 25 December 2026" in text
     # The watch button is that of the report now shown.
     assert stamped(chat, "watch") != old.replace(":brief", ":finances")
 
