@@ -161,7 +161,9 @@ def project_gaps(result: SourceResult, lang: Lang) -> list[str]:
     if projects.missing:
         gaps.append(TEXTS[lang]["funds.missing"].format(programmes=", ".join(projects.missing)))
     if projects.unclear:
-        gaps.append(TEXTS[lang][f"funds.{projects.unclear}"].format(count=projects.total))
+        gaps.append(TEXTS[lang]["funds.unclear"].format(count=projects.unclear))
+    if projects.unlisted:
+        gaps.append(TEXTS[lang]["funds.unlisted"])
     return gaps
 
 

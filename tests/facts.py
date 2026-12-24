@@ -141,9 +141,9 @@ def eu_funds(*newest: Project, **values) -> SourceResult:
     projects = Projects(newest=list(newest), **values)
     return SourceResult(
         source="eu_funds",
-        status="ok" if projects.total and not projects.unclear else "not_found",
+        status="ok" if projects.total else "not_found",
         facts=[],
-        partial=bool(projects.missing or projects.unclear),
+        partial=bool(projects.missing or projects.unclear or projects.unlisted),
         url="https://source.example/page",
         retrieved_at=datetime(2026, 12, 23, 10, tzinfo=UTC),
         projects=projects,

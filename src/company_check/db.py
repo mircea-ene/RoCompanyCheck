@@ -81,10 +81,11 @@ CREATE TABLE IF NOT EXISTS seap_import (
     imported_at timestamptz NOT NULL, missing text[] NOT NULL, resources text[] NOT NULL
 );
 -- EU-funded projects, one row for each project and beneficiary, and only of beneficiaries whose name is that of a legal
--- entity in onrc_name, so that no names of people are here. `search` is the name as in onrc_name. `value` is in lei.
+-- entity in onrc_name, so that no names of people are here. `search` is the name as in onrc_name, and `form` the legal
+-- form that the list gives, such as SRL, or '' if none. `value` is in lei.
 CREATE TABLE IF NOT EXISTS eu_project (
-    search text COLLATE "C" NOT NULL, programme text NOT NULL, title text NOT NULL, value bigint, stage text NOT NULL,
-    started date
+    search text COLLATE "C" NOT NULL, form text NOT NULL, programme text NOT NULL, title text NOT NULL, value bigint,
+    stage text NOT NULL, started date
 );
 {_create_index("eu_project_search_idx", "eu_project", "btree (search)")}
 -- One row for each programme with a list: its file, with the time of its last change, and the day that the data is not

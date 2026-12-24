@@ -476,10 +476,10 @@ def test_eu_projects_that_were_not_checked_or_are_not_in_the_report(lang):
     texts, old = TEXTS[lang], make()
     lost, unclear = (
         old.model_copy(update={"results": [*old.results, result]})
-        for result in (failed("eu_funds"), eu_funds(total=3, unclear="shared"))
+        for result in (failed("eu_funds"), eu_funds(unclear=3))
     )
     name = f"{texts['source.eu_funds'][0].upper()}{texts['source.eu_funds'][1:]}"
-    said = texts["funds.shared"].format(count=3)
+    said = texts["funds.unclear"].format(count=3)
 
     assert section(old, "details.eu_funds", lang) == [texts["details.not_in_report"]]
     assert section(lost, "details.eu_funds", lang) == [f"{name}: {texts['status.many.failed']}"]

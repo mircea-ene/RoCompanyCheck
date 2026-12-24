@@ -248,8 +248,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "awards.notice": "notice {number} of {date}",
         "funds.covered": "Programmes checked, with data no newer than: {lists}",
         "funds.missing": "List missing or not readable: {programmes}. There may be more projects.",
-        "funds.shared": "Projects under the company's name: {count}. Other companies have or had the same name, so it "
-        "is not clear whose they are.",
+        "funds.unclear": "Projects that may be another company's: {count}. Another company has or had the same name, "
+        "or the list gives a different legal form.",
         "funds.unlisted": "Could not be matched: the trade registry file does not have the company under this name, "
         "and only names in that file can be matched.",
         "funds.none": "No project under the company's name in these programmes.",
@@ -259,8 +259,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "funds.started": "started on {date}",
         "funds.values_note": "The value is that of the whole project, as published, not what the company received.",
         "funds.match_note": "Only the EU programmes of 2014-2020 are covered, not those of 2021-2027 or the recovery "
-        "plan (PNRR). Projects are matched by the company's exact name, and only if it is the main beneficiary. Those "
-        "under an earlier name are not found.",
+        "plan (PNRR). Projects are matched by the company's exact name and, where given, its legal form (SRL, SA), "
+        "and only if it is the main beneficiary. Those under an earlier name are not found.",
         "programme.POIM": "POIM (large infrastructure)",
         "programme.POR": "POR (regional)",
         "programme.POCU": "POCU (human capital)",
@@ -680,8 +680,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "awards.notice": "anunțul {number} din {date}",
         "funds.covered": "Programe verificate, cu date nu mai noi de: {lists}",
         "funds.missing": "Liste care lipsesc sau nu se pot citi: {programmes}. Pot fi mai multe proiecte.",
-        "funds.shared": "Proiecte pe numele companiei: {count}. Și alte companii au sau au avut același nume, deci nu "
-        "este clar ale cui sunt.",
+        "funds.unclear": "Proiecte care pot fi ale altei companii: {count}. O altă companie are sau a avut același "
+        "nume ori lista dă altă formă juridică.",
         "funds.unlisted": "Nu s-au putut căuta: compania nu apare cu acest nume în fișierul registrului comerțului, "
         "iar proiectele se pot asocia doar cu numele de acolo.",
         "funds.none": "Niciun proiect pe numele companiei în aceste programe.",
@@ -692,8 +692,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "funds.values_note": "Valoarea este a întregului proiect, așa cum a fost publicată, nu suma primită de "
         "companie.",
         "funds.match_note": "Sunt acoperite doar programele europene din 2014-2020, nu și cele din 2021-2027 sau PNRR. "
-        "Proiectele sunt identificate după numele exact al companiei și doar dacă ea este beneficiarul principal. Cele "
-        "pe un nume mai vechi nu sunt găsite.",
+        "Proiectele sunt identificate după numele exact al companiei și, unde apare, după forma juridică (SRL, SA), "
+        "doar dacă ea este beneficiarul principal. Cele pe un nume mai vechi nu sunt găsite.",
         "programme.POIM": "POIM (infrastructură mare)",
         "programme.POR": "POR (regional)",
         "programme.POCU": "POCU (capital uman)",

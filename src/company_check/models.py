@@ -164,16 +164,18 @@ class Project(NamedTuple):
 class Projects(_Frozen):
     """What the lists of EU-funded projects have under the company's name."""
 
+    # Those that are certainly the company's.
     total: int = 0
-    # The first few, by the day they started. None if it is not clear whose they are.
+    # The first few, by the day they started.
     newest: list[Project] = []
     # The programmes that were checked, and the day that the data of each is not newer than.
     programmes: dict[str, date] = {}
     # Those whose list could not be read.
     missing: list[str] = []
-    # "shared": there are projects under the name, but other companies have it too, so they can be anyone's.
-    # "unlisted": the registry does not have the company under this name, so its projects would not have been kept.
-    unclear: Literal["", "shared", "unlisted"] = ""
+    # How many more can be another company's: it has the name too, or the list gives another legal form.
+    unclear: int = 0
+    # The registry does not have the company under this name, so its projects would not have been kept.
+    unlisted: bool = False
 
 
 class SourceResult(_Frozen):

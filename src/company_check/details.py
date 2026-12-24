@@ -384,14 +384,14 @@ def projects_section(report: Report, lang: Lang, most: int | None = None) -> Sec
     lines = [Line(text) for text in project_dates(result, lang)]
     lines += [Line(text, warning=True) for text in project_gaps(result, lang)]
     notes = [texts["funds.match_note"]]
-    if projects.total and not projects.unclear:
+    if projects.total:
         newest = projects.newest[:most]
         lines += [Line(texts["funds.total"].format(count=projects.total)), Line(texts["awards.newest"])]
         lines += [_project_line(project, lang) for project in newest]
         if projects.total > len(newest):
             lines.append(Line(texts["awards.more"].format(count=projects.total - len(newest))))
         notes.insert(0, texts["funds.values_note"])
-    elif not projects.unclear:
+    elif not projects.unclear and not projects.unlisted:
         lines.append(Line(texts["funds.none.gaps" if result.partial else "funds.none"]))
     return Section(title, lines, notes, pages(result))
 

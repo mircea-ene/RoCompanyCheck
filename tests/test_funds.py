@@ -240,9 +240,9 @@ async def test_a_project_is_stored_with_what_the_file_says_of_it(registered, por
 
     await run(registered, portal)
 
-    columns = "search, programme, title, value, stage, started"
+    columns = "search, form, programme, title, value, stage, started"
     assert await stored(registered, columns) == [
-        (" EXEMPLU PROIECTE ", "POR", "Un proiect de test", 1001, "finished", STARTED)
+        (" EXEMPLU PROIECTE ", "SRL", "POR", "Un proiect de test", 1001, "finished", STARTED)
     ]
 
 
@@ -396,7 +396,7 @@ async def test_only_companies_in_the_registry_are_stored_and_no_name_is_logged(r
         (" EXEMPLU PROIECTE ", "Proiect de test"),
     ]
     assert "SECRET" not in caplog.text and "EXEMPLU" not in caplog.text
-    assert "POR: 6 projects read" in caplog.text
+    assert "POR: 4 projects read" in caplog.text
 
 
 # --- When a file or the registry is not there ---
@@ -649,7 +649,7 @@ async def test_the_projects_of_a_company(registered, portal):
 
     assert (result.source, result.status, result.partial, result.facts) == ("eu_funds", "ok", False, [])
     assert result.url == "https://data.gov.ro/dataset/proiecte-contractate" and result.retrieved_at
-    assert result.projects.total == 4 and result.projects.unclear == ""
+    assert result.projects.total == 4 and result.projects.unclear == 0
     assert result.projects.newest == [
         Project("Nou", "POR", 7, "terminated", date(2021, 1, 1)),
         Project("Vechi", "POR", 1000, "finished", date(2017, 1, 1)),
@@ -669,16 +669,140 @@ async def test_a_company_without_projects(registered, portal):
     assert result.projects.programmes == dict.fromkeys(funds.PROGRAMMES, CUT_OFF)
 
 
-async def test_a_name_that_several_companies_have_is_unclear_and_attributed_to_none(registered, portal):
-    await register(registered, (OWN, NAME), (OTHER, "EXEMPLU PROIECTE SA"))
-    portal.only(row(code=1), row(code=2))
+@pytest.mark.parametrize("written", [NAME, "EXEMPLU PROIECTE"])
+async def test_a_name_that_several_companies_have_is_unclear_and_attributed_to_none(registered, portal, written):
+    await register(registered, (OWN, NAME), (OTHER, "EXEMPLU PROIECTE S.R.L."))
+    portal.only(row(written, code=1), row(written, code=2))
     await run(registered, portal)
 
     # The last one has the name by now, and the registry does not know that yet.
     for cui in (OWN, OTHER, 99):
         result = await funds.fetch_projects(registered, cui, NAME)
         assert (result.status, result.partial) == ("not_found", True)
-        assert (result.projects.total, result.projects.newest, result.projects.unclear) == (2, [], "shared")
+        projects = result.projects
+        assert (projects.total, projects.newest, projects.unclear, projects.unlisted) == (0, [], 2, False)
+
+
+@pytest.mark.parametrize(
+    ("written", "company", "own"),
+    [
+        ("EXEMPLU PROIECTE SRL", NAME, True),
+        ("SC Exemplu Proiecte S.R.L.", NAME, True),
+        ("EXEMPLU PROIECTE Societate cu răspundere limitată", NAME, True),
+        ("EXEMPLU PROIECTE S.R.L.-D.", NAME, True),
+        ("EXEMPLU PROIECTE SRL", "EXEMPLU PROIECTE SRL-D", True),
+        ("EXEMPLU PROIECTE", NAME, True),
+        ("EXEMPLU PROIECTE S.A.", "EXEMPLU PROIECTE SA", True),
+        ("EXEMPLU PROIECTE societate pe acțiuni", "EXEMPLU PROIECTE SA", True),
+        ("EXEMPLU PROIECTE S.C.S.", "EXEMPLU PROIECTE SCS", True),
+        ("EXEMPLU PROIECTE SA", NAME, False),
+        ("EXEMPLU PROIECTE S.A.", NAME, False),
+        ("EXEMPLU PROIECTE SRL", "EXEMPLU PROIECTE SA", False),
+        ("EXEMPLU PROIECTE SNC", "EXEMPLU PROIECTE SCS", False),
+        # The form of the company is not known.
+        ("EXEMPLU PROIECTE SRL", "EXEMPLU PROIECTE", False),
+    ],
+)
+async def test_a_project_of_another_legal_form_is_unclear(registered, portal, written, company, own):
+    await register(registered, (OWN, company))
+    portal.only(row(written))
+    await run(registered, portal)
+
+    result = await funds.fetch_projects(registered, OWN, company)
+
+    assert (result.status, result.partial) == (("ok", False) if own else ("not_found", True))
+    assert (result.projects.total, len(result.projects.newest), result.projects.unclear) == (own, own, not own)
+
+
+async def test_the_form_comes_from_the_registry_only_if_anaf_gives_none(registered, portal):
+    portal.only(row())
+    await run(registered, portal)
+
+    for name, own in (("EXEMPLU PROIECTE", True), ("EXEMPLU PROIECTE SA", False)):
+        projects = (await funds.fetch_projects(registered, OWN, name)).projects
+        assert (projects.total, projects.unclear) == (own, not own)
+
+
+async def test_the_form_tells_companies_with_one_name_apart(registered, portal):
+    await register(registered, (OWN, NAME), (OTHER, "EXEMPLU PROIECTE SA"))
+    portal.only(
+        row(code=1, title="Al SRL"), row("EXEMPLU PROIECTE SA", code=2, title="Al SA"), row("EXEMPLU PROIECTE", code=3)
+    )
+    await run(registered, portal)
+
+    for cui, name, title in ((OWN, NAME, "Al SRL"), (OTHER, "EXEMPLU PROIECTE SA", "Al SA")):
+        result = await funds.fetch_projects(registered, cui, name)
+        # Nobody can tell whose the one without a form is, and one of another form is always unclear.
+        assert (result.status, result.partial, result.projects.unclear) == ("ok", True, 2)
+        assert (result.projects.total, [project.title for project in result.projects.newest]) == (1, [title])
+
+
+@pytest.mark.parametrize("others", [["SA", "SRL-D"], ["SA", ""]], ids=["the same form", "a form not known"])
+async def test_the_form_tells_nothing_if_another_company_may_have_it(registered, portal, others):
+    companies = [(OTHER + number, f"EXEMPLU PROIECTE {form}") for number, form in enumerate(others)]
+    await register(registered, (OWN, NAME), *companies)
+    portal.only(row())
+    await run(registered, portal)
+
+    projects = (await funds.fetch_projects(registered, OWN, NAME)).projects
+
+    assert (projects.total, projects.unclear) == (0, 1)
+
+
+async def test_beneficiaries_of_one_project_with_different_forms_are_two(registered, portal):
+    portal.only(row(code=1), row("EXEMPLU PROIECTE SA", code=1), row(code=1))
+
+    await run(registered, portal)
+
+    assert sorted(await stored(registered, "form")) == [("SA",), ("SRL",)]
+
+
+SOLE_TRADERS = [
+    "PERSOANA SECRETA PFA",
+    "PERSOANA SECRETA P.F.A.",
+    "P.F.A. PERSOANA SECRETA",
+    "PERSOANA SECRETA P. F. A. (CLUJ)",
+    "Persoana Secreta persoană fizică autorizată",
+    "PERSOANA SECRETA II",
+    "I.I. PERSOANA SECRETA",
+    "PERSOANA SECRETA Întreprindere Individuală",
+    "Întreprinderea individuală PERSOANA SECRETA",
+    "PERSOANA SECRETA I.F.",
+    "IF PERSOANA SECRETA",
+    "PERSOANA SECRETA întreprindere familială",
+    "PERSOANA SECRETA ASOCIAȚIE FAMILIALĂ",
+    "PERSOANA SECRETA A.F.",
+    "C.M.I. DR. PERSOANA SECRETA",
+    "Cabinet medical individual PERSOANA SECRETA",
+    "CABINET DE AVOCAT PERSOANA SECRETA",
+    "PERSOANA SECRETA - Cabinet stomatologic",
+    "BIROU INDIVIDUAL NOTARIAL PERSOANA SECRETA",
+]
+
+
+@pytest.mark.parametrize("written", SOLE_TRADERS)
+async def test_a_sole_trader_is_not_stored_even_if_a_company_has_the_name(registered, portal, caplog, written):
+    caplog.set_level(logging.DEBUG)
+    # One whose name has the same words, and one that is called what the person is.
+    await register(registered, (OWN, NAME), (OTHER, f"{written} SRL"), (99, "PERSOANA SECRETA SRL"))
+    portal.only(row(code=1), row(written, code=2))
+
+    await run(registered, portal)
+
+    assert await stored(registered, "search") == [(" EXEMPLU PROIECTE ",)]
+    assert "1 of sole traders" in caplog.text and "SECRET" not in caplog.text
+    projects = (await funds.fetch_projects(registered, OTHER, f"{written} SRL")).projects
+    assert (projects.total, projects.unclear) == (0, 0)
+
+
+@pytest.mark.parametrize("name", ["CABINET EXEMPLU SRL", "EXEMPLU II SA", "PFA CONSULT S.R.L.", "EXEMPLU IFA"])
+async def test_a_company_whose_name_has_such_words_is_stored(registered, portal, name):
+    await register(registered, (OWN, name))
+    portal.only(row(name))
+
+    await run(registered, portal)
+
+    assert (await funds.fetch_projects(registered, OWN, name)).projects.total == 1
 
 
 async def test_a_shared_name_without_projects_has_none(registered, portal):
@@ -687,7 +811,7 @@ async def test_a_shared_name_without_projects_has_none(registered, portal):
 
     result = await funds.fetch_projects(registered, OTHER, "FARA SRL")
 
-    assert (result.status, result.partial, result.projects.unclear) == ("not_found", False, "")
+    assert (result.status, result.partial, result.projects.unclear) == ("not_found", False, 0)
 
 
 @pytest.mark.parametrize("name", ["COMUNA EXEMPLU", "SRL", ""])
@@ -698,7 +822,7 @@ async def test_a_name_that_the_registry_lacks_is_not_a_clean_result(registered, 
     result = await funds.fetch_projects(registered, 4267117, name)
 
     assert (result.status, result.partial) == ("not_found", True)
-    assert (result.projects.total, result.projects.unclear) == (0, "unlisted")
+    assert (result.projects.total, result.projects.unclear, result.projects.unlisted) == (0, 0, True)
 
 
 async def test_at_most_ten_projects_are_listed_and_the_titles_are_cut(registered, portal):

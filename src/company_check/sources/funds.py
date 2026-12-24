@@ -1,8 +1,9 @@
 """EU-funded projects: the lists of the programmes of 2014-2020, imported from data.gov.ro.
 
 There is one spreadsheet for each programme and date, and no CUI in most, so projects are matched by the name of the
-beneficiary. Beneficiaries can be people. Their names are never logged, and only projects whose beneficiary has the
-name of a legal entity in the imported registry are stored: that import leaves out sole traders and family businesses.
+beneficiary and its legal form. Beneficiaries can be people. Their names are never logged, and only projects whose
+beneficiary has the name of a legal entity in the imported registry are stored: that import leaves out sole traders and
+family businesses. Those that the lists call so are left out here, because a company can have the same name.
 """
 
 import asyncio
@@ -19,7 +20,7 @@ import httpx
 from python_calamine import CalamineWorkbook
 
 from company_check.models import Project, Projects, SourceResult
-from company_check.names import search_name
+from company_check.names import legal_form, normalize_name, search_name
 from company_check.sources.common import (
     DATA_GOV_RO,
     DATASET_URL,
@@ -72,6 +73,13 @@ _HEADER_ROWS = 20
 _TRANSLATED_TITLE = "project title"
 # One programme writes the beneficiary, its CUI and the partners in one cell.
 _LEADER = re.compile(r"\s*L:\s*(.+?)(?:\s*\bCUI\b\s*\d*)?\s*;\s*PARTENERI:.*", re.IGNORECASE | re.DOTALL)
+
+# How the lists write sole traders, family businesses and the practices of doctors, lawyers and notaries. For a
+# normalised name.
+_SOLE_TRADER = re.compile(
+    r"\b(P ?F ?A|P ?F|I ?I|I ?F|A ?F|C ?M ?I|PERSOAN[AE] FIZIC[AE]|INTREPRINDERE\w* (INDIVIDUAL|FAMILIAL)\w*"
+    r"|ASOCIATI\w* FAMILIAL\w*|CABINET\w*|BIROU\w* (DE )?(INDIVIDUAL|NOTAR|AVOCAT|EXECUTOR)\w*)\b"
+)
 
 # An import fails above this share of unreadable rows in a file,
 MAX_BAD_FRACTION = 0.01
@@ -200,13 +208,24 @@ def _is_project(cells: dict[str, object]) -> bool:
     return named or (isinstance(title, str) and any(char.isalpha() for char in title))
 
 
+def _form(name: str) -> str:
+    """The legal form in a name, or "" if it has none. An SRL-D is an SRL, and drops the D after a few years."""
+    form = legal_form(name) or ""
+    return "SRL" if form == "SRL D" else form
+
+
+def _is_sole_trader(name: str) -> bool:
+    """Whether a beneficiary is one person or family by its form, and not a company with such words in its name."""
+    return not _form(name) and bool(_SOLE_TRADER.search(normalize_name(name)))
+
+
 def _read(content: bytes, programme: str) -> list[tuple]:
     """The projects in a file, each once for each beneficiary. It takes seconds, so it must not run in the event loop.
 
     Each is a row for the table, with names that may be of people: they are not to be stored before they are checked.
     """
-    projects: dict[tuple[str, str], tuple] = {}
-    total = bad = 0
+    projects: dict[tuple[str, str, str], tuple] = {}
+    total = bad = sole_traders = 0
     try:
         check_unpacked_size(content, programme, MAX_UNPACKED_BYTES, MAX_MEMBERS)
         for cells in _project_rows(content):
@@ -222,14 +241,18 @@ def _read(content: bytes, programme: str) -> list[tuple]:
                 continue
             if leader := _LEADER.fullmatch(beneficiary):
                 beneficiary = leader[1]
+            if _is_sole_trader(beneficiary):
+                sole_traders += 1
+                continue
             if not (key := search_name(beneficiary)):
                 bad += 1
                 continue
             value, stage = _value(cells.get("value", "")), _stage(cells["stage"])
-            same = (key, code or f"title {fold(title)}")
+            form = _form(beneficiary)
+            same = (key, form, code or f"title {fold(title)}")
             if same in projects:
                 # A project can have several rows. One that ended early must not look as if it had not.
-                _, _, title, other_value, other_stage, started = projects[same]
+                *_, title, other_value, other_stage, started = projects[same]
                 value = max(filter(None, (value, other_value)), default=None)
                 stage = next(
                     (ended for ended in ("terminated", "terminating") if ended in (stage, other_stage)), other_stage
@@ -237,23 +260,24 @@ def _read(content: bytes, programme: str) -> list[tuple]:
             else:
                 started = _started(cells.get("started", ""))
             # With a space before and after, as in the names of the registry.
-            projects[same] = (f" {key} ", programme, title, value, stage, started)
+            projects[same] = (f" {key} ", form, programme, title, value, stage, started)
     except ImportFailedError:
         raise
     # A fault inside the library is not an Exception, and would stop the bot.
     except BaseException as error:
         raise ImportFailedError(f"{programme}: the file cannot be read ({type(error).__name__})") from None
-    if not projects:
+    if not projects and not sole_traders:
         raise ImportFailedError(f"{programme}: the file has no projects that can be read")
     if bad > total * MAX_BAD_FRACTION:
         raise ImportFailedError(f"{programme}: {bad} of {total} rows are unreadable")
     found = list(projects.values())
     logger.info(
-        "%s: %d projects read, %d with a value, %d terminated, %d unreadable rows",
+        "%s: %d projects read, %d with a value, %d terminated; left out: %d of sole traders, %d unreadable rows",
         programme,
         len(found),
-        sum(value is not None for _, _, _, value, _, _ in found),
-        sum(stage == "terminated" for _, _, _, _, stage, _ in found),
+        sum(value is not None for *_, value, _, _ in found),
+        sum(stage == "terminated" for *_, stage, _ in found),
+        sole_traders,
         bad,
     )
     return found
@@ -378,29 +402,47 @@ async def _import(connection: asyncpg.Connection, client: httpx.AsyncClient, for
     return max(dates.values())
 
 
-_OWNERS_QUERY = "SELECT DISTINCT cui FROM onrc_name WHERE struck_off IN (false, true) AND search = $1"
+_OWNERS_QUERY = "SELECT cui, name FROM onrc_name WHERE struck_off IN (false, true) AND search = $1"
 # A start in the future is most likely a typing error, so it comes after the others, and those without one come last.
 _NEWEST_QUERY = """
-SELECT left(title, $2) AS title, programme, value, stage, started FROM eu_project WHERE search = $1
+SELECT left(title, $2) AS title, programme, value, stage, started FROM eu_project
+WHERE search = $1 AND form = ANY($4)
 ORDER BY started > current_date, started DESC, title, programme, value LIMIT $3
 """
 
 
+def _own_forms(cui: int, name: str, names: list[tuple[int, str]]) -> list[str]:
+    """The legal forms with which a project under this name is certainly the company's, "" for one without a form.
+
+    `names` are those in the registry that differ from this one at most in the form, with the CUI of each.
+    """
+    if all(owner != cui for owner, _ in names):
+        return []
+    others = {_form(other) for owner, other in names if owner != cui}
+    own = {_form(name)} - {""} or {_form(written) for owner, written in names if owner == cui}
+    if not others:
+        return ["", *(own - {""})] if len(own) == 1 else [""]
+    # Another company whose form is not known can have any.
+    return [] if "" in others or len(own) > 1 else list(own - {""} - others)
+
+
 async def fetch_projects(pool: asyncpg.Pool, cui: int, name: str) -> SourceResult:
-    """Return how many projects the lists have under exactly this name, and the newest, if the name is only this
-    company's."""
+    """Return how many projects the lists have under exactly this name and legal form, and the newest.
+
+    Those that can be another company's are only counted: the name is also that of another, or the form differs."""
     search = f" {search_name(name)} "
     try:
         async with pool.acquire(timeout=10) as connection:
             # Not in the transaction below: in it, names that a finishing import has just put there would be invisible.
-            owners = {row["cui"] for row in await connection.fetch(_OWNERS_QUERY, search, timeout=10)}
+            names = [(row["cui"], row["name"]) for row in await connection.fetch(_OWNERS_QUERY, search, timeout=10)]
+            forms = _own_forms(cui, name, names)
             # These queries see the same data, also if an import finishes meanwhile.
             async with connection.transaction(isolation="repeatable_read", readonly=True):
                 files = await connection.fetch("SELECT * FROM eu_project_import", timeout=10)
-                total = await connection.fetchval(
-                    "SELECT count(*) FROM eu_project WHERE search = $1", search, timeout=10
+                counts = await connection.fetch(
+                    "SELECT form, count(*) FROM eu_project WHERE search = $1 GROUP BY form", search, timeout=10
                 )
-                newest = await connection.fetch(_NEWEST_QUERY, search, _TITLE_LIMIT, _NEWEST, timeout=10)
+                newest = await connection.fetch(_NEWEST_QUERY, search, _TITLE_LIMIT, _NEWEST, forms, timeout=10)
         if not files:
             raise LookupError("nothing has been imported")
     except Exception as error:
@@ -408,23 +450,23 @@ async def fetch_projects(pool: asyncpg.Pool, cui: int, name: str) -> SourceResul
         return SourceResult(source=_SOURCE, status="failed", facts=[])
 
     dates = {row["programme"]: row["file_date"] for row in files if row["file_date"]}
-    if total and owners != {cui}:
-        unclear = "shared"
-    else:
-        # Of a name that is not in the registry no projects are kept, such as those of public institutions.
-        unclear = "" if cui in owners else "unlisted"
+    total = sum(row["count"] for row in counts if row["form"] in forms)
+    unclear = sum(row["count"] for row in counts) - total
+    # Of a name that is not in the registry no projects are kept, such as those of public institutions.
+    unlisted = not unclear and all(owner != cui for owner, _ in names)
     projects = Projects(
         total=total,
-        newest=[] if unclear else [Project(**row) for row in newest],
+        newest=[Project(**row) for row in newest],
         programmes={programme: dates[programme] for programme in PROGRAMMES if programme in dates},
         missing=[programme for programme in PROGRAMMES if programme not in dates],
         unclear=unclear,
+        unlisted=unlisted,
     )
     return SourceResult(
         source=_SOURCE,
-        status="ok" if total and not unclear else "not_found",
+        status="ok" if total else "not_found",
         facts=[],
-        partial=bool(unclear or projects.missing),
+        partial=bool(unclear or unlisted or projects.missing),
         url=files[0]["dataset_url"],
         retrieved_at=files[0]["imported_at"],
         projects=projects,

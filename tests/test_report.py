@@ -918,7 +918,7 @@ async def test_the_eu_projects_are_in_the_report_but_never_reach_claude(deps, so
     [
         (failed("eu_funds"), "These sources could not be checked: EU-funded projects."),
         (eu_funds(missing=["POR"]), "These sources were checked only in part: EU-funded projects."),
-        (eu_funds(total=2, unclear="shared"), "These sources were checked only in part: EU-funded projects."),
+        (eu_funds(project(), unclear=2), "These sources were checked only in part: EU-funded projects."),
     ],
     ids=["failed", "missing", "unclear"],
 )

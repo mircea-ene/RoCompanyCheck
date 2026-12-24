@@ -745,8 +745,8 @@ NONE = represented(people=[])
                 {"funds": eu_funds(project())},
                 {"funds": failed("eu_funds")},
                 {"funds": eu_funds(missing=["POR"])},
-                {"funds": eu_funds(total=2, unclear="shared")},
-                {"funds": eu_funds(unclear="unlisted")},
+                {"funds": eu_funds(unclear=2)},
+                {"funds": eu_funds(unlisted=True)},
             )
         ),
     ],
@@ -1086,8 +1086,8 @@ def test_the_eu_projects_in_romanian():
         "\n"
         "Valoarea este a întregului proiect, așa cum a fost publicată, nu suma primită de companie. Sunt acoperite "
         "doar programele europene din 2014-2020, nu și cele din 2021-2027 sau PNRR. Proiectele sunt identificate după "
-        "numele exact al companiei și doar dacă ea este beneficiarul principal. Cele pe un nume mai vechi nu sunt "
-        "găsite.\n"
+        "numele exact al companiei și, unde apare, după forma juridică (SRL, SA), doar dacă ea este beneficiarul "
+        "principal. Cele pe un nume mai vechi nu sunt găsite.\n"
         "\n"
         "🔗 source.example · preluat la 23.12.2026"
     )
@@ -1107,16 +1107,24 @@ def test_no_eu_projects_are_only_none_in_the_programmes_covered(lang):
 
 
 @pytest.mark.parametrize("lang", ["ro", "en"])
-@pytest.mark.parametrize(("why", "total"), [("shared", 3), ("unlisted", 0)])
-def test_eu_projects_that_cannot_be_attributed_are_never_none(lang, why, total):
-    texts, funds = TEXTS[lang], eu_funds(total=total, unclear=why)
-    said = f"⚠️ {texts[f'funds.{why}'].format(count=total)}"
+@pytest.mark.parametrize(("why", "value"), [("unclear", 3), ("unlisted", True)])
+def test_eu_projects_that_cannot_be_attributed_are_never_none(lang, why, value):
+    texts, funds = TEXTS[lang], eu_funds(**{why: value})
+    said = f"⚠️ {texts[f'funds.{why}'].format(count=value)}"
     text = projects_part(lang, funds=funds)
     assert said in text
     assert not any(texts[key].partition("{")[0] in text for key in ("funds.none", "funds.none.gaps", "funds.total"))
     report = make(funds=funds, lang=lang)
     assert said in read(report, "sources", lang)
     assert texts["gaps.partial"].format(sources=texts["source.eu_funds"]) in read(report, "brief", lang)
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_unclear_eu_projects_are_told_beside_those_of_the_company(lang):
+    texts = TEXTS[lang]
+    text = projects_part(lang, funds=eu_funds(project(title="Al companiei"), unclear=2))
+    assert f"⚠️ {texts['funds.unclear'].format(count=2)}\n" in text
+    assert texts["funds.total"].format(count=1) in text and "Al companiei" in text
 
 
 @pytest.mark.parametrize("lang", ["ro", "en"])
@@ -1141,7 +1149,7 @@ def test_long_names_in_all_three_parts_fit_in_one_message(lang):
     long = "INSTITUȚIA EXEMPLU PENTRU PROIECTE " * 9
     seap = won(contracts=300, newest=[award("call_off", buyer=long)] * 10, missing=["2025-Q1"])
     ted = tenders(contracts=10, unmatched=3, more=True, newest=[eu_award(n, buyer=long) for n in range(10)])
-    funds = eu_funds(*[project(title=long)] * 10, total=18, missing=["POC"])
+    funds = eu_funds(*[project(title=long)] * 10, total=18, missing=["POC"], unclear=12)
     text = read(make(seap=seap, ted=ted, funds=funds, lang=lang), "contracts", lang)
 
     # As many of each.
