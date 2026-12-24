@@ -66,7 +66,8 @@ def _is_fresh(report: Report, deps: Deps) -> bool:
         return False
     partial = {result.source for result in report.results if result.partial}
     failed = any(
-        result.status == "failed" or (result.representatives and result.representatives.status == "failed")
+        result.status == "failed"
+        or (result.representatives and result.representatives.status in ("failed", "not_imported"))
         for result in report.results
     )
     if report.summary_failed or failed or partial - {"courts"}:

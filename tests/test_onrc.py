@@ -4,9 +4,11 @@ from datetime import UTC, date, datetime
 
 import httpx
 import pytest
+from facts import registry
 
 from company_check import db
 from company_check.find import find_companies
+from company_check.models import Company, Report, Representatives
 from company_check.sources import onrc
 
 FIRMS_TITLE = "Firme înregistrate la Registrul Comerțului până la data de "
@@ -575,6 +577,23 @@ async def test_an_import_drops_the_cached_reports_of_companies_with_a_shared_num
     await run_shared(pool, firm(14399840, SHARED), firm(337, SHARED, name=MANY_NAMES))
 
     assert await cached(pool) == {1590082, 999}
+
+
+async def test_an_import_drops_the_cached_reports_that_ask_for_one(pool):
+    await cache(pool, 1590082)
+    asks = registry().model_copy(update={"representatives": Representatives(status="not_imported")})
+    report = Report(
+        company=Company(cui=19, name="EXEMPLU SRL", reg_no="", is_legal_entity=True),
+        results=[asks],
+        flags=[],
+        sentences=[],
+        created_at=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    await db.save_report(pool, 19, "ro", report.model_dump_json(), report.created_at)
+
+    await run(pool, Portal())
+
+    assert await cached(pool) == {1590082}
 
 
 async def test_reports_can_be_saved_until_the_end_of_an_import(pool, monkeypatch):

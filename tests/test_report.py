@@ -72,6 +72,9 @@ class FakeSources:
     async def fetch_status(self, pool, cui):
         return await self._fetch("registry", cui)
 
+    async def fetch_representatives(self, pool, cui):
+        return represented()
+
     def called(self):
         return [call[0] for call in self.calls]
 
@@ -99,6 +102,7 @@ def sources(monkeypatch):
     monkeypatch.setattr(graph.anaf, "fetch_financials", sources.fetch_financials)
     monkeypatch.setattr(graph.courts, "fetch_cases", sources.fetch_cases)
     monkeypatch.setattr(graph.onrc, "fetch_status", sources.fetch_status)
+    monkeypatch.setattr(graph.onrc, "fetch_representatives", sources.fetch_representatives)
     return sources
 
 
@@ -765,5 +769,13 @@ async def test_a_report_from_before_the_details_still_loads_but_is_made_again(de
     assert again.results[2].overview.creditors == []
 
 
-async def test_representatives_that_were_never_imported(deps):
+async def test_representatives_that_were_never_imported(deps, sources, claude, clock, represent):
+    represent(None)
+    claude.answers = [[RISE], [RISE]]
     assert registry_of(await build(deps)).representatives.status == "not_imported"
+
+    # An import may be about to finish, so this is not reused for long.
+    clock.now += timedelta(minutes=15)
+    sources.calls.clear()
+    await build(deps)
+    assert sources.calls

@@ -459,10 +459,15 @@ async def import_latest(
         )
         await connection.execute("DELETE FROM onrc_import")
         await connection.execute("INSERT INTO onrc_import VALUES ($1, $2, now())", file_date, DATASET_URL + firms.name)
-        # What a stored report says of a shared number may come from an import that did not know this. This comes last,
-        # to leave as little time as possible: a report saved from here to the commit can still hold the old data,
-        # until it is no longer fresh.
-        await connection.execute("DELETE FROM report_cache WHERE cui IN (SELECT cui FROM onrc_company WHERE shared)")
+        # What a stored report says of a shared number may come from an import that did not know this, and one that
+        # says that the file must be imported is no longer right. This comes last, to leave as little time as possible:
+        # a report saved from here to the commit can still hold the old data, until it is no longer fresh.
+        await connection.execute(
+            """
+            DELETE FROM report_cache WHERE cui IN (SELECT cui FROM onrc_company WHERE shared)
+                OR report @> '{"results": [{"representatives": {"status": "not_imported"}}]}'
+            """
+        )
     logger.info("imported the registry files of %s", file_date)
     return file_date
 
