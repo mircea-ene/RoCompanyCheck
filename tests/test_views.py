@@ -393,7 +393,8 @@ def test_a_row_has_one_unit_and_hides_no_small_value(values, expected):
         (({"net_profit": 9, "net_loss": 0}, {"net_profit": 0, "net_loss": 0}), "9 → 0 lei"),
         # Without a loss of zero, a profit of zero does not say what happened.
         (({"net_profit": 9}, {"net_profit": 0}), "9 lei → –"),
-        (({"net_profit": 0, "net_loss": 0}, {"cash": 5}), None),
+        (({"net_profit": 0, "net_loss": 0}, {"cash": 5}), "0 lei → –"),
+        (({"net_profit": 0}, {"net_loss": 0}), None),
     ],
 )
 def test_profit_and_loss_are_one_row(years, expected):
@@ -427,16 +428,32 @@ def test_the_ratios_say_in_a_word_why_there_is_none(debt, equity, assets, expect
     assert not re.search("fără raport|negative equity|no debt", str(romanian))
 
 
+def test_no_revenue_and_no_result_are_said():
+    zeros = dict.fromkeys(YEAR, 0)
+    found = rows({2023: zeros, 2024: zeros, 2025: zeros})
+    assert found == {
+        "Revenue": "0 → 0 → 0 lei",
+        "Net result": "0 → 0 → 0 lei",
+        "Debt / equity": "zero equity",
+        "Current assets / debt": "no debt",
+    }
+    assert rows({2025: zeros}, "ro")["Cifra de afaceri"] == "0 lei"
+    assert rows({2024: {"net_revenue": 0}, 2025: {"cash": 5}})["Revenue"] == "0 lei → –"
+    # What is not known is not said to be zero.
+    assert not {"Revenue", "Net result"} & set(rows({2025: {"cash": 5}}))
+
+
 def test_groups_and_details_without_figures_are_left_out():
-    text = read(make(financials({2025: {"cash": 500, "net_revenue": 0}})), "finances")
+    text = read(make(financials({2025: {"cash": 500, "total_income": 0}})), "finances")
     assert "Results" not in text and "financed" not in text and "Employees" not in text and "Revenue" not in text
     # A detail is only marked as one under what it is a part of.
     assert "What it owns\nCash and bank: 500\u00a0lei\n" in text
 
 
 @pytest.mark.parametrize(("lang", "said"), [("en", "All the figures are zero."), ("ro", "Toate cifrele sunt zero.")])
-def test_a_company_with_nothing_but_zeros(lang, said):
-    text = read(make(financials({2024: dict.fromkeys(YEAR, 0), 2025: dict.fromkeys(YEAR, 0)})), "finances", lang)
+def test_nothing_but_zeros_and_neither_revenue_nor_result(lang, said):
+    zeros = {"total_equity": 0, "cash": 0}
+    text = read(make(financials({2024: zeros, 2025: zeros})), "finances", lang)
     assert f"2024\u00a0→ 2025\n\n{said}\n\n🏛" in text
 
 

@@ -44,6 +44,8 @@ _LISTED = (10, 5, 2)
 # The most of a name, a role or a category in a list.
 _ENTRY_LIMIT = 170
 _NO_BREAK = "\u00a0"
+# The rows of the finances that are there even if they are zero in every year.
+_ALWAYS_SHOWN = ("net_revenue", "net_result")
 # The percentage in the title of the flag for a fall of the revenue.
 _REVENUE_DROP = 30
 
@@ -291,7 +293,8 @@ def _figures(result: SourceResult, lang: Lang) -> tuple[list[str], bool]:
     def row(key: str, indent: bool = False) -> list[str]:
         nonlocal any_rounded
         amounts = [values.get(key, {}).get(year) for year in sheets.years]
-        if not any(amounts):
+        # No revenue and no result are worth knowing. Of the rest, what is zero in every year only takes room.
+        if not any(amounts) and (key not in _ALWAYS_SHOWN or all(amount is None for amount in amounts)):
             return []
         if key == "employees":
             across = _across([None if amount is None else format_amount(amount, lang) for amount in amounts])
