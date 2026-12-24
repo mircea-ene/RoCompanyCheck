@@ -11,13 +11,18 @@ from facts import (
     SUING,
     SUING_PERSON,
     TODAY,
+    award,
     company,
+    contracts,
     courts,
     detailed_courts,
+    eu_award,
     financials,
     registry,
     represented,
+    tenders,
     vies,
+    won,
 )
 from pypdf import PdfReader
 
@@ -369,3 +374,64 @@ def test_the_plain_command_line_says_that_a_vat_number_is_not_valid(lang):
         for valid in (True, False)
     ]
     assert [f"\n  {TEXTS[lang]['vies.invalid']}\n" in text for text in plain] == [False, True]
+
+
+# --- Public contracts ---
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_contracts_in_the_command_line_and_in_the_pdf(lang):
+    texts, old = TEXTS[lang], make()
+    ted = tenders(contracts=11, newest=[eu_award(n) for n in range(10)])
+    seap = won(newest=[award(buyer="W" * 300, value=1_000_003), award("framework", value=2_000_005)])
+    report = old.model_copy(update={"results": [*old.results, seap, ted]})
+
+    printed, pdf = cli._report_text(report, lang, details=True), pdf_text(report, lang)
+
+    expected = [
+        texts["contracts.total"].format(count=14),
+        texts["contracts.values_note"],
+        texts["contracts.match_note"],
+        texts["tenders.total"].format(count=11),
+        texts["awards.more"].format(count=1),
+        texts["tenders.overlap_note"],
+        texts["awards.framework"],
+        "9-2026",
+        "1.000.003 lei" if lang == "ro" else "1,000,003 lei",
+    ]
+    for text in (squashed(printed), pdf):
+        for part in expected:
+            assert squashed(part) in text, part
+        # No total of the values.
+        assert "3.000.008" not in text and "3,000,008" not in text
+    assert f"(https://ted.europa.eu/{lang}/notice/-/detail/9-2026)" in printed
+    links = [
+        str(note.get_object()["/A"]["/URI"])
+        for page in PdfReader(io.BytesIO(render_pdf(report, lang))).pages
+        for note in page.get("/Annots", [])
+    ]
+    assert f"https://ted.europa.eu/{lang}/notice/-/detail/9-2026" in links
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_contracts_that_were_not_checked_or_are_not_in_the_report(lang):
+    texts, old = TEXTS[lang], make()
+    lost = old.model_copy(update={"results": [*old.results, failed("contracts"), failed("tenders")]})
+    partly = old.model_copy(update={"results": [*old.results, contracts(("2026-Q3",)), tenders(partial=True)]})
+
+    for source, title in (("contracts", "section.contracts"), ("tenders", "details.tenders")):
+        name = f"{texts[f'source.{source}'][0].upper()}{texts[f'source.{source}'][1:]}"
+        assert section(old, title, lang) == [texts["details.not_in_report"]]
+        assert section(lost, title, lang) == [f"{name}: {texts['status.many.failed']}"]
+        assert texts[f"{source}.none.gaps"] in section(partly, title, lang)
+        for report, said in (
+            (old, texts["details.not_in_report"]),
+            (lost, texts["status.many.failed"]),
+            (partly, texts["status.many.partial"]),
+        ):
+            assert squashed(f"{name}: {said}") in pdf_text(report, lang)
+            assert f"- {name}: {said}\n" in cli._report_text(report, lang, details=False)
+    # The date of the files.
+    assert texts["report.file_date"].format(date="23.12.2026" if lang == "ro" else "23 December 2026") in (
+        cli._report_text(partly, lang, details=False)
+    )

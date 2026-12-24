@@ -77,8 +77,8 @@ def _source_lines(report: Report, result: SourceResult, lang: Lang) -> list[str]
     """A source's status, then each page it was checked at, with the dates."""
     links = []
     for page in pages(result):
-        # The registry is a monthly file, so its own date matters too.
-        as_of = page.as_of if result.source == "registry" else None
+        # The registry and the public contracts are files, so their own date matters too.
+        as_of = page.as_of if result.source in ("registry", "contracts") else None
         links.append(f"  {page.url} ({dates(page.retrieved_at, as_of, lang)})")
     noted = result.source in ("registry", "vies")
     notes = [f"  {note}" for note in result_notes(report, result, lang)] if noted else []
@@ -89,7 +89,8 @@ def _details_lines(report: Report, lang: Lang) -> list[str]:
     lines = []
     for section in sections(report, lang):
         lines += ["", section.title]
-        lines += [f"- {f'{line.name}: ' if line.name else ''}{line.text}" for line in section.lines]
+        for line in section.lines:
+            lines.append(f"- {f'{line.name}: ' if line.name else ''}{line.text}{f' ({line.url})' if line.url else ''}")
         lines += section.notes
         lines += [f"  {page.url} ({dates(page.retrieved_at, page.as_of, lang)})" for page in section.pages]
     texts = TEXTS[lang]

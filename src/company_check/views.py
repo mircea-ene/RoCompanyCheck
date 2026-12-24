@@ -11,9 +11,11 @@ from urllib.parse import urlsplit
 from aiogram.types import InlineKeyboardMarkup
 
 from company_check.details import (
+    AWARD_TITLES,
     COURT_GROUPS,
     TAX_DEBTS_URL,
     Line,
+    awards_section,
     balance,
     creditors_section,
     figures_by_year,
@@ -48,7 +50,7 @@ from company_check.presentation import (
     status_text,
 )
 from company_check.rules import checked_balance_years
-from company_check.texts import TEXTS, Lang, format_date, lei, percent_change, signed_amount
+from company_check.texts import TEXTS, Lang, format_date, format_quarter, lei, percent_change, signed_amount
 
 _MARKS = {"serious": "🔴", "warning": "🟠", "info": "🔵"}
 # How many parties, and how many categories of cases, a section lists. Fewer if they would not fit.
@@ -79,6 +81,8 @@ def view(report: Report, section: str, lang: Lang) -> list[str]:
                 body = _courts(results["courts"], lang, most)
             case "suing":
                 body = _suing(results["courts"], lang, most)
+            case "contracts":
+                body = _contracts(report, lang, most)
             case "people":
                 body = _people(results["registry"], lang, most)
             case "sources":
@@ -112,6 +116,10 @@ def _offered(report: Report) -> list[str]:
             seen.suing_unnamed or seen.suing_left_out or seen.creditors_unnamed or seen.creditors_left_out
         ):
             empty.add("suing")
+    # A report from before one of these says that it lacks it.
+    awards = [report.result(source) for source in AWARD_TITLES]
+    if all(result and result.status == "not_found" and not result.partial for result in awards):
+        empty.add("contracts")
     if people and people.status == "ok" and not people.people and results["registry"].status != "failed":
         empty.add("people")
     return [section for section in SECTIONS if section not in empty]
@@ -197,6 +205,18 @@ def _case_counts(result: SourceResult, lang: Lang) -> list[str]:
     return lines
 
 
+def _contract_count(result: SourceResult | None, lang: Lang) -> list[str]:
+    """How many public contracts there are. Never what they are worth: the values cannot be added up."""
+    if not result or not (awards := result.awards) or not awards.total:
+        return []
+    texts = TEXTS[lang]
+    about = [texts["key.published"].format(quarter=format_quarter(awards.since, lang))]
+    if awards.frameworks:
+        about.append(texts["key.frameworks"].format(count=awards.frameworks))
+    line = f"🏗 <b>{texts['key.contracts']}:</b> {awards.total} ({', '.join(about)})"
+    return [line, *([texts["chat.partial"]] if result.partial else [])]
+
+
 def _summary(report: Report, lang: Lang, room: int) -> list[str]:
     """The sentences in a block that opens with a tap, as many as fit in `room`."""
     if not report.sentences:
@@ -229,6 +249,7 @@ def _brief(report: Report, results: dict[str, SourceResult], lang: Lang) -> list
         [*flags, *gaps, *old],
         _key_figures(report, results["anaf_financials"], lang),
         _case_counts(results["courts"], lang),
+        _contract_count(report.result("contracts"), lang),
     ]
     end = closing_line(report, lang)
     lines = [line for block in blocks if block for line in [*block, ""]]
@@ -431,12 +452,15 @@ def _courts(result: SourceResult, lang: Lang, most: int) -> list[str]:
 
 def _entries(lines: Sequence[Line]) -> list[str]:
     """The lines of a section with names, and those about what is missing."""
-    return [
-        f"• {code(line.name, _ENTRY_LIMIT)}\n  {safe(line.text, _ENTRY_LIMIT)}"
-        if line.name
-        else safe(f"{line.text[0].upper()}{line.text[1:]}")
-        for line in lines
-    ]
+
+    def entry(line: Line) -> str:
+        if not line.name:
+            return f"{'⚠️ ' if line.warning else ''}{safe(f'{line.text[0].upper()}{line.text[1:]}')}"
+        text = safe(line.text, _ENTRY_LIMIT)
+        text = f'<a href="{html.escape(line.url)}">{text}</a>' if line.url else text
+        return f"• {code(line.name, _ENTRY_LIMIT)}\n  {text}"
+
+    return [entry(line) for line in lines]
 
 
 def _in_pdf(parties: Sequence[CourtParty], more: int, most: int, lang: Lang) -> list[str]:
@@ -475,6 +499,28 @@ def _suing(result: SourceResult, lang: Lang, most: int) -> list[str]:
         ]
     notes = f"{texts['chat.same_name']} {texts['details.appeal_note']}"
     return [*lines, "", notes, "", *_court_origin(result, lang)]
+
+
+def _contracts(report: Report, lang: Lang, most: int) -> list[str]:
+    """The public contracts and the EU tenders, one after the other: a contract can be in both."""
+    texts, lines = TEXTS[lang], []
+    for icon, source in zip(("🏗", "🇪🇺"), AWARD_TITLES, strict=True):
+        section, result = awards_section(report, source, lang, most), report.result(source)
+        listed = len(result.awards.newest) if result and result.awards else 0
+        in_pdf = []
+        if listed > most:
+            everything = result.awards.total == listed and not result.awards.more
+            in_pdf = [texts["chat.pdf_all"] if everything else texts["chat.pdf_newest"].format(count=listed)]
+        origin = _origin(section.pages, lang)
+        lines += [
+            *([""] if lines else []),
+            heading(icon, section.title),
+            *_entries(section.lines),
+            *in_pdf,
+            *(["", " ".join(section.notes)] if section.notes else []),
+            *(["", *origin] if origin else []),
+        ]
+    return lines
 
 
 def _people(result: SourceResult, lang: Lang, most: int) -> list[str]:

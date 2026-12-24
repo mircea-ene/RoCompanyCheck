@@ -21,16 +21,21 @@ from pydantic import BaseModel
 from python_calamine import CalamineWorkbook
 
 from company_check.cui import InvalidCui, parse_cui
+from company_check.models import Award, Awards, SourceResult
 from company_check.sources.common import (
+    BUYER_LIMIT,
     DATA_GOV_RO,
     DATASET_URL,
     FILE_TIMEOUT_SECONDS,
+    NEWEST_AWARDS,
     ImportFailedError,
     ImportRunningError,
     download,
+    log_failure,
     request,
 )
 
+_SOURCE = "contracts"
 DATASET_API_URL = "https://data.gov.ro/api/3/action/package_show"
 _DATASET = "achizitii-publice-{year}"
 # Anyone who publishes on data.gov.ro can choose a name, so only this publisher's datasets count.
@@ -186,14 +191,17 @@ def _quarter_of(day: date) -> str:
     return f"{day.year}-Q{(day.month + 2) // 3}"
 
 
-def _missing(found: dict[str, _Resource], incomplete: set[str], today: date) -> list[str]:
-    """The quarters that were not imported, or not completely, although their files should be there by now."""
+def _expected(newest: str, today: date) -> set[str]:
+    """The quarters whose files should be there by now, if `newest` is the newest one that is."""
     # Every quarter before this one ended at least that long ago.
     unsettled = _quarter_of(today - _PUBLISHED_AFTER + timedelta(days=1))
     quarters = [f"{year}-Q{number}" for year in range(FIRST_YEAR, today.year + 1) for number in range(1, 5)]
-    expected = {quarter for quarter in quarters if quarter < unsettled or quarter < max(found)}
-    missing = [quarter for quarter in quarters if quarter in expected - found.keys() or quarter in incomplete]
-    return [quarter for quarter in missing if quarter >= FIRST_QUARTER]
+    return {quarter for quarter in quarters if FIRST_QUARTER <= quarter < max(unsettled, newest)}
+
+
+def _missing(found: dict[str, _Resource], incomplete: set[str], today: date) -> list[str]:
+    """The quarters that were not imported, or not completely, although their files should be there by now."""
+    return sorted((_expected(max(found), today) - found.keys()) | incomplete)
 
 
 def _text(value: object) -> str:
@@ -416,5 +424,78 @@ async def import_latest(
             missing,
             resources,
         )
+        # Until the first import, reports say that the contracts could not be checked. This comes last, to leave as
+        # little time as possible: a report saved from here to the commit says so until it is no longer fresh.
+        if not imported:
+            await connection.execute(
+                """
+                DELETE FROM report_cache
+                WHERE report @> '{"results": [{"source": "contracts", "status": "failed"}]}'
+                """
+            )
     logger.info("imported %d public contracts, from %s to %s", count, first, last)
     return last
+
+
+_COUNTS_QUERY = """
+SELECT i.first_quarter, i.last_quarter, i.dataset_url, i.imported_at, i.missing, c.*
+FROM seap_import i, LATERAL (
+    SELECT count(*) FILTER (WHERE kind = 'contract') AS contracts,
+        count(*) FILTER (WHERE kind = 'framework') AS frameworks,
+        count(*) FILTER (WHERE kind = 'call_off') AS call_offs,
+        count(DISTINCT buyer_cui) AS buyers
+    FROM seap_contract WHERE cui = $1
+) c
+"""
+# A date in the future is a typing error, so it comes last.
+_NEWEST_QUERY = """
+SELECT left(buyer, $3) AS buyer, signed, kind, value FROM seap_contract WHERE cui = $1
+ORDER BY signed > $2, signed DESC, buyer, number, notice LIMIT $4
+"""
+
+
+def _last_day(quarter: str) -> date:
+    year, number = int(quarter[:4]), int(quarter[-1])
+    return date(year + number // 4, number * 3 % 12 + 1, 1) - timedelta(days=1)
+
+
+async def fetch_contracts(pool: asyncpg.Pool, cui: int, today: date | None = None) -> SourceResult:
+    """Return how many contracts the company won in the imported quarters, and the newest of them."""
+    today = today or datetime.now(ZoneInfo("Europe/Bucharest")).date()
+    try:
+        # Both queries see the same data, also if an import finishes meanwhile.
+        async with (
+            pool.acquire(timeout=10) as connection,
+            connection.transaction(isolation="repeatable_read", readonly=True),
+        ):
+            found = await connection.fetchrow(_COUNTS_QUERY, cui, timeout=10)
+            newest = await connection.fetch(_NEWEST_QUERY, cui, today, BUYER_LIMIT, NEWEST_AWARDS, timeout=10)
+        if not found:
+            raise LookupError("nothing has been imported")
+    except Exception as error:
+        log_failure(logger, _SOURCE, error)
+        return SourceResult(source=_SOURCE, status="failed", facts=[])
+
+    # Imports that fail do not update what is missing, so the quarters that should have come since are added here.
+    last = found["last_quarter"]
+    missing = sorted({*found["missing"], *(quarter for quarter in _expected(last, today) if quarter > last)})
+    awards = Awards(
+        contracts=found["contracts"],
+        frameworks=found["frameworks"],
+        call_offs=found["call_offs"],
+        buyers=found["buyers"],
+        newest=[Award(row["buyer"], row["signed"], row["value"], "RON", row["kind"], None) for row in newest],
+        since=found["first_quarter"],
+        until=last,
+        missing=missing,
+    )
+    return SourceResult(
+        source=_SOURCE,
+        status="ok" if awards.total else "not_found",
+        facts=[],
+        partial=bool(missing),
+        url=found["dataset_url"],
+        retrieved_at=found["imported_at"],
+        as_of=_last_day(last),
+        awards=awards,
+    )

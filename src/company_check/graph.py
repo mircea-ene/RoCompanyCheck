@@ -23,12 +23,12 @@ from company_check.models import SOURCES as SOURCES
 from company_check.models import WATCHED_SOURCES as WATCHED_SOURCES
 from company_check.models import Company, Flag, Representatives, Sentence, SourceResult
 from company_check.rules import checked_balance_years, evaluate, facts_by_id
-from company_check.sources import anaf, courts, onrc, vies
+from company_check.sources import anaf, courts, onrc, seap, ted, vies
 from company_check.summary import SummaryUnavailable, TooFewFigures, summarize, template_summary, verify
 from company_check.texts import Lang
 
 # The nodes that run at the same time, once the company is known.
-_FETCHING = ("financials", "courts", "registry", "vies")
+_FETCHING = ("financials", "courts", "registry", "vies", "contracts", "tenders")
 # The first summary and one repair.
 _ATTEMPTS = 2
 
@@ -152,6 +152,12 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
     async def vat_number(state: CheckState) -> dict:
         return await source("vies", vies.fetch_vat(deps.http, state["cui"]))
 
+    async def public_contracts(state: CheckState) -> dict:
+        return await source("contracts", seap.fetch_contracts(deps.pool, state["cui"], deps.today()))
+
+    async def eu_tenders(state: CheckState) -> dict:
+        return await source("tenders", ted.fetch_tenders(deps.http, state["cui"]))
+
     def flags(state: CheckState) -> dict:
         return {"flags": evaluate(state["results"], deps.today())}
 
@@ -194,6 +200,8 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
         ("courts", court_cases),
         ("registry", registry),
         ("vies", vat_number),
+        ("contracts", public_contracts),
+        ("tenders", eu_tenders),
         ("flags", flags),
         ("summarize", ask_claude),
         ("verify", check_drafts),

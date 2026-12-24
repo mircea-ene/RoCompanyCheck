@@ -16,6 +16,10 @@ DATA_GOV_RO = "data.gov.ro"
 DATASET_URL = f"https://{DATA_GOV_RO}/dataset/"
 FILE_TIMEOUT_SECONDS = 60
 
+# How many of the contracts that a company won are kept in a report, and the most of the name of a buyer.
+NEWEST_AWARDS = 10
+BUYER_LIMIT = 300
+
 
 class ImportFailedError(Exception):
     """A dataset could not be imported. The message is safe to log."""

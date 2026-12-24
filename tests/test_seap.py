@@ -3,7 +3,7 @@ import io
 import logging
 import threading
 import zipfile
-from datetime import date
+from datetime import UTC, date, datetime
 
 import httpx
 import pytest
@@ -11,6 +11,7 @@ from sheets import ods, xlsx
 from test_onrc import in_pieces
 
 from company_check import db
+from company_check.models import Award
 from company_check.sources import onrc, seap
 from company_check.sources.common import ImportFailedError, ImportRunningError
 
@@ -876,3 +877,114 @@ async def test_files_are_read_one_at_a_time_outside_the_event_loop(pool, portal,
 
 async def test_the_contracts_of_a_company_are_found_by_an_index(pool):
     assert await pool.fetchval("SELECT indexdef FROM pg_indexes WHERE indexname = 'seap_contract_cui_idx'")
+
+
+# --- The contracts of a company ---
+
+
+async def test_nothing_imported_is_a_failure_and_not_a_clean_result(pool, caplog):
+    result = await seap.fetch_contracts(pool, WINNER, TODAY)
+
+    assert (result.source, result.status, result.facts, result.awards) == ("contracts", "failed", [], None)
+    assert "contracts fetch failed" in caplog.text
+
+
+async def test_a_company_without_contracts(pool, portal):
+    await run(pool, portal)
+
+    result = await seap.fetch_contracts(pool, OTHER_WINNER, TODAY)
+
+    assert (result.status, result.partial, result.facts) == ("not_found", False, [])
+    assert result.url == "https://data.gov.ro/dataset/achizitii-publice-2025"
+    assert result.retrieved_at == (await imported(pool))["imported_at"] and result.as_of == date(2025, 6, 30)
+    awards = result.awards
+    assert (awards.contracts, awards.frameworks, awards.call_offs, awards.buyers, awards.newest) == (0, 0, 0, 0, [])
+    assert (awards.since, awards.until, awards.missing) == ("2024-Q4", "2025-Q2", [])
+
+
+async def test_the_contracts_of_a_company_are_counted_by_kind_and_the_newest_come_first(pool, portal):
+    portal.files["q1.xlsx"] = workbook(
+        row(number="1", signed=date(2025, 1, 5), value=7),
+        row(number="2", signed=date(2025, 3, 5), kind="Cu acord cadru", value=900),
+        row(number="3", signed=date(2025, 3, 9), kind="Cu acord cadru subsecvent", value="", buyer="ORAȘUL EXEMPLU"),
+        row(number="4", signed=date(2025, 3, 8), kind="Cu acord cadru subsecvent", buyer_cui=4267118),
+        # A typing error: it must not stand for the newest.
+        row(number="5", signed=date(2205, 1, 1)),
+        row(number="6", winner=OTHER_WINNER, buyer="SECRET"),
+    )
+    portal.files["q4.xlsx"] = portal.files["q2.xlsx"] = workbook(row(number="1", signed=date(2025, 1, 5), value=7))
+    await run(pool, portal)
+
+    result = await seap.fetch_contracts(pool, WINNER, TODAY)
+
+    assert (result.status, result.partial, result.facts) == ("ok", False, [])
+    awards = result.awards
+    assert (awards.contracts, awards.frameworks, awards.call_offs, awards.buyers) == (2, 1, 2, 2)
+    assert awards.newest == [
+        Award("ORAȘUL EXEMPLU", date(2025, 3, 9), None, "RON", "call_off", None),
+        Award("COMUNA EXEMPLU", date(2025, 3, 8), 1000, "RON", "call_off", None),
+        Award("COMUNA EXEMPLU", date(2025, 3, 5), 900, "RON", "framework", None),
+        Award("COMUNA EXEMPLU", date(2025, 1, 5), 7, "RON", "contract", None),
+        Award("COMUNA EXEMPLU", date(2205, 1, 1), 1000, "RON", "contract", None),
+    ]
+
+
+async def test_at_most_ten_contracts_are_listed_and_the_names_of_buyers_are_cut(pool, portal):
+    portal.files["q1.xlsx"] = workbook(*(row(number=f"B{n}", buyer="W" * 5000) for n in range(200)))
+    await run(pool, portal)
+
+    awards = (await seap.fetch_contracts(pool, WINNER, TODAY)).awards
+
+    assert (awards.contracts, len(awards.newest)) == (202, 10)
+    assert max(len(award.buyer) for award in awards.newest) == 300
+
+
+@pytest.mark.parametrize(
+    ("today", "missing"),
+    [
+        (TODAY, []),
+        (date(2025, 11, 13), []),
+        # The import has not been able to look again since.
+        (date(2025, 11, 14), ["2025-Q3"]),
+        (date(2026, 2, 14), ["2025-Q3", "2025-Q4"]),
+    ],
+)
+async def test_quarters_that_are_missing_by_now_are_worked_out_on_reading(pool, portal, today, missing):
+    await run(pool, portal)
+    assert (await imported(pool))["missing"] == []
+
+    for cui, status in ((WINNER, "ok"), (OTHER_WINNER, "not_found")):
+        result = await seap.fetch_contracts(pool, cui, today)
+        assert (result.status, result.partial, result.awards.missing) == (status, bool(missing), missing)
+
+
+async def test_quarters_that_the_import_found_missing_are_named_once(pool, portal):
+    del portal.datasets["achizitii-publice-2025"][1]
+    await run(pool, portal, today=date(2025, 11, 20))
+    assert (await imported(pool))["missing"] == ["2025-Q1", "2025-Q3"]
+
+    result = await seap.fetch_contracts(pool, WINNER, date(2025, 11, 20))
+
+    assert result.partial and result.awards.missing == ["2025-Q1", "2025-Q3"]
+
+
+async def test_only_the_first_import_drops_stored_reports_and_only_those_that_lacked_it(pool, portal):
+    stored_reports = {
+        1: '{"results": [{"source": "contracts", "status": "failed"}]}',
+        2: '{"results": [{"source": "contracts", "status": "not_found"}, {"source": "tenders", "status": "failed"}]}',
+        3: '{"results": [{"source": "vies", "status": "failed"}]}',
+    }
+
+    async def cached() -> list[int]:
+        return [line["cui"] for line in await pool.fetch("SELECT cui FROM report_cache ORDER BY cui")]
+
+    for cui, text in stored_reports.items():
+        await db.save_report(pool, cui, "en", text, datetime(2025, 8, 1, tzinfo=UTC))
+
+    await run(pool, portal)
+    assert await cached() == [2, 3]
+
+    # The contracts were there by now, so such a report failed for another reason.
+    await db.save_report(pool, 1, "en", stored_reports[1], datetime(2025, 8, 1, tzinfo=UTC))
+    await run(pool, portal, force=True)
+    assert await cached() == [1, 2, 3]

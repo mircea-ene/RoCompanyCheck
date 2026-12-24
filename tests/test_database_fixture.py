@@ -58,7 +58,9 @@ def test_a_failing_setup_does_not_show_the_error(tmp_path, database_arguments):
         "db.init_schema = init_schema\n"
     )
 
-    result = run_database_tests("-p", "broken_setup", PYTHONPATH=str(tmp_path))
+    # With this folder's code: in a worktree, the installed one is that of the main folder.
+    path = os.pathsep.join([str(tmp_path), str(ROOT / "src")])
+    result = run_database_tests("-p", "broken_setup", PYTHONPATH=path)
 
     output = result.stdout + result.stderr
     assert "the test database could not be set up (ConnectionError)" in output

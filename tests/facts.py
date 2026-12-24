@@ -3,6 +3,8 @@
 from datetime import UTC, date, datetime
 
 from company_check.models import (
+    Award,
+    Awards,
     CaseKey,
     CategoryCount,
     CourtOverview,
@@ -76,6 +78,51 @@ OLD_NOTE = {
 
 def vies(valid: bool = True) -> SourceResult:
     return SourceResult(source="vies", status="ok", facts=[fact("vies", "valid", valid)])
+
+
+BUYER = "COMUNA EXEMPLU"
+
+
+def award(kind: str = "contract", **values) -> Award:
+    values = {"buyer": BUYER, "signed": date(2026, 2, 3), "value": 1_234_567, "currency": "RON", "url": None} | values
+    return Award(kind=kind, **values)
+
+
+def eu_award(number: int = 1, **values) -> Award:
+    url = f"https://ted.europa.eu/en/notice/-/detail/{number}-2026"
+    return award("notice", **{"value": None, "currency": "", "url": url} | values)
+
+
+def _awards(source: str, partial: bool, values: dict) -> SourceResult:
+    counts = {"contracts": 0, "frameworks": 0, "call_offs": 0, "buyers": 0, "newest": []}
+    awards = Awards(**counts | values)
+    return SourceResult(
+        source=source,
+        status="ok" if awards.total else "not_found",
+        facts=[],
+        partial=partial,
+        url="https://source.example/page",
+        retrieved_at=datetime(2026, 12, 23, 10, tzinfo=UTC),
+        as_of=TODAY,
+        awards=awards,
+    )
+
+
+def contracts(missing: tuple[str, ...] = (), **values) -> SourceResult:
+    """The public contracts, none unless `values` say otherwise."""
+    covered = {"since": "2024-Q4", "until": "2026-Q3", "missing": list(missing)}
+    return _awards("contracts", bool(missing), covered | values)
+
+
+def tenders(partial: bool = False, **values) -> SourceResult:
+    return _awards("tenders", partial, {"since": ""} | values)
+
+
+def won(**values) -> SourceResult:
+    """Fourteen contracts of three kinds."""
+    newest = [award("call_off", value=None), award("framework", signed=date(2026, 1, 9)), award(value=5)]
+    counts = {"contracts": 5, "frameworks": 2, "call_offs": 7, "buyers": 4, "newest": newest}
+    return contracts(**counts | values)
 
 
 def overview(total: int = 0, **values) -> CourtOverview:
@@ -206,6 +253,8 @@ def healthy() -> list[SourceResult]:
         courts(),
         registry((1048, "funcțiune")),
         vies(),
+        contracts(),
+        tenders(),
     ]
 
 

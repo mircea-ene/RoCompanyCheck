@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict
 
 # The sources that watches follow, and all that a report has, in its order. A stored report can lack the later ones.
 WATCHED_SOURCES = ("anaf_company", "anaf_financials", "courts", "registry")
-SOURCES = (*WATCHED_SOURCES, "vies")
+SOURCES = (*WATCHED_SOURCES, "vies", "contracts", "tenders")
 
 
 class _Frozen(BaseModel):
@@ -103,6 +103,47 @@ class Representatives(_Frozen):
     more: int = 0
 
 
+class Award(NamedTuple):
+    """A public contract that the company won, or a notice of awarded contracts."""
+
+    # As the source writes it. Empty: it does not say.
+    buyer: str
+    # Of a notice, the day it was published.
+    signed: date | None
+    # For the whole contract, also when several companies share it. Never to be added up: the same value is repeated
+    # across lots, partners, framework agreements and the contracts under them.
+    value: int | None
+    currency: str
+    # "contract", "framework", "call_off" for a contract under a framework agreement, or "notice".
+    kind: str
+    url: str | None
+
+
+class Awards(_Frozen):
+    """What a source has of the public contracts that the company won."""
+
+    # Those that are neither of the next two. Of TED, the notices.
+    contracts: int
+    frameworks: int
+    call_offs: int
+    # Different ones: by their number, or by their name in TED, where one can have several names.
+    buyers: int
+    # The first few, by date.
+    newest: list[Award]
+    # The first and the last quarter covered, such as 2024-Q4, and those that are missing or incomplete, which can be
+    # after the last one. Empty for TED, which is not published by quarter.
+    since: str
+    until: str = ""
+    missing: list[str] = []
+    # There are more than were counted.
+    more: bool = False
+
+    @property
+    def total(self) -> int:
+        """How many there are. A number of contracts: their values have no total."""
+        return self.contracts + self.frameworks + self.call_offs
+
+
 class SourceResult(_Frozen):
     source: str
     status: Literal["ok", "not_found", "failed"]
@@ -120,6 +161,8 @@ class SourceResult(_Frozen):
     overview: CourtOverview | None = None
     # Registry only, likewise.
     representatives: Representatives | None = None
+    # Public contracts and EU tenders only, unless the check failed. For the user, not for rules, summary or watches.
+    awards: Awards | None = None
 
 
 class Company(_Frozen):

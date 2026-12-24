@@ -15,13 +15,18 @@ from facts import (
     SUING,
     SUING_PERSON,
     TODAY,
+    award,
     company,
+    contracts,
     courts,
     detailed_courts,
+    eu_award,
     financials,
     registry,
     represented,
+    tenders,
     vies,
+    won,
 )
 from fakes import CUI, NOW, RISE, settings
 from langchain_core.tracers.context import tracing_v2_enabled
@@ -32,7 +37,7 @@ from company_check import graph, report
 from company_check.models import Company, Refusal, Report, SourceResult
 from company_check.summary import SummaryUnavailable
 
-SOURCES = ["anaf_company", "anaf_financials", "courts", "registry", "vies"]
+SOURCES = ["anaf_company", "anaf_financials", "courts", "registry", "vies", "contracts", "tenders"]
 EQUITY = "Total equity was {anaf_financials.total_equity.2025}."
 DEBT = "Total debt was {anaf_financials.total_debt.2025}."
 BAD = "The company is excellent."
@@ -51,6 +56,8 @@ class FakeSources:
             "courts": courts(),
             "registry": registry((1048, "funcțiune")),
             "vies": vies(),
+            "contracts": contracts(),
+            "tenders": tenders(),
         }
         self.behaviour = {}
         self.calls = []
@@ -76,6 +83,12 @@ class FakeSources:
 
     async def fetch_vat(self, client, cui):
         return await self._fetch("vies", cui)
+
+    async def fetch_contracts(self, pool, cui, today):
+        return await self._fetch("contracts", cui, today)
+
+    async def fetch_tenders(self, client, cui):
+        return await self._fetch("tenders", cui)
 
     async def fetch_representatives(self, pool, cui):
         return represented()
@@ -108,6 +121,8 @@ def sources(monkeypatch):
     monkeypatch.setattr(graph.courts, "fetch_cases", sources.fetch_cases)
     monkeypatch.setattr(graph.onrc, "fetch_status", sources.fetch_status)
     monkeypatch.setattr(graph.vies, "fetch_vat", sources.fetch_vat)
+    monkeypatch.setattr(graph.seap, "fetch_contracts", sources.fetch_contracts)
+    monkeypatch.setattr(graph.ted, "fetch_tenders", sources.fetch_tenders)
     monkeypatch.setattr(graph.onrc, "fetch_representatives", sources.fetch_representatives)
     return sources
 
@@ -289,7 +304,7 @@ async def test_cancelling_leaves_no_tasks(deps, sources):
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert sorted(cancelled) == SOURCES[1:]
+    assert sorted(cancelled) == sorted(SOURCES[1:])
     assert asyncio.all_tasks() - before == set()
 
 
@@ -331,7 +346,13 @@ async def test_progress_arrives_once_per_source_as_each_finishes(deps, sources):
 
     assert events[0] == ("anaf_company", "ok")
     assert events[-1] == ("courts", "ok")
-    assert sorted(events[1:-1]) == [("anaf_financials", "ok"), ("registry", "not_found"), ("vies", "ok")]
+    assert sorted(events[1:-1]) == [
+        ("anaf_financials", "ok"),
+        ("contracts", "not_found"),
+        ("registry", "not_found"),
+        ("tenders", "not_found"),
+        ("vies", "ok"),
+    ]
 
 
 async def test_a_failing_progress_callback_does_not_stop_the_report(deps, caplog):
@@ -645,6 +666,9 @@ async def test_the_factory_cleans_up_when_the_tables_cannot_be_created(monkeypat
         (courts(), failed("vies"), 6 * 60, False),
         (courts(partial=True), failed("vies"), 6 * 60 - 1, True),
         (failed("courts"), failed("vies"), 15, False),
+        (courts(), failed("contracts"), 6 * 60 - 1, True),
+        (courts(), contracts(("2026-Q3",)), 6 * 60, False),
+        (courts(), failed("tenders"), 6 * 60 - 1, True),
         (courts(partial=True), financials({2025: HEALTHY_YEAR}, partial=True), 15, False),
     ],
 )
@@ -838,3 +862,34 @@ async def test_nothing_of_the_tax_status_reaches_claude(deps, sources, claude):
         sent = str(request)
         for part in ("1994", "2021-05", "vat_", "e_invoice", "reactivated", "vies", "VIES"):
             assert part not in sent, part
+
+
+async def test_the_contracts_are_in_the_report_but_never_reach_claude(deps, sources, claude, caplog):
+    caplog.set_level("DEBUG")
+    sources.results["contracts"] = won(newest=[award(buyer="PRIMARIA SECRETA", value=987_654)])
+    sources.results["tenders"] = tenders(contracts=77, newest=[eu_award(55, buyer="PRIMARIA SECRETA")])
+    claude.answers = [[RISE, BAD], [RISE]]
+
+    built = await build(deps)
+
+    assert built.result("contracts").awards.newest[0].value == 987_654
+    assert Report.model_validate_json(built.model_dump_json()) == built
+    assert ("contracts", CUI, TODAY) in sources.calls and ("tenders", CUI) in sources.calls
+    # Neither a flag nor a sentence of the summary.
+    assert built.flags == [] and "contract" not in " ".join(s.text for s in built.sentences)
+    assert len(claude.requests) == 2
+    for request in claude.requests:
+        for part in ("SECRETA", "987", "contracts", "tender", "SEAP", "TED", "55-2026"):
+            assert part not in str(request), part
+    assert "SECRETA" not in caplog.text
+
+
+async def test_contracts_that_could_not_be_checked_are_named_in_the_summary(deps, sources):
+    sources.results["contracts"] = failed("contracts")
+    sources.results["tenders"] = tenders(partial=True, more=True)
+
+    said = [sentence.text for sentence in (await build(deps)).sentences]
+
+    assert "These sources could not be checked: public contracts in SEAP." in said
+    assert "These sources were checked only in part: EU tenders in TED." in said
+    assert "None of the automatic checks raised a flag." not in said

@@ -15,6 +15,8 @@ graph TD;
 	courts(courts)
 	registry(registry)
 	vies(vies)
+	contracts(contracts)
+	tenders(tenders)
 	flags(flags)
 	summarize(summarize)
 	verify(verify)
@@ -22,16 +24,20 @@ graph TD;
 	__end__([<p>__end__</p>]):::last
 	__start__ --> company;
 	company -.-> __end__;
+	company -.-> contracts;
 	company -.-> courts;
 	company -.-> financials;
 	company -.-> registry;
+	company -.-> tenders;
 	company -.-> vies;
+	contracts --> flags;
 	courts --> flags;
 	financials --> flags;
 	flags --> summarize;
 	registry --> flags;
 	summarize -.-> compose;
 	summarize -.-> verify;
+	tenders --> flags;
 	verify -.-> compose;
 	verify -.-> summarize;
 	vies --> flags;

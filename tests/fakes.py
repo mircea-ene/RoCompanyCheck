@@ -9,7 +9,7 @@ from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.methods import GetMe, GetUpdates, SendDocument, SendMessage, SendRichMessage, TelegramMethod
 from aiogram.types import Chat, Message, User
-from facts import HEALTHY_YEAR, TODAY, company, courts, financials, registry, vies
+from facts import HEALTHY_YEAR, TODAY, company, contracts, courts, financials, registry, tenders, vies
 
 from company_check import graph
 from company_check.config import Settings
@@ -69,6 +69,8 @@ class FakeSources:
             "courts": courts(),
             "registry": registry((1048, "funcțiune")),
             "vies": vies(),
+            "contracts": contracts(),
+            "tenders": tenders(),
         }
         self.behaviour = {}
         self.calls = []
@@ -94,6 +96,12 @@ class FakeSources:
 
     async def fetch_vat(self, client, cui):
         return await self._fetch("vies", cui)
+
+    async def fetch_contracts(self, pool, cui, today):
+        return await self._fetch("contracts", cui, today)
+
+    async def fetch_tenders(self, client, cui):
+        return await self._fetch("tenders", cui)
 
     def called(self):
         return [call[0] for call in self.calls]
@@ -123,6 +131,8 @@ def sources(monkeypatch):
     monkeypatch.setattr(graph.courts, "fetch_cases", sources.fetch_cases)
     monkeypatch.setattr(graph.onrc, "fetch_status", sources.fetch_status)
     monkeypatch.setattr(graph.vies, "fetch_vat", sources.fetch_vat)
+    monkeypatch.setattr(graph.seap, "fetch_contracts", sources.fetch_contracts)
+    monkeypatch.setattr(graph.ted, "fetch_tenders", sources.fetch_tenders)
     return sources
 
 

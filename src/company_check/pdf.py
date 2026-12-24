@@ -12,6 +12,7 @@ from company_check.details import (
     FIGURES,
     TAX_DEBTS_URL,
     Section,
+    awards_section,
     balance,
     creditors_section,
     overview_section,
@@ -207,7 +208,10 @@ def _write_section(document: _Document, section: Section, table: Sequence[CourtP
         document.grid([header, *rows], (6, 1, 2), ("LEFT", "RIGHT", "LEFT"), size=8)
         document.ln(1)
     for line in lines:
-        document.line_of_text(f"{line.name}: {line.text}" if line.name else line.text, indent=4)
+        if line.url:
+            document.set_text_color(20, 60, 160)
+        document.line_of_text(f"{line.name}: {line.text}" if line.name else line.text, indent=4, link=line.url)
+        document.set_text_color(0)
     for note in section.notes:
         document.line_of_text(note, size=9)
 
@@ -276,6 +280,8 @@ def _write_source(document: _Document, report: Report, result: SourceResult, lan
         _write_section(document, suing_section(result, lang), result.overview.suing)
         if creditors := creditors_section(result, lang):
             _write_section(document, creditors, result.overview.creditors or ())
+    if result.awards:
+        _write_section(document, awards_section(report, result.source, lang))
     if result.source == "registry":
         _write_section(document, people_section(result, lang))
 

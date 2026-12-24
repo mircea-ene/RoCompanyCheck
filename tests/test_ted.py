@@ -1,0 +1,192 @@
+import json
+from datetime import date
+
+import httpx
+import pytest
+
+from company_check.models import Award
+from company_check.sources import ted
+
+CUI = 14399840
+URL = "https://api.ted.europa.eu/v3/notices/search"
+PAGE = "https://ted.europa.eu/en/notice/-/detail/"
+
+
+def notice(number=1, published="2025-03-04Z", buyer="COMUNA EXEMPLU", winners=((str(CUI), "ROU"),), **changed) -> dict:
+    return {
+        "publication-number": f"{number}-2025",
+        "publication-date": published,
+        "buyer-name": {"ron": [buyer]},
+        "winner-identifier": [identifier for identifier, _ in winners],
+        "winner-country": [country for _, country in winners],
+        "links": {"html": {"ENG": "https://elsewhere.example"}},
+    } | changed
+
+
+def answer(*notices, total=None, **changed) -> dict:
+    total = len(notices) if total is None else total
+    return {
+        "notices": list(notices),
+        "totalNoticeCount": total,
+        "iterationNextToken": None,
+        "timedOut": False,
+    } | changed
+
+
+async def fetch(*outcomes):
+    """The result when TED answers in this way, the last one again and again, and the requests made."""
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        outcome = outcomes[min(len(requests), len(outcomes) - 1)]
+        requests.append(request)
+        if isinstance(outcome, Exception):
+            raise outcome
+        if isinstance(outcome, httpx.Response):
+            return outcome
+        return httpx.Response(200, json=outcome)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        return await ted.fetch_tenders(client, CUI), requests
+
+
+async def test_asks_for_every_way_to_write_the_number_and_only_for_romanian_winners():
+    _, (request,) = await fetch(answer())
+
+    assert (request.method, str(request.url)) == ("POST", URL)
+    sent = json.loads(request.content)
+    assert sent["query"] == (
+        'winner-identifier IN (14399840 RO14399840 "RO 14399840") AND winner-country=ROU SORT BY publication-date DESC'
+    )
+    assert (sent["limit"], sent["page"]) == (250, 1)
+    # The names of the winners and the values of the whole tender are of no use, so they are not asked for.
+    assert sorted(sent["fields"]) == [
+        "buyer-name",
+        "publication-date",
+        "publication-number",
+        "winner-country",
+        "winner-identifier",
+    ]
+
+
+async def test_the_notices_are_counted_and_the_newest_listed_without_a_value():
+    result, _ = await fetch(
+        answer(
+            notice(1, "2025-03-04Z"),
+            notice(3, "2026-10-30+01:00", buyer="ORAȘUL EXEMPLU"),
+            notice(2, "2025-12-31+02:00"),
+        )
+    )
+
+    assert (result.source, result.status, result.partial, result.facts) == ("tenders", "ok", False, [])
+    assert result.url == "https://ted.europa.eu" and result.retrieved_at.tzinfo and result.as_of
+    awards = result.awards
+    assert (awards.contracts, awards.frameworks, awards.call_offs, awards.buyers, awards.more) == (3, 0, 0, 2, False)
+    assert awards.newest == [
+        Award("ORAȘUL EXEMPLU", date(2026, 10, 30), None, "", "notice", f"{PAGE}3-2025"),
+        Award("COMUNA EXEMPLU", date(2025, 12, 31), None, "", "notice", f"{PAGE}2-2025"),
+        Award("COMUNA EXEMPLU", date(2025, 3, 4), None, "", "notice", f"{PAGE}1-2025"),
+    ]
+
+
+async def test_at_most_ten_are_listed():
+    result, _ = await fetch(answer(*(notice(n) for n in range(1, 31))))
+    assert (result.awards.contracts, len(result.awards.newest), result.awards.more) == (30, 10, False)
+
+
+@pytest.mark.parametrize(
+    ("changed", "kept"),
+    [
+        ({}, True),
+        ({"winners": (("PL123", "POL"), (f"RO {CUI}", "ROU"))}, True),
+        ({"winners": ((f"ro{CUI}", "ROU"), (str(CUI), "EST"))}, True),
+        # The number is that of a winner from elsewhere, and the Romanian winner is another company.
+        ({"winners": ((str(CUI), "EST"), ("RO1590082", "ROU"))}, False),
+        ({"winners": (("1590082", "ROU"), (f"RO{CUI}", "POL"))}, False),
+        # Which country is whose cannot be told.
+        ({"winners": ((str(CUI), "EST"),), "winner-country": ["EST", "ROU"]}, True),
+        ({"winner-country": []}, True),
+        ({"winner-identifier": [f"PL {CUI}", "1590082"], "winner-country": ["ROU"]}, False),
+        ({"winner-identifier": []}, True),
+    ],
+)
+async def test_a_number_of_another_country_is_not_the_company(changed, kept):
+    result, _ = await fetch(answer(notice(**changed)))
+
+    assert (result.status, result.partial, result.awards.contracts) == ("ok" if kept else "not_found", False, int(kept))
+
+
+async def test_more_notices_than_one_answer_has_make_the_count_a_minimum():
+    foreign = notice(9, winners=((str(CUI), "EST"), ("1590082", "ROU")))
+
+    result, _ = await fetch(answer(notice(1), foreign, total=300))
+    assert (result.status, result.partial, result.awards.contracts, result.awards.more) == ("ok", False, 1, True)
+
+    # None of those seen is the company's, but the others were not seen.
+    result, _ = await fetch(answer(foreign, total=300))
+    assert (result.status, result.partial, result.awards.contracts, result.awards.more) == ("not_found", True, 0, True)
+
+
+async def test_a_search_that_ran_out_of_time_is_partial():
+    result, _ = await fetch(answer(notice(), timedOut=True))
+    assert (result.status, result.partial, result.awards.more) == ("ok", True, True)
+
+
+async def test_nothing_found():
+    result, _ = await fetch(answer())
+    assert (result.status, result.partial, result.awards.contracts, result.awards.newest) == ("not_found", False, 0, [])
+    assert result.url and result.retrieved_at
+
+
+@pytest.mark.parametrize(
+    ("names", "buyer"),
+    [
+        ({"eng": ["TOWN"], "ron": ["ORAȘ"]}, "ORAȘ"),
+        ({"fra": ["VILLE"], "eng": ["TOWN"]}, "TOWN"),
+        ({"fra": ["VILLE"]}, "VILLE"),
+        ({"ron": ["UNU", "DOI", "UNU"]}, "UNU, DOI"),
+        ({"ron": "ORAȘ"}, "ORAȘ"),
+        ({"ron": ["A\x00B\n"]}, "A B"),
+        ({"ron": ["W" * 5000]}, "W" * 300),
+        ({}, ""),
+        (None, ""),
+        ("x", ""),
+        ({"ron": [None]}, ""),
+    ],
+)
+async def test_the_name_of_the_buyer(names, buyer):
+    result, _ = await fetch(answer(notice(**{"buyer-name": names})))
+    assert result.awards.newest[0].buyer == buyer
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        # Contradictions, not answers.
+        answer(total=5),
+        answer(timedOut=True),
+        # Another layout.
+        {"notices": []},
+        {"message": "SECRET_WORDS"},
+        [],
+        answer({"publication-number": "1-2025"}),
+        answer(notice(**{"publication-number": "../SECRET_WORDS"})),
+        answer(notice(published="SECRET_WORDS")),
+        answer(notice(published="2025-13-41Z")),
+        answer(notice(published=None)),
+        httpx.Response(200, text="<html>SECRET_WORDS</html>"),
+        httpx.Response(400, json={"message": "SECRET_WORDS"}),
+        httpx.Response(500),
+        httpx.ConnectTimeout("SECRET_WORDS"),
+    ],
+)
+async def test_without_a_clear_answer_it_failed(outcome, caplog):
+    result, _ = await fetch(outcome)
+
+    assert (result.source, result.status, result.awards) == ("tenders", "failed", None)
+    assert "tenders fetch failed" in caplog.text and "SECRET_WORDS" not in caplog.text and "EXEMPLU" not in caplog.text
+
+
+async def test_a_server_error_is_tried_once_more():
+    result, requests = await fetch(httpx.Response(500), answer(notice()))
+    assert (result.status, len(requests)) == ("ok", 2)

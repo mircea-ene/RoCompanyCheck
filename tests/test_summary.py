@@ -12,12 +12,14 @@ from facts import (
     TODAY,
     all_facts,
     company,
+    contracts,
     courts,
     creditor_case,
     financials,
     healthy,
     own_case,
     registry,
+    tenders,
     vies,
 )
 
@@ -677,7 +679,7 @@ def test_verified_financial_sentences_come_last():
 
 
 def test_code_writes_the_financial_sentences_without_claude():
-    results = [company(), financials(YEARS), courts(), registry((1048, "funcțiune")), vies()]
+    results = [company(), financials(YEARS), courts(), registry((1048, "funcțiune")), vies(), contracts(), tenders()]
     assert [s.text for s in template_summary(results, [], "en")][1:] == [
         "Net revenue was 900,000 lei (2024).",
         "Net profit was 50,000 lei (2024).",
@@ -856,7 +858,7 @@ def test_a_figure_that_a_flag_states_is_not_said_again(claude):
 def test_a_company_whose_registry_data_cannot_be_told_apart_does_not_look_clean(lang):
     unchecked = SourceResult(source="registry", status="failed", facts=[])
 
-    texts = summary_texts([*healthy()[:3], unchecked, vies()], lang)
+    texts = summary_texts([*healthy()[:3], unchecked, *healthy()[4:]], lang)
 
     assert TEXTS[lang]["summary.no_flags"] not in texts
     assert TEXTS[lang]["summary.no_flags.gaps"] in texts

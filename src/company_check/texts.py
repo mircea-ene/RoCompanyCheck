@@ -78,6 +78,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "source.courts": "court cases",
         "source.registry": "trade registry statuses",
         "source.vies": "VAT number in VIES",
+        "source.contracts": "public contracts in SEAP",
+        "source.tenders": "EU tenders in TED",
         "financial.net_revenue": "Net revenue was {value}.",
         "financial.net_profit": "Net profit was {value}.",
         "financial.net_loss": "Net loss was {value}.",
@@ -169,6 +171,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "details.taxes": "Tax debts",
         "details.taxes_note": "The bot does not check tax debts. ANAF publishes a list of companies that have them, "
         "where you can look the company up:",
+        "details.tenders": "EU tenders",
         "details.not_in_report": "Not in this report. Check the company again to see it.",
         "ratio.header": "Ratio",
         "ratio.debt_to_equity": "Total debt to equity (total debt divided by total equity)",
@@ -207,6 +210,36 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "people.failed": "Could not be checked.",
         "people.not_imported": "Not known yet: the trade registry file must be imported again.",
         "people.file_date": "From the trade registry file, data of {date}.",
+        "contracts.quarters": "Quarters covered: {first} to {last}",
+        "contracts.quarter": "Quarter covered: {first}",
+        "contracts.missing": "Missing or incomplete: {quarters}. There may be more contracts.",
+        "contracts.none": "No contract under this CUI in the quarters covered.",
+        "contracts.none.gaps": "No contract under this CUI in the quarters that could be checked.",
+        "contracts.total": "Contracts found: {count}",
+        "contracts.contracts": "Without a framework agreement: {count}",
+        "contracts.frameworks": "Framework agreements: {count}",
+        "contracts.call_offs": "Under a framework agreement: {count}",
+        "contracts.buyers": "Different buyers: {count}",
+        "contracts.values_note": "Values are as published, for the whole contract, also when several companies share "
+        "it, so they cannot be added up. For a framework agreement, the value is a maximum.",
+        "contracts.match_note": "Contracts are matched by the company's CUI, as published. Small direct purchases are "
+        "not included.",
+        "tenders.total": "Award notices with the company as a winner: {count}",
+        "tenders.none": "No award notice with this CUI as a winner.",
+        "tenders.none.gaps": "No award notice with this CUI as a winner in what could be checked.",
+        "tenders.overlap_note": "TED is the EU's journal of large public tenders. The same contract can be here and "
+        "among the public contracts in SEAP.",
+        "tenders.values_note": "A notice is about a whole tender, which can have several winners and several notices, "
+        "so no value is shown.",
+        "tenders.match_note": "Notices from before the end of 2023 usually lack the winner's CUI and are not found.",
+        "awards.at_least": "at least {count}",
+        "awards.newest": "Newest first:",
+        "awards.more": "More, not listed here: {count}",
+        "awards.no_buyer": "buyer not named",
+        "awards.no_value": "no value published",
+        "awards.framework": "framework agreement",
+        "awards.call_off": "under a framework agreement",
+        "awards.notice": "notice {number} of {date}",
         # What only the chat says, short enough for a phone.
         "key.compared": "{year} compared with {before}",
         "key.year": "Balance sheet for {year}",
@@ -217,6 +250,9 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "key.matched": "matched by name, since {date}",
         "key.against": "Against the company",
         "key.started": "Started by it",
+        "key.contracts": "Public contracts",
+        "key.published": "published since {quarter}",
+        "key.frameworks": "framework agreements: {count}",
         "gaps.failed": "Could not be checked: {sources}",
         "gaps.partial": "Checked only in part: {sources}",
         "years.one": "The balance sheet for {years} could not be checked.",
@@ -234,10 +270,12 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "chat.pdf_rest": "The rest is in the PDF.",
         "chat.pdf_all": "The PDF has all of them.",
         "chat.pdf_first": "The PDF has the first {count}.",
+        "chat.pdf_newest": "The PDF has the newest {count}.",
         "section.finances": "Finances",
         "section.tax": "Tax status",
         "section.courts": "Court cases",
         "section.suing": "Who is suing the company",
+        "section.contracts": "Public contracts",
         "finances.results": "Results",
         "finances.owns": "What it owns",
         "finances.financed": "How it is financed",
@@ -308,6 +346,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "button.tax": "🏛 Tax status",
         "button.courts": "⚖️ Court cases",
         "button.suing": "👤 Who is suing",
+        "button.contracts": "🏗 Public contracts",
         "button.people": "👥 Representatives",
         "button.sources": "🔗 Sources",
         "button.back": "◀ Back",
@@ -431,6 +470,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "source.courts": "dosarele din instanțe",
         "source.registry": "stările de la registrul comerțului",
         "source.vies": "starea codului de TVA în VIES",
+        "source.contracts": "contractele publice din SEAP",
+        "source.tenders": "licitațiile europene din TED",
         "financial.net_revenue": "Cifra de afaceri netă a fost de {value}.",
         "financial.net_profit": "Profitul net a fost de {value}.",
         "financial.net_loss": "Pierderea netă a fost de {value}.",
@@ -524,6 +565,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "details.taxes": "Datorii la buget",
         "details.taxes_note": "Botul nu verifică datoriile la buget. ANAF publică o listă a companiilor care au astfel "
         "de datorii, unde puteți căuta compania:",
+        "details.tenders": "Licitații europene",
         "details.not_in_report": "Nu apare în acest raport. Verificați din nou compania pentru a vedea.",
         "ratio.header": "Indicator",
         "ratio.debt_to_equity": "Datorii totale raportate la capitaluri proprii (datorii totale împărțite la "
@@ -564,6 +606,37 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "people.failed": "Nu s-au putut verifica.",
         "people.not_imported": "Nu se cunosc încă: fișierul registrului comerțului trebuie importat din nou.",
         "people.file_date": "Din fișierul registrului comerțului, date din {date}.",
+        "contracts.quarters": "Trimestre acoperite: din {first} până în {last}",
+        "contracts.quarter": "Trimestru acoperit: {first}",
+        "contracts.missing": "Lipsesc sau sunt incomplete: {quarters}. Pot fi mai multe contracte.",
+        "contracts.none": "Niciun contract pe acest CUI în trimestrele acoperite.",
+        "contracts.none.gaps": "Niciun contract pe acest CUI în trimestrele care s-au putut verifica.",
+        "contracts.total": "Contracte găsite: {count}",
+        "contracts.contracts": "Fără acord-cadru: {count}",
+        "contracts.frameworks": "Acorduri-cadru: {count}",
+        "contracts.call_offs": "În baza unui acord-cadru: {count}",
+        "contracts.buyers": "Cumpărători diferiți: {count}",
+        "contracts.values_note": "Valorile sunt cele publicate, pentru întregul contract, chiar dacă îl împart mai "
+        "multe companii, deci nu se pot aduna. La un acord-cadru, valoarea este un maxim.",
+        "contracts.match_note": "Contractele sunt identificate după CUI-ul companiei, așa cum a fost publicat. "
+        "Achizițiile directe, de valoare mică, nu sunt incluse.",
+        "tenders.total": "Anunțuri de atribuire cu compania printre câștigători: {count}",
+        "tenders.none": "Niciun anunț de atribuire cu acest CUI printre câștigători.",
+        "tenders.none.gaps": "Niciun anunț de atribuire cu acest CUI printre câștigători, în ce s-a putut verifica.",
+        "tenders.overlap_note": "TED este jurnalul UE pentru licitațiile publice mari. Același contract poate apărea "
+        "și aici, și printre contractele publice din SEAP.",
+        "tenders.values_note": "Un anunț privește o licitație întreagă, care poate avea mai mulți câștigători și mai "
+        "multe anunțuri, deci nu este arătată nicio valoare.",
+        "tenders.match_note": "Anunțurile dinainte de sfârșitul anului 2023 de obicei nu "
+        "conțin CUI-ul câștigătorului și nu sunt găsite.",
+        "awards.at_least": "cel puțin {count}",
+        "awards.newest": "Cele mai noi întâi:",
+        "awards.more": "Altele, care nu apar aici: {count}",
+        "awards.no_buyer": "cumpărător nemenționat",
+        "awards.no_value": "fără valoare publicată",
+        "awards.framework": "acord-cadru",
+        "awards.call_off": "în baza unui acord-cadru",
+        "awards.notice": "anunțul {number} din {date}",
         # What only the chat says, short enough for a phone.
         "key.compared": "{year} față de {before}",
         "key.year": "Bilanțul din {year}",
@@ -574,6 +647,9 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "key.matched": "după nume, din {date}",
         "key.against": "Împotriva companiei",
         "key.started": "Pornite de companie",
+        "key.contracts": "Contracte publice",
+        "key.published": "publicate din {quarter}",
+        "key.frameworks": "acorduri-cadru: {count}",
         "gaps.failed": "Nu s-au putut verifica: {sources}",
         "gaps.partial": "Verificate doar parțial: {sources}",
         "years.one": "Bilanțul din {years} nu s-a putut verifica.",
@@ -591,10 +667,12 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "chat.pdf_rest": "Restul este în PDF.",
         "chat.pdf_all": "PDF-ul le are pe toate.",
         "chat.pdf_first": "PDF-ul are primele {count}.",
+        "chat.pdf_newest": "PDF-ul le are pe cele mai noi {count}.",
         "section.finances": "Finanțe",
         "section.tax": "Situație fiscală",
         "section.courts": "Dosare în instanță",
         "section.suing": "Cine a acționat compania în instanță",
+        "section.contracts": "Contracte publice",
         "finances.results": "Rezultate",
         "finances.owns": "Ce deține",
         "finances.financed": "Cum se finanțează",
@@ -668,6 +746,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "button.tax": "🏛 Situație fiscală",
         "button.courts": "⚖️ Dosare",
         "button.suing": "👤 Reclamanți",
+        "button.contracts": "🏗 Contracte publice",
         "button.people": "👥 Reprezentanți",
         "button.sources": "🔗 Surse",
         "button.back": "◀ Înapoi",
@@ -844,6 +923,12 @@ def percent_change(before: int | None, after: int | None, lang: Lang, limit: int
 
 def format_date(day: date, lang: Lang) -> str:
     return f"{day:%d.%m.%Y}" if lang == "ro" else f"{day.day} {day:%B %Y}"
+
+
+def format_quarter(quarter: str, lang: Lang) -> str:
+    """A quarter such as 2024-Q4, in words."""
+    year, number = quarter.split("-Q")
+    return f"trim. {('I', 'II', 'III', 'IV')[int(number) - 1]} {year}" if lang == "ro" else f"Q{number} {year}"
 
 
 def printable(text: str) -> str:

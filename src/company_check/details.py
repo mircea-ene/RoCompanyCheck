@@ -8,7 +8,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal, NamedTuple
 
-from company_check.models import CourtOverview, Report, SourceResult
+from company_check.models import Award, Awards, CourtOverview, Report, SourceResult
 from company_check.presentation import (
     Page,
     not_in_report,
@@ -19,7 +19,7 @@ from company_check.presentation import (
     status_of,
     value_text,
 )
-from company_check.texts import TEXTS, Lang, fold, format_amount, format_date, localized
+from company_check.texts import TEXTS, Lang, fold, format_amount, format_date, format_quarter, lei, localized
 
 # ANAF's list of companies with tax debts. A CAPTCHA protects it, so it can only be linked.
 TAX_DEBTS_URL = "https://www.anaf.ro/restante/"
@@ -51,6 +51,8 @@ _TAX_FACTS = (
     "reactivated_on",
     "deregistered_on",
 )
+# The sources of the section about public contracts, and the title of each part.
+AWARD_TITLES = {"contracts": "section.contracts", "tenders": "details.tenders"}
 COURT_GROUPS = ("started", "against", "own_insolvency", "creditor", "criminal", "other")
 # How many of the suing parties, and of the creditors, the command line lists. The PDF lists all that the report has.
 _LISTED_PARTIES = 10
@@ -83,6 +85,10 @@ class Line(NamedTuple):
     text: str
     # A name from a source, which the text is about.
     name: str = ""
+    # The page that the text is about.
+    url: str = ""
+    # Something is missing.
+    warning: bool = False
 
 
 class Section(NamedTuple):
@@ -274,6 +280,69 @@ def people_section(result: SourceResult, lang: Lang) -> Section:
     return Section(texts["details.people"], lines, notes, pages(result))
 
 
+def _covered(awards: Awards, lang: Lang) -> list[Line]:
+    """The quarters that were checked, and those that are missing."""
+    texts = TEXTS[lang]
+    first, last = format_quarter(awards.since, lang), format_quarter(awards.until, lang)
+    lines = [Line(texts["contracts.quarter" if first == last else "contracts.quarters"].format(first=first, last=last))]
+    if awards.missing:
+        quarters = ", ".join(format_quarter(quarter, lang) for quarter in awards.missing)
+        lines.append(Line(texts["contracts.missing"].format(quarters=quarters), warning=True))
+    return lines
+
+
+def _award_line(award: Award, lang: Lang) -> Line:
+    texts = TEXTS[lang]
+    name = award.buyer or texts["awards.no_buyer"]
+    signed = format_date(award.signed, lang) if award.signed else ""
+    if award.kind == "notice":
+        # The address is that of the English page.
+        url = (award.url or "").replace("/en/", f"/{lang}/", 1)
+        return Line(texts["awards.notice"].format(number=url.rpartition("/")[2], date=signed), name, url)
+    kind = "" if award.kind == "contract" else texts[f"awards.{award.kind}"]
+    value = texts["awards.no_value"] if award.value is None else lei(award.value, lang)
+    return Line(" · ".join(filter(None, [signed, value, kind])), name)
+
+
+def awards_section(report: Report, source: str, lang: Lang, most: int | None = None) -> Section:
+    """What SEAP or TED has of the contracts the company won, with at most so many of the newest.
+
+    No values are added up: the same one is repeated across lots, partners, framework agreements and their contracts.
+    """
+    texts = TEXTS[lang]
+    title, result = texts[AWARD_TITLES[source]], report.result(source)
+    if result is None:
+        return Section(title, [Line(texts["details.not_in_report"])], [], [])
+    if (awards := result.awards) is None:
+        return Section(title, [Line(source_line(source, status_of(result), lang))], [], pages(result))
+
+    def count(number: int) -> str:
+        return texts["awards.at_least"].format(count=number) if awards.more else str(number)
+
+    lines = []
+    # What "none" means, and how to read what is listed.
+    notes = [f"{source}.match_note"]
+    if awards.total:
+        overlap = ["tenders.overlap_note"] if source == "tenders" else []
+        notes = [*overlap, f"{source}.values_note", *notes]
+    if source == "contracts":
+        lines += _covered(awards, lang)
+    elif result.partial:
+        lines.append(Line(texts["chat.partial"], warning=True))
+    if not awards.total:
+        lines.append(Line(texts[f"{source}.none.gaps" if result.partial else f"{source}.none"]))
+    else:
+        lines.append(Line(texts[f"{source}.total"].format(count=count(awards.total))))
+        if source == "contracts":
+            for key in ("contracts", "frameworks", "call_offs", "buyers"):
+                lines.append(Line(texts[f"contracts.{key}"].format(count=getattr(awards, key))))
+        newest = awards.newest[:most]
+        lines += [Line(texts["awards.newest"]), *(_award_line(award, lang) for award in newest)]
+        if awards.total > len(newest):
+            lines.append(Line(texts["awards.more"].format(count=count(awards.total - len(newest)))))
+    return Section(title, lines, [texts[note] for note in notes], pages(result))
+
+
 def sections(report: Report, lang: Lang) -> list[Section]:
     """The details for the command line, but for the link to the list of tax debts."""
     texts = TEXTS[lang]
@@ -313,5 +382,6 @@ def sections(report: Report, lang: Lang) -> list[Section]:
         # A report from before the overview has cases, but nothing about their parties.
         line = texts["details.not_in_report"] if cases.status == "ok" else source_line("courts", cases.status, lang)
         found += [without(title, cases, line) for title in ("details.overview", "details.suing")]
+    found += [awards_section(report, source, lang) for source in AWARD_TITLES]
     found.append(people_section(results["registry"], lang))
     return found

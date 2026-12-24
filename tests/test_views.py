@@ -14,16 +14,21 @@ from facts import (
     SUING,
     SUING_PERSON,
     TODAY,
+    award,
     company,
+    contracts,
     courts,
     detailed_courts,
+    eu_award,
     fact,
     financials,
     own_case,
     registry,
     registry_of,
     represented,
+    tenders,
     vies,
+    won,
 )
 from fakes import CUI
 
@@ -43,7 +48,17 @@ def failed(source) -> SourceResult:
 
 
 def make(
-    balance=None, cases=None, people=None, registered=None, name="EXEMPLU SRL", lang="en", vat=None, tax=None, **values
+    balance=None,
+    cases=None,
+    people=None,
+    registered=None,
+    name="EXEMPLU SRL",
+    lang="en",
+    vat=None,
+    tax=None,
+    seap=None,
+    ted=None,
+    **values,
 ) -> Report:
     registered = registered or registry((1048, "funcțiune"))
     results = [
@@ -52,6 +67,8 @@ def make(
         cases or courts(),
         registered.model_copy(update={"representatives": people or represented()}),
         vat or vies(),
+        seap or contracts(),
+        ted or tenders(),
     ]
     flags = evaluate(results, TODAY)
     values = {
@@ -711,6 +728,18 @@ NONE = represented(people=[])
             for status in ("partial", "unavailable", "failed", "not_imported")
         ),
         ({"people": NONE, "registered": failed("registry")}, ["finances", "tax", "people", "sources"]),
+        *(
+            (values, ["finances", "tax", "contracts", "people", "sources"])
+            for values in (
+                {"seap": won()},
+                {"ted": tenders(contracts=1, newest=[eu_award()])},
+                # Not checked, or not in full.
+                {"seap": failed("contracts")},
+                {"ted": failed("tenders")},
+                {"seap": contracts(("2026-Q3",))},
+                {"ted": tenders(partial=True, more=True)},
+            )
+        ),
     ],
 )
 def test_there_is_a_button_for_each_section_with_something_in_it(values, expected):
@@ -747,7 +776,7 @@ def test_the_sources():
     assert "Matched by name. Fetched over an unencrypted connection." in text
     page = '<a href="https://source.example/page">source.example</a>'
     # The date of the data only where it is another one.
-    assert text.count(f"🔗 {page} · retrieved 23 December 2026\n") == 3
+    assert text.count(f"🔗 {page} · retrieved 23 December 2026\n") == 5
     assert f"🔗 {page} · retrieved 23 December 2026 · data of 3 December 2026" in text
 
 
@@ -776,7 +805,7 @@ def test_a_page_is_given_once_though_each_fact_has_its_own_time():
     ]
     report = make()
     results = [result.model_copy(update={"facts": facts}), *report.results[1:]]
-    assert raw(report.model_copy(update={"results": results}), "sources").count("<a href=") == 5
+    assert raw(report.model_copy(update={"results": results}), "sources").count("<a href=") == 7
 
 
 # --- The tax status ---
@@ -854,21 +883,157 @@ def test_a_report_from_before_a_source_opens_in_every_section(section, lang):
     text = read(old, section, lang)
 
     # Neither an error nor an answer.
-    assert (TEXTS[lang]["details.not_in_report"] in text) == (section in ("tax", "sources"))
+    assert (TEXTS[lang]["details.not_in_report"] in text) == (section in ("tax", "contracts", "sources"))
     assert TEXTS[lang]["fact.valid"] not in text and "⚠️" not in text
     assert views.keyboard(old, lang, watched=False, opened=section)
+
+
+# --- Public contracts ---
+
+
+def test_the_contracts_in_romanian():
+    ted = tenders(contracts=2, newest=[eu_award(7), eu_award(6, buyer="", signed=date(2025, 1, 2))])
+    text = read(make(seap=won(), ted=ted, lang="ro"), "contracts", "ro")
+
+    assert (
+        "\n\n🏗 Contracte publice\n"
+        "Trimestre acoperite: din trim. IV 2024 până în trim. III 2026\n"
+        "Contracte găsite: 14\n"
+        "Fără acord-cadru: 5\n"
+        "Acorduri-cadru: 2\n"
+        "În baza unui acord-cadru: 7\n"
+        "Cumpărători diferiți: 4\n"
+        "Cele mai noi întâi:\n"
+        "• COMUNA EXEMPLU\n  03.02.2026 · fără valoare publicată · în baza unui acord-cadru\n"
+        "• COMUNA EXEMPLU\n  09.01.2026 · 1.234.567 lei · acord-cadru\n"
+        "• COMUNA EXEMPLU\n  03.02.2026 · 5 lei\n"
+        "Altele, care nu apar aici: 11\n"
+        "\n"
+        "Valorile sunt cele publicate, pentru întregul contract, chiar dacă îl împart mai multe companii, "
+        "deci nu se pot aduna."
+    ) in text
+    assert (
+        "\n\n🇪🇺 Licitații europene\n"
+        "Anunțuri de atribuire cu compania printre câștigători: 2\n"
+        "Cele mai noi întâi:\n"
+        "• COMUNA EXEMPLU\n  anunțul 7-2026 din 03.02.2026\n"
+        "• cumpărător nemenționat\n  anunțul 6-2026 din 02.01.2025\n"
+        "\n"
+        "TED este jurnalul UE"
+    ) in text
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_a_notice_links_to_its_page_in_the_language_of_the_report(lang):
+    text = raw(make(ted=tenders(contracts=1, newest=[eu_award(7)]), lang=lang), "contracts", lang)
+    assert f'<a href="https://ted.europa.eu/{lang}/notice/-/detail/7-2026">' in text
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_what_the_contracts_section_says_of_its_limits(lang):
+    texts, ted = TEXTS[lang], tenders(contracts=1, newest=[eu_award()])
+    some, none = (read(make(**found, lang=lang), "contracts", lang) for found in ({"seap": won(), "ted": ted}, {}))
+    for source in ("contracts", "tenders"):
+        # The first is about what is listed, the second also about what "none" means.
+        assert texts[f"{source}.values_note"] in some and texts[f"{source}.values_note"] not in none
+        assert texts[f"{source}.match_note"] in some and texts[f"{source}.match_note"] in none
+    assert texts["tenders.overlap_note"] in some
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_no_contracts_are_only_none_in_the_quarters_covered(lang):
+    texts = TEXTS[lang]
+    text = read(make(lang=lang), "contracts", lang)
+    assert texts["contracts.none"] in text and texts["tenders.none"] in text and "⚠️" not in text
+
+    partly = make(seap=contracts(("2025-Q1", "2026-Q3")), ted=tenders(partial=True, more=True), lang=lang)
+    text = read(partly, "contracts", lang)
+    quarters = "Q1 2025, Q3 2026" if lang == "en" else "trim. I 2025, trim. III 2026"
+    assert f"⚠️ {texts['contracts.missing'].format(quarters=quarters)}\n{texts['contracts.none.gaps']}\n" in text
+    assert f"⚠️ {texts['chat.partial']}\n{texts['tenders.none.gaps']}\n" in text
+    assert texts["contracts.none"] not in text and texts["tenders.none"] not in text
+    brief = read(partly, "brief", lang)
+    named = f"{texts['source.contracts']}, {texts['source.tenders']}"
+    assert texts["gaps.partial"].format(sources=named) in brief and "✅" not in brief
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+@pytest.mark.parametrize("lost", ["contracts", "tenders"])
+def test_one_of_the_two_sources_failing_leaves_the_other(lost, lang):
+    texts = TEXTS[lang]
+    ted = tenders(contracts=1, newest=[eu_award(7)])
+    found = {"seap": won(), "ted": ted} | {"seap" if lost == "contracts" else "ted": failed(lost)}
+    text = read(make(**found, lang=lang), "contracts", lang)
+
+    name = f"{texts[f'source.{lost}'][0].upper()}{texts[f'source.{lost}'][1:]}"
+    assert f"{name}: {texts['status.many.failed']}\n" in text
+    assert (texts["contracts.total"].format(count=14) in text) == (lost == "tenders")
+    assert ("7-2026" in text) == (lost == "contracts")
+    assert not any(
+        texts[f"{source}.none{gaps}"] in text for source in ("contracts", "tenders") for gaps in ("", ".gaps")
+    )
+
+
+def test_a_count_that_is_only_a_minimum_says_so():
+    text = read(make(ted=tenders(contracts=240, more=True, newest=[eu_award()] * 10)), "contracts")
+    assert "Award notices with the company as a winner: at least 240\n" in text
+    assert "More, not listed here: at least 230\n" in text
+
+
+def test_the_chat_lists_fewer_contracts_when_they_do_not_fit():
+    long = "INSTITUȚIA EXEMPLU " * 8
+    seap = won(contracts=300, newest=[award(buyer=long)] * 10)
+    ted = tenders(contracts=10, newest=[eu_award(n, buyer=long) for n in range(10)])
+    text = read(make(seap=seap, ted=ted), "contracts")
+
+    assert text.count("• INSTITUȚIA") == 10
+    assert "More, not listed here: 304\nThe PDF has the newest 10.\n" in text
+    assert "More, not listed here: 5\nThe PDF has all of them.\n" in text
+
+
+@pytest.mark.parametrize("section", ["brief", *messages.SECTIONS])
+def test_values_of_contracts_are_never_added_up(section):
+    values = (1_000_003, 2_000_005, 4_000_009)
+    text = read(make(seap=won(newest=[award(value=value) for value in values])), section)
+
+    assert text.count("lei") >= 3 or section != "contracts"
+    sums = {values[0] + values[1], values[0] + values[2], values[1] + values[2], sum(values)}
+    assert not any(f"{total:,}" in text for total in sums)
+    if section != "contracts":
+        assert not any(f"{value:,}" in text for value in values)
+
+
+@pytest.mark.parametrize(
+    ("seap", "line"),
+    [
+        (won(), "🏗 Public contracts: 14 (published since Q4 2024, framework agreements: 2)\n"),
+        (won(frameworks=0), "🏗 Public contracts: 12 (published since Q4 2024)\n"),
+        (
+            won(frameworks=0, missing=("2026-Q3",)),
+            "(published since Q4 2024)\nChecked only in part: there may be more.",
+        ),
+        (contracts(), None),
+        (contracts(("2026-Q3",)), None),
+        (failed("contracts"), None),
+    ],
+)
+def test_the_report_has_the_number_of_contracts_if_there_are_any(seap, line):
+    text = read(make(seap=seap, ted=tenders(contracts=3, newest=[eu_award()])), "brief")
+    assert (line in text) if line else "🏗" not in text
 
 
 # --- Every section ---
 
 REPORTS = {
-    "full": {"cases": detailed_courts()},
+    "full": {"cases": detailed_courts(), "seap": won(), "ted": tenders(contracts=2, newest=[eu_award(), eu_award(2)])},
     "failed": {
         "balance": failed("anaf_financials"),
         "cases": failed("courts"),
         "registered": failed("registry"),
         "people": represented("failed", people=[], file_date=None),
         "vat": failed("vies"),
+        "seap": failed("contracts"),
+        "ted": failed("tenders"),
     },
     "empty": {"balance": financials({}), "people": represented(people=[])},
 }
@@ -901,7 +1066,10 @@ def test_text_from_a_source_is_escaped_and_links_nothing(section):
     registered = registry((1048, "funcțiune"), (9001, HOSTILE))
     people = represented(people=[Representative(HOSTILE, HOSTILE)])
     tax = company(registration_status=HOSTILE, vat_since=HOSTILE)
-    text = raw(make(cases=cases, people=people, registered=registered, tax=tax, name=HOSTILE), section)
+    seap = won(newest=[award(buyer=HOSTILE)])
+    ted = tenders(contracts=1, newest=[eu_award(buyer=HOSTILE)])
+    report = make(cases=cases, people=people, registered=registered, tax=tax, seap=seap, ted=ted, name=HOSTILE)
+    text = raw(report, section)
 
     assert "\x1b" not in text and "\u202e" not in text and '<a href="x">' not in text
     rest = re.sub(r"<code>.*?</code>|<a href=\"https://[^\"]*\">[^<]*</a>", "", text)
@@ -919,7 +1087,9 @@ def test_the_longest_texts_still_make_one_message(section):
     )
     people = represented(people=[Representative(long, long)] * 10)
     tax = company(registration_status=long, vat_since=long, reactivated_on=long)
-    text = raw(make(cases=cases, people=people, tax=tax, name=long), section)
+    seap = won(contracts=700, newest=[award("call_off", buyer=long, value=10**18)] * 10, missing=["2025-Q1"] * 9)
+    ted = tenders(partial=True, more=True, contracts=250, newest=[eu_award(buyer=long)] * 10)
+    text = raw(make(cases=cases, people=people, tax=tax, seap=seap, ted=ted, name=long), section)
     assert len(shown(text).encode("utf-16-le")) // 2 <= 4096
 
 
