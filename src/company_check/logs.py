@@ -3,6 +3,7 @@
 The text of an error can quote a user, a source or a secret, so only its kind and its place are logged.
 """
 
+import contextlib
 import json
 import logging
 import re
@@ -16,7 +17,7 @@ type LogFormat = Literal["text", "json"]
 _PACKAGE = Path(__file__).parent
 # A Telegram token, as in the address of every request to Telegram.
 _TOKEN = re.compile(r"\d+(?::|%3A)[\w-]{30,}", re.IGNORECASE)
-# What the libraries log from. The clients report every request, with its address, and Anthropic's whole requests.
+# From which level these libraries are logged. The clients report every request, with its address, and Anthropic's whole requests.
 _LEVELS = {"httpx": logging.WARNING, "httpx2": logging.WARNING, "anthropic": logging.INFO}
 
 
@@ -33,16 +34,19 @@ def _without_errors(value: object) -> object:
 
 
 def _message(record: logging.LogRecord) -> str:
-    message = str(_without_errors(record.msg))
-    if record.args:
-        args = record.args
-        try:
-            message %= tuple(map(_without_errors, args)) if isinstance(args, tuple) else args
-        except (TypeError, ValueError):
-            # The arguments do not fit. The template alone says enough.
-            pass
+    # This package itself logs the text of an error only if it wrote it.
+    ours = record.name.startswith("company_check")
+    template, args = record.msg, record.args
+    if not ours:
+        template = _without_errors(template)
+        args = tuple(map(_without_errors, args)) if isinstance(args, tuple) else args
+    message = str(template)
+    if args:
+        # If the arguments do not fit, the template alone says enough.
+        with contextlib.suppress(TypeError, ValueError):
+            message %= args
     error = record.exc_info[1] if record.exc_info else None
-    if not record.name.startswith("company_check"):
+    if not ours:
         # What follows the first line describes objects, with the errors in them.
         message = message.partition("\n")[0]
         if error and str(error):

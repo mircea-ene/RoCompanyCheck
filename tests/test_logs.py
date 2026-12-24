@@ -16,6 +16,7 @@ from fakes import TOKEN
 
 from company_check import cli, messages
 from company_check.logs import configure, kind_of
+from company_check.sources.onrc import ImportFailedError
 
 SECRET = "PERSOANA SECRETA"
 FORMATS = pytest.mark.parametrize("log_format", ["text", "json"])
@@ -93,6 +94,16 @@ def test_the_text_of_an_error_is_never_logged(log_format, capsys):
     assert SECRET not in out + err
     assert len(err.splitlines()) == 5
     assert err.count("ValueError at test_logs.py:") == 4
+
+
+@FORMATS
+def test_the_reasons_that_are_safe_to_log_are_logged(log_format, capsys):
+    """This package gives an error itself only if it wrote the text, and otherwise its kind."""
+    configure(log_format, logging.INFO)
+
+    logging.getLogger("company_check.updates").error("not updated: %s", ImportFailedError("the new data is too small"))
+
+    assert "not updated: the new data is too small" in capsys.readouterr().err
 
 
 @FORMATS
