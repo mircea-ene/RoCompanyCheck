@@ -9,6 +9,8 @@ from company_check.models import Company, Fact, Report, SourceResult
 from company_check.texts import TEXTS, Lang, format_date
 
 BUCHAREST = ZoneInfo("Europe/Bucharest")
+# The registry's file comes out about monthly, so older data means that something is wrong.
+_OLD_AFTER_DAYS = 60
 
 
 class Page(NamedTuple):
@@ -84,3 +86,22 @@ def source_notes(source: str, lang: Lang) -> list[str]:
     if source != "courts":
         return []
     return [TEXTS[lang]["report.matched_by_name"], TEXTS[lang]["report.unencrypted"]]
+
+
+def is_old(file_date: date, today: date) -> bool:
+    """Whether newer registry data should have been there long ago."""
+    return (today - file_date).days > _OLD_AFTER_DAYS
+
+
+def old_registry(file_date: date | None, today: date, lang: Lang) -> list[str]:
+    """That the registry data is old, if it is."""
+    if file_date is None or not is_old(file_date, today):
+        return []
+    return [TEXTS[lang]["registry.old"].format(date=format_date(file_date, lang))]
+
+
+def result_notes(report: Report, result: SourceResult, lang: Lang) -> list[str]:
+    """What the reader must know about a source in this report."""
+    if result.source == "registry":
+        return old_registry(result.as_of, report.created_at.astimezone(BUCHAREST).date(), lang)
+    return source_notes(result.source, lang)

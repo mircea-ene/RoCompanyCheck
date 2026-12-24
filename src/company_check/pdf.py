@@ -27,8 +27,8 @@ from company_check.presentation import (
     identifiers,
     no_flags,
     pages,
+    result_notes,
     source_line,
-    source_notes,
     status_of,
 )
 from company_check.texts import TEXTS, Lang, format_date, printable
@@ -259,10 +259,10 @@ def _write_page(document: _Document, source: str, page: Page, lang: Lang) -> Non
         _write_cases(document, list(cases.values()), lang)
 
 
-def _first_block(result: SourceResult, lang: Lang) -> int:
+def _first_block(result: SourceResult, notes: int) -> int:
     """How many lines of a source belong together with its heading."""
     listed = pages(result)
-    lines = len(source_notes(result.source, lang))
+    lines = notes
     if result.source == "anaf_financials":
         # Every link, then the table: a header and a row for each figure.
         return lines + 2 * len(listed) + len(FIGURES) + 1
@@ -271,10 +271,11 @@ def _first_block(result: SourceResult, lang: Lang) -> int:
     return lines
 
 
-def _write_source(document: _Document, result: SourceResult, lang: Lang) -> None:
+def _write_source(document: _Document, report: Report, result: SourceResult, lang: Lang) -> None:
+    notes = result_notes(report, result, lang)
     title = source_line(result.source, status_of(result), lang)
-    document.heading(title, size=11, follows=_first_block(result, lang))
-    for note in source_notes(result.source, lang):
+    document.heading(title, size=11, follows=_first_block(result, len(notes)))
+    for note in notes:
         document.line_of_text(note)
     if result.source == "anaf_financials":
         _write_balance(document, result, lang)
@@ -312,7 +313,7 @@ def render_pdf(report: Report, lang: Lang) -> bytes:
 
     document.heading(texts["report.sources"])
     for result in report.results:
-        _write_source(document, result, lang)
+        _write_source(document, report, result, lang)
 
     document.heading(texts["details.taxes"], size=11)
     document.line_of_text(texts["details.taxes_note"])

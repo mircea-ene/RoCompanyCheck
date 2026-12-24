@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 import pytest
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.methods import SendMessage
-from facts import HEALTHY_YEAR, TODAY, company, courts, financials, own_case, registry
+from facts import HEALTHY_YEAR, NOT_OLD, OLD, OLD_NOTE, TODAY, company, courts, financials, own_case, registry
 from fakes import CUI
 
 from company_check import messages
@@ -140,7 +140,7 @@ def test_found_companies_with_hostile_names(lang):
     matches = [Match(CUI, name, "J2000000001401", struck_off, same=False) for struck_off in (False, True)]
     found = Found(date(2026, 12, 3), matches, more=True)
 
-    lines = messages.found_lines(found, lang)
+    lines = messages.found_lines(found, lang, TODAY)
 
     outside = outside_code(lines)
     assert "evil" not in outside and "someone" not in outside and "2000000001401" not in outside
@@ -155,7 +155,16 @@ def test_found_companies_with_hostile_names(lang):
 def test_ten_long_names_fit_in_one_message():
     matches = [Match(CUI, "Ș" * 200, "J2000000001401", True, same=False)] * 10
 
-    assert len(messages.split(messages.found_lines(Found(date(2026, 12, 3), matches, more=True), "ro"))) == 1
+    assert len(messages.split(messages.found_lines(Found(date(2026, 12, 3), matches, more=True), "ro", TODAY))) == 1
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+@pytest.mark.parametrize("matches", [[], [Match(CUI, "ZARVON SRL", "J40/1/1997", struck_off=False, same=True)]])
+def test_a_search_says_that_the_registry_data_is_old(matches, lang):
+    old, newer = (messages.found_lines(Found(day, matches, more=False), lang, TODAY) for day in (OLD, NOT_OLD))
+
+    assert old[-1] == f"⚠️ {OLD_NOTE[lang]}"
+    assert "⚠️" not in str(newer)
 
 
 @pytest.mark.parametrize("lang", ["ro", "en"])

@@ -5,7 +5,7 @@ import re
 import signal
 import threading
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import count
 
 import pytest
@@ -568,6 +568,15 @@ async def test_no_company_with_the_name(chat, sources):
     assert text.startswith("🔎 <b>No company with a name like this") and "of 3 December 2026.</b>\n" in text
     assert "sole traders" in text and "CUI" in text
     assert not chat.buttons() and not sources.calls
+
+
+async def test_a_search_in_old_registry_data_says_so(chat, clock):
+    await add_company(chat, CUI, "ZARVON SRL")
+    clock.today = date(2027, 2, 2)
+
+    await chat.say("mobila de lemn")
+
+    assert "more than 60 days old, of 3 December 2026" in chat.texts()[0]
 
 
 async def test_names_must_be_imported_first(chat, sources):

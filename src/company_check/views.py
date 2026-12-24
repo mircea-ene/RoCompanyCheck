@@ -33,7 +33,17 @@ from company_check.messages import (
     visible_length,
 )
 from company_check.models import CourtParty, Report, SourceResult
-from company_check.presentation import BUCHAREST, Page, day, pages, source_line, source_notes, status_of, status_text
+from company_check.presentation import (
+    BUCHAREST,
+    Page,
+    day,
+    pages,
+    result_notes,
+    source_line,
+    source_notes,
+    status_of,
+    status_text,
+)
 from company_check.rules import checked_balance_years
 from company_check.texts import TEXTS, Lang, amount_row, format_amount, format_date, percent_change, short_amount
 
@@ -201,13 +211,14 @@ def _summary(report: Report, lang: Lang, room: int) -> list[str]:
 def _brief(report: Report, results: dict[str, SourceResult], lang: Lang) -> list[str]:
     texts = TEXTS[lang]
     gaps = _gaps(report, results, lang)
+    old = [f"⚠️ {note}" for note in result_notes(report, results["registry"], lang)]
     flags = [f"{_MARKS[flag.severity]} {texts[f'flag.{flag.code}.title']}" for flag in report.flags]
     if not flags:
         mark, none = ("⚠️", "report.no_flags.gaps") if gaps else ("✅", "report.no_flags")
         flags = [f"{mark} {texts['report.flags']}: {texts[none]}"]
     blocks = [
         report_company_lines(report),
-        [*flags, *gaps],
+        [*flags, *gaps, *old],
         _key_figures(report, results["anaf_financials"], lang),
         _case_counts(results["courts"], lang),
     ]
@@ -466,7 +477,9 @@ def _sources(report: Report, lang: Lang) -> list[str]:
         name, status = status_text(result.source, status_of(result), lang)
         mark = "⚠️ " if result.partial or result.status == "failed" else ""
         lines += ["", f"{mark}<b>{name}:</b> {status}"]
-        if result.status != "failed" and (notes := source_notes(result.source, lang)):
+        if result.source == "registry":
+            lines += [f"⚠️ {note}" for note in result_notes(report, result, lang)]
+        elif result.status != "failed" and (notes := result_notes(report, result, lang)):
             lines.append(" ".join(notes))
         lines += _origin(pages(result), lang, dated=result.source == "registry")
     return lines

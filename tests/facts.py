@@ -61,6 +61,19 @@ def registry(*statuses: tuple[int, str]) -> SourceResult:
     return SourceResult(source="registry", status="ok", facts=facts)
 
 
+def registry_of(file_date: date) -> SourceResult:
+    """What the registry says of the company, from the file of this date."""
+    return registry((1048, "funcțiune")).model_copy(update={"as_of": file_date, "representatives": represented()})
+
+
+# More than 60 days before TODAY, and the last date that is not.
+OLD, NOT_OLD = date(2026, 10, 23), date(2026, 10, 24)
+OLD_NOTE = {
+    "ro": "Datele registrului comerțului sunt mai vechi de 60 de zile, din 23.10.2026. Schimbările ulterioare lipsesc.",
+    "en": "The trade registry data is more than 60 days old, of 23 October 2026. Later changes are missing.",
+}
+
+
 def overview(total: int = 0, **values) -> CourtOverview:
     """An overview whose cases are all unclear, unless `values` say otherwise."""
     values = {

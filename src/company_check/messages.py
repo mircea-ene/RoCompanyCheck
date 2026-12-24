@@ -19,7 +19,7 @@ from company_check.court_names import court_name
 from company_check.cui import InvalidCui, parse_cui
 from company_check.find import Found
 from company_check.models import Report
-from company_check.presentation import day, number_of, source_notes
+from company_check.presentation import day, number_of, old_registry, source_notes
 from company_check.texts import TEXTS, Lang, format_date, printable
 
 if TYPE_CHECKING:
@@ -175,12 +175,13 @@ def notice_lines(name: str, cui: int, changes: Sequence["Change"], today: date, 
     ]
 
 
-def found_lines(found: Found, lang: Lang) -> list[str]:
+def found_lines(found: Found, lang: Lang, today: date) -> list[str]:
     """What a search by name found."""
     texts = TEXTS[lang]
     file_date = format_date(found.file_date, lang)
+    old = [f"⚠️ {note}" for note in old_registry(found.file_date, today, lang)]
     if not found.matches:
-        return [notice(texts["find.none"].format(date=file_date), "🔎")]
+        return [notice(texts["find.none"].format(date=file_date), "🔎"), *old]
     companies = []
     for number, match in enumerate(found.matches, 1):
         parts = [f"CUI {code(match.cui)}", safe(match.reg_no)]
@@ -194,6 +195,7 @@ def found_lines(found: Found, lang: Lang) -> list[str]:
         *companies,
         "",
         f"<i>{texts['find.source'].format(date=file_date)}</i>",
+        *old,
     ]
 
 

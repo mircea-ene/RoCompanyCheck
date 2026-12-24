@@ -7,6 +7,9 @@ from facts import (
     CREDITOR,
     HEALTHY_YEAR,
     MORE_FIGURES,
+    NOT_OLD,
+    OLD,
+    OLD_NOTE,
     PERSON,
     SUING,
     SUING_PERSON,
@@ -18,6 +21,7 @@ from facts import (
     financials,
     own_case,
     registry,
+    registry_of,
     represented,
 )
 from fakes import CUI
@@ -753,6 +757,18 @@ def test_the_sources():
     # The date of the data only where it is another one.
     assert text.count(f"🔗 {page} · retrieved 23 December 2026\n") == 2
     assert f"🔗 {page} · retrieved 23 December 2026 · data of 3 December 2026" in text
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_old_registry_data_is_said_with_its_date(lang):
+    old, newer = (make(registered=registry_of(day), lang=lang) for day in (OLD, NOT_OLD))
+    for section in ("brief", "sources"):
+        assert f"\n⚠️ {OLD_NOTE[lang]}\n" in raw(old, section, lang)
+        assert "60" not in raw(newer, section, lang)
+    # Everything was checked.
+    assert TEXTS[lang]["report.no_flags"] in raw(old, "brief", lang)
+    assert TEXTS[lang]["report.no_flags.gaps"] not in raw(old, "brief", lang)
+    assert TEXTS[lang]["status.many.ok"] in raw(old, "sources", lang).split(TEXTS[lang]["source.registry"][1:])[1]
 
 
 def test_a_page_with_data_of_several_dates_names_none_of_them():

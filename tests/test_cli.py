@@ -10,12 +10,17 @@ import pytest
 from facts import (
     HEALTHY_YEAR,
     MORE_FIGURES,
+    NOT_OLD,
+    OLD,
+    OLD_NOTE,
     PERSON,
     SUING,
+    TODAY,
     company,
     detailed_courts,
     financials,
     registry,
+    registry_of,
     represented,
 )
 
@@ -167,6 +172,19 @@ def test_find_explains_why_there_is_nothing(find, capsys, found, key, code):
     assert exit_code(["find", "zarvon", "--lang", "ro"]) == code
 
     assert cli.TEXTS["ro"][key].format(date="03.12.2026") in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+@pytest.mark.parametrize("matches", [FOUND.matches, []])
+def test_find_says_that_the_registry_data_is_old(find, monkeypatch, capsys, matches, lang):
+    monkeypatch.setattr(cli, "bucharest_today", lambda: TODAY)
+    said = []
+    for day in (OLD, NOT_OLD):
+        find["found"] = Found(day, matches, False)
+        exit_code(["find", "zarvon", "--lang", lang])
+        said.append(OLD_NOTE[lang] in capsys.readouterr().out)
+
+    assert said == [True, False]
 
 
 def test_find_failure_does_not_leak(find, caplog):
@@ -402,6 +420,17 @@ def test_check_shows_where_a_source_without_facts_looked(check, capsys):
 
     line = "  https://data.gov.ro/dataset/x (retrieved 4 December 2026, data of 3 December 2026)"
     assert line in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_check_says_that_the_registry_data_is_old(check, capsys, lang):
+    said = []
+    for day in (OLD, NOT_OLD):
+        check["outcome"] = REPORT.model_copy(update={"results": [company(), registry_of(day)]})
+        cli.main(["check", "14399840", "--lang", lang])
+        said.append(f"  {OLD_NOTE[lang]}\n" in capsys.readouterr().out)
+
+    assert said == [True, False]
 
 
 def test_bot_runs_until_stopped(monkeypatch):

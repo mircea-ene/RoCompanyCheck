@@ -11,6 +11,8 @@ from facts import (
     CREDITOR,
     HEALTHY_YEAR,
     MORE_FIGURES,
+    NOT_OLD,
+    OLD_NOTE,
     PERSON,
     SUING,
     SUING_PERSON,
@@ -22,6 +24,7 @@ from facts import (
     financials,
     own_case,
     registry,
+    registry_of,
     represented,
 )
 from fakes import CUI, NOW, RISE, fake_bot, settings
@@ -86,6 +89,14 @@ def test_retrieval_dates_wording_and_order_are_not_changes():
     ]
     new = make(later, created_at=NEXT_SLOT)
 
+    assert diff_reports(old, new) == []
+
+
+def test_registry_data_that_gets_old_is_not_a_change():
+    old = make(healthy_results(registry=registry_of(NOT_OLD)))
+    new = make(healthy_results(registry=registry_of(NOT_OLD)), created_at=NOW + timedelta(days=30))
+
+    assert OLD_NOTE["en"][:50] in "\n".join(views.view(new, "brief", "en"))
     assert diff_reports(old, new) == []
 
 

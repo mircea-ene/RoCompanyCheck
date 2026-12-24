@@ -268,7 +268,8 @@ class _Handlers:
         elif len(found.matches) == 1 and found.matches[0].same:
             await self.check(bot, user_id, found.matches[0].cui, lang)
         else:
-            await messages.send(bot, user_id, messages.found_lines(found, lang), messages.found_keyboard(found, lang))
+            lines = messages.found_lines(found, lang, self.deps.today())
+            await messages.send(bot, user_id, lines, messages.found_keyboard(found, lang))
 
     async def check_text(self, bot: Bot, user_id: int, text: str, lang: Lang) -> None:
         try:

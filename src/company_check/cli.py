@@ -12,9 +12,18 @@ from company_check.cui import InvalidCui, parse_cui
 from company_check.db import SchemaError, create_pool, init_schema
 from company_check.details import TAX_DEBTS_URL, sections
 from company_check.find import InvalidName, find_companies
-from company_check.graph import Progress, mermaid_document, open_deps
+from company_check.graph import Progress, bucharest_today, mermaid_document, open_deps
 from company_check.models import Report, SourceResult
-from company_check.presentation import dates, identifiers, no_flags, pages, source_line, status_of
+from company_check.presentation import (
+    dates,
+    identifiers,
+    no_flags,
+    old_registry,
+    pages,
+    result_notes,
+    source_line,
+    status_of,
+)
 from company_check.report import build_report
 from company_check.sources.onrc import ImportFailedError, import_latest
 from company_check.texts import TEXTS, Lang, format_date, printable
@@ -45,26 +54,28 @@ async def _find(name: str, lang: Lang) -> bool:
         print(texts["find.not_imported"])
         return False
     file_date = format_date(found.file_date, lang)
+    old = old_registry(found.file_date, bucharest_today(), lang)
     if not found.matches:
-        print(texts["find.none"].format(date=file_date))
+        print(texts["find.none"].format(date=file_date), *old, sep="\n")
         return False
     for match in found.matches:
         struck_off = texts["find.struck_off"] if match.struck_off else ""
         print(printable(", ".join(filter(None, [match.name, f"CUI {match.cui}", match.reg_no, struck_off]))))
     if found.more:
         print(texts["find.more"])
-    print(texts["find.source"].format(date=file_date))
+    print(texts["find.source"].format(date=file_date), *old, sep="\n")
     return True
 
 
-def _source_lines(result: SourceResult, lang: Lang) -> list[str]:
+def _source_lines(report: Report, result: SourceResult, lang: Lang) -> list[str]:
     """A source's status, then each page it was checked at, with the dates."""
     links = []
     for page in pages(result):
         # The registry is a monthly file, so its own date matters too.
         as_of = page.as_of if result.source == "registry" else None
         links.append(f"  {page.url} ({dates(page.retrieved_at, as_of, lang)})")
-    return [f"- {source_line(result.source, status_of(result), lang)}", *links]
+    old = [f"  {note}" for note in result_notes(report, result, lang)] if result.source == "registry" else []
+    return [f"- {source_line(result.source, status_of(result), lang)}", *links, *old]
 
 
 def _details_lines(report: Report, lang: Lang) -> list[str]:
@@ -95,7 +106,7 @@ def _report_text(report: Report, lang: Lang, details: bool) -> str:
         *(_details_lines(report, lang) if details else []),
         "",
         texts["report.sources"],
-        *(line for result in report.results for line in _source_lines(result, lang)),
+        *(line for result in report.results for line in _source_lines(report, result, lang)),
         "",
         texts["report.disclaimer"],
     ]

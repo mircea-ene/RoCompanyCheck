@@ -31,7 +31,7 @@ _ATTEMPTS = 2
 logger = logging.getLogger(__name__)
 
 
-def _bucharest_today() -> date:
+def bucharest_today() -> date:
     return datetime.now(ZoneInfo("Europe/Bucharest")).date()
 
 
@@ -46,7 +46,7 @@ class Deps:
     claude: AsyncAnthropicBedrock
     settings: Settings
     # The date in Romania, and the time.
-    today: Callable[[], date] = _bucharest_today
+    today: Callable[[], date] = bucharest_today
     now: Callable[[], datetime] = _utc_now
 
 
