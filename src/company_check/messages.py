@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Message
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, InputRichMessage, LinkPreviewOptions, Message
 
 from company_check.court_names import court_name
 from company_check.cui import InvalidCui, parse_cui
@@ -213,8 +213,19 @@ def _fitting(line: str) -> str:
     return f"{html.escape(cut, quote=False)}…"
 
 
+class Rich(str):
+    """A whole message in the HTML of Telegram's rich messages, which can have tables."""
+
+    __slots__ = ()
+
+    def content(self) -> InputRichMessage:
+        return InputRichMessage(html=self, skip_entity_detection=True)
+
+
 def split(lines: Sequence[str]) -> list[str]:
-    """The lines as messages that Telegram accepts, cut only between lines."""
+    """The lines as messages that Telegram accepts, cut only between lines. A rich message stays as it is."""
+    if len(lines) == 1 and isinstance(lines[0], Rich):
+        return [lines[0]]
     parts: list[list[str]] = [[]]
     length = 0
     for line in map(_fitting, lines):
@@ -355,8 +366,12 @@ async def send(
     for number, part in enumerate(parts, 1):
         markup = keyboard if number == len(parts) else None
         sent = await retrying(
-            lambda text=part, markup=markup: bot.send_message(
-                chat_id, text, parse_mode="HTML", link_preview_options=NO_PREVIEW, reply_markup=markup
+            lambda text=part, markup=markup: (
+                bot.send_rich_message(chat_id, text.content(), reply_markup=markup)
+                if isinstance(text, Rich)
+                else bot.send_message(
+                    chat_id, text, parse_mode="HTML", link_preview_options=NO_PREVIEW, reply_markup=markup
+                )
             ),
             max_wait,
         )

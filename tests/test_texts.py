@@ -5,7 +5,7 @@ from typing import get_args
 import pytest
 
 from company_check.models import FlagCode
-from company_check.texts import TEXTS, VOCABULARY, fold, format_amount, format_date, percent_change, short_amount
+from company_check.texts import TEXTS, VOCABULARY, fold, format_amount, format_date, lei, percent_change
 
 
 def test_both_languages_have_the_same_texts_and_placeholders():
@@ -53,33 +53,9 @@ def test_a_bad_cui_is_told_that_a_name_works_too():
     assert "name" in TEXTS["en"]["cui.format"] and "nume" in TEXTS["ro"]["cui.format"]
 
 
-@pytest.mark.parametrize(
-    ("amount", "romanian", "english"),
-    [
-        (0, "0 lei", "0 lei"),
-        (950, "950 lei", "950 lei"),
-        (9_999, "9.999 lei", "9,999 lei"),
-        (10_000, "10 mii lei", "10 thousand lei"),
-        (90_550, "90,6 mii lei", "90.6 thousand lei"),
-        (999_949, "999,9 mii lei", "999.9 thousand lei"),
-        # Never "1.000 mii".
-        (999_950, "1 mil. lei", "1 m lei"),
-        (2_500_000, "2,5 mil. lei", "2.5 m lei"),
-        (9_994_999, "9,99 mil. lei", "9.99 m lei"),
-        (9_995_000, "10 mil. lei", "10 m lei"),
-        (370_653_210, "370,7 mil. lei", "370.7 m lei"),
-        (999_950_000, "1 mld. lei", "1 bn lei"),
-        (8_705_000_000, "8,71 mld. lei", "8.71 bn lei"),
-        (1_234_500_000_000, "1.234,5 mld. lei", "1,234.5 bn lei"),
-        (-12_340_000, "\u221212,3 mil. lei", "\u221212.3 m lei"),
-        (-5, "\u22125 lei", "\u22125 lei"),
-        # A float would make 1 of it.
-        (1_005_000_000, "1,01 mld. lei", "1.01 bn lei"),
-    ],
-)
-def test_rounded_amounts(amount, romanian, english):
-    assert short_amount(amount, "ro") == romanian
-    assert short_amount(amount, "en") == english
+def test_amounts_are_whole():
+    assert lei(1_005_000_001, "ro") == "1.005.000.001 lei" and lei(1_005_000_001, "en") == "1,005,000,001 lei"
+    assert lei(-12_340, "ro") == "\u221212.340 lei" and lei(0, "en") == "0 lei"
 
 
 @pytest.mark.parametrize(

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import GetMe, GetUpdates, SendDocument, SendMessage, TelegramMethod
+from aiogram.methods import GetMe, GetUpdates, SendDocument, SendMessage, SendRichMessage, TelegramMethod
 from aiogram.types import Chat, Message, User
 from facts import HEALTHY_YEAR, TODAY, company, courts, financials, registry
 
@@ -41,7 +41,7 @@ class FakeSession(BaseSession):
         self.requests.append(method)
         if error := self.fail(method):
             raise error
-        if isinstance(method, (SendMessage, SendDocument)):
+        if isinstance(method, (SendMessage, SendRichMessage, SendDocument)):
             chat = Chat(id=method.chat_id, type="private")
             return Message(message_id=len(self.requests), date=datetime.now(UTC), chat=chat).as_(bot)
         if isinstance(method, GetMe):

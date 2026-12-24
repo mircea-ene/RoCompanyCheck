@@ -161,6 +161,14 @@ def _start_message(lang: Lang) -> tuple[str, InlineKeyboardMarkup]:
 async def _edit(
     bot: Bot, message: MaybeInaccessibleMessageUnion, text: str, keyboard: InlineKeyboardMarkup | None = None
 ) -> None:
+    if isinstance(text, messages.Rich):
+        await bot.edit_message_text(
+            rich_message=text.content(),
+            chat_id=message.chat.id,
+            message_id=message.message_id,
+            reply_markup=keyboard,
+        )
+        return
     await bot.edit_message_text(
         text,
         chat_id=message.chat.id,
@@ -452,7 +460,7 @@ class _Handlers:
                 section = opened.section or button.section
                 report = await load_latest(self.deps.pool, cui, lang) if section else None
                 if report:
-                    text = "\n".join(views.view(report, section, lang))
+                    text = messages.split(views.view(report, section, lang))[0]
                     await _edit(bot, message, text, await self._keyboard(user_id, report, lang, section))
                     return
                 watched = await db.is_watched(self.deps.pool, user_id, cui)

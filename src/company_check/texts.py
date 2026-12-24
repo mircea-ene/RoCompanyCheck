@@ -1,7 +1,6 @@
 """User-facing texts in Romanian and English, and the helpers that fit values into them."""
 
 import unicodedata
-from collections.abc import Sequence
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal, NamedTuple
@@ -102,9 +101,6 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "severity.serious": "serious",
         "severity.warning": "warning",
         "severity.info": "note",
-        "amount.thousand": "thousand",
-        "amount.million": "m",
-        "amount.billion": "bn",
         "yes": "yes",
         "no": "no",
         "fact.name": "Name",
@@ -228,7 +224,6 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "chat.partial": "Checked only in part: there may be more.",
         "chat.no_proof": "A lawsuit does not prove a debt.",
         "chat.same_name": "Different people with the same name are counted together.",
-        "chat.exact": "The exact amounts are in the PDF.",
         "chat.pdf_rest": "The rest is in the PDF.",
         "chat.pdf_all": "The PDF has all of them.",
         "chat.pdf_first": "The PDF has the first {count}.",
@@ -238,6 +233,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "finances.results": "Results",
         "finances.owns": "What it owns",
         "finances.financed": "How it is financed",
+        "finances.other": "Ratios and staff",
+        "finances.unit": "Amounts in lei",
         "finances.net_revenue": "Revenue",
         "finances.total_income": "Total income",
         "finances.total_expenses": "Total expenses",
@@ -445,9 +442,6 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "severity.serious": "grav",
         "severity.warning": "atenție",
         "severity.info": "notă",
-        "amount.thousand": "mii",
-        "amount.million": "mil.",
-        "amount.billion": "mld.",
         "yes": "da",
         "no": "nu",
         "fact.name": "Denumire",
@@ -574,7 +568,6 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "chat.partial": "Verificate doar parțial: pot fi mai multe.",
         "chat.no_proof": "Un proces nu dovedește o datorie.",
         "chat.same_name": "Persoanele diferite cu același nume sunt numărate împreună.",
-        "chat.exact": "Sumele exacte sunt în PDF.",
         "chat.pdf_rest": "Restul este în PDF.",
         "chat.pdf_all": "PDF-ul le are pe toate.",
         "chat.pdf_first": "PDF-ul are primele {count}.",
@@ -584,6 +577,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "finances.results": "Rezultate",
         "finances.owns": "Ce deține",
         "finances.financed": "Cum se finanțează",
+        "finances.other": "Indicatori și personal",
+        "finances.unit": "Sume în lei",
         "finances.net_revenue": "Cifra de afaceri",
         "finances.total_income": "Venituri totale",
         "finances.total_expenses": "Cheltuieli totale",
@@ -791,77 +786,13 @@ def format_amount(amount: int, lang: Lang) -> str:
     return localized(f"{amount:,}", lang)
 
 
-def _in_unit(size: Decimal) -> tuple[Decimal, int, str]:
-    """An amount rounded to thousands, millions or billions, with the exponent of the unit and its word."""
-    for unit in ((3, "thousand"), (6, "million"), (9, "billion")):
-        scaled = size.scaleb(-unit[0])
-        digits = scaled.quantize(Decimal("0.01") if scaled < Decimal("9.995") else Decimal("0.1"), ROUND_HALF_UP)
-        # What rounds up to a thousand is one of the next unit.
-        if digits < 1000:
-            break
-    return digits, *unit
+def lei(amount: int, lang: Lang) -> str:
+    return f"{signed_amount(amount, lang)} lei"
 
 
-def short_amount(amount: int, lang: Lang) -> str:
-    """An amount in lei, rounded so that it can be read at a glance. Below ten thousand it is exact."""
-    sign, size = "\u2212" if amount < 0 else "", Decimal(abs(amount))
-    unit = ""
-    if size >= 10_000:
-        size, _, word = _in_unit(size)
-        unit = f"{TEXTS[lang][f'amount.{word}']} "
-    text = f"{size:,f}"
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return f"{sign}{localized(text, lang)} {unit}lei"
-
-
-class AmountRow(NamedTuple):
-    """Amounts in one unit, which they do not repeat."""
-
-    texts: list[str | None]
-    unit: str
-    rounded: bool
-
-
-def amount_row(amounts: Sequence[int | None], lang: Lang) -> AmountRow:
-    """Amounts to compare: in the unit that fits the largest, or exact if that is below a hundred thousand."""
-    largest = max((abs(amount) for amount in amounts if amount is not None), default=0)
-    if largest < 100_000:
-        texts = [None if amount is None else _signed(format_amount(abs(amount), lang), amount) for amount in amounts]
-        return AmountRow(texts, "lei", False)
-    digits, exponent, word = _in_unit(Decimal(largest))
-    cent, least = Decimal("0.01"), Decimal("0.001")
-    scaled = [None if amount is None else Decimal(abs(amount)).scaleb(-exponent) for amount in amounts]
-    # What is less than one has more decimals beside a large amount, so that it does not look like nothing.
-    shown = [
-        None
-        if size is None
-        else size.quantize(digits if size >= 1 else cent if size >= Decimal("0.1") else least, ROUND_HALF_UP)
-        for size in scaled
-    ]
-    # The decimals that every amount has as zeros are left out.
-    places = max((_places(size) for size in shown if size is not None and size >= 1), default=0)
-    texts: list[str | None] = []
-    for amount, size in zip(amounts, shown, strict=True):
-        if amount is None or size is None:
-            texts.append(None)
-        elif not amount:
-            texts.append("0")
-        elif not size:
-            texts.append(f"{'>' if amount < 0 else '<'}{_signed(localized(str(least), lang), amount)}")
-        else:
-            texts.append(_signed(localized(f"{size:,.{max(places, _places(size))}f}", lang), amount))
-    return AmountRow(texts, f"{TEXTS[lang][f'amount.{word}']} lei", scaled != shown)
-
-
-def _places(size: Decimal) -> int:
-    """How many decimals a number needs."""
-    text = f"{size:f}"
-    return len(text.partition(".")[2].rstrip("0"))
-
-
-def _signed(text: str, amount: int) -> str:
-    return f"\u2212{text}" if amount < 0 else text
+def signed_amount(amount: int, lang: Lang) -> str:
+    """The whole amount, with a minus sign that is as wide as a digit."""
+    return format_amount(amount, lang).replace("-", "\u2212")
 
 
 def percent_change(before: int | None, after: int | None, lang: Lang, limit: int | None = None) -> str | None:

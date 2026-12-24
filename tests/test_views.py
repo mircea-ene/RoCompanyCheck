@@ -104,10 +104,10 @@ def test_the_report_in_romanian_looks_as_agreed():
         "🟠 Pierdere netă\n"
         "\n"
         "📊 <b>2025 față de 2024</b>\n"
-        f"Cifra de afaceri: 8,71 mld. lei · {MINUS}3%\n"
-        "Pierdere netă: 370,7 mil. lei · +94%\n"
-        f"Capitaluri proprii: 2,04 mld. lei · {MINUS}15%\n"
-        "Datorii totale: 2,51 mld. lei · +8%\n"
+        f"Cifra de afaceri: 8.710.000.000 lei · {MINUS}3%\n"
+        "Pierdere netă: 370.653.000 lei · +94%\n"
+        f"Capitaluri proprii: 2.040.000.000 lei · {MINUS}15%\n"
+        "Datorii totale: 2.510.000.000 lei · +8%\n"
         "\n"
         "⚖️ <b>Dosare:</b> 7 (după nume, din 23.12.2023)\n"
         "Împotriva companiei: 73 · Pornite de companie: 115\n"
@@ -199,9 +199,9 @@ def test_the_percentages_are_escaped():
 
 
 def test_years_are_compared_only_if_they_follow_each_other():
-    assert key_figures({2023: YEAR, 2025: YEAR})[:2] == ["📊 Balance sheet for 2025", "Revenue: 1 m lei"]
-    assert key_figures({2025: YEAR}, "ro")[:2] == ["📊 Bilanțul din 2025", "Cifra de afaceri: 1 mil. lei"]
-    assert key_figures({2024: YEAR, 2025: YEAR})[:2] == ["📊 2025 compared with 2024", "Revenue: 1 m lei · 0%"]
+    assert key_figures({2023: YEAR, 2025: YEAR})[:2] == ["📊 Balance sheet for 2025", "Revenue: 1,000,000 lei"]
+    assert key_figures({2025: YEAR}, "ro")[:2] == ["📊 Bilanțul din 2025", "Cifra de afaceri: 1.000.000 lei"]
+    assert key_figures({2024: YEAR, 2025: YEAR})[:2] == ["📊 2025 compared with 2024", "Revenue: 1,000,000 lei · 0%"]
     # With nothing to compare, the title does not promise it.
     assert key_figures({2024: {"employees": 3}, 2025: YEAR})[0] == "📊 Balance sheet for 2025"
 
@@ -252,7 +252,7 @@ def partly(years: dict[int, dict]) -> SourceResult:
 def test_older_figures_do_not_pass_for_the_newest(years, english, romanian):
     for lang, said in (("en", english), ("ro", romanian)):
         report = make(partly(dict.fromkeys(years, YEAR)), lang=lang)
-        assert f"⚠️ {said}\n" in read(report, "finances", lang)
+        assert f"<br>⚠️ {said}</p>" in raw(report, "finances", lang)
         (block,) = [part for part in read(report, "brief", lang).split("\n\n") if part.startswith("📊")]
         assert block.endswith(f"\n⚠️ {said}")
 
@@ -271,20 +271,27 @@ def test_an_older_year_that_failed_is_said_only_in_the_finances():
 def test_the_change_of_the_revenue_does_not_contradict_its_flag():
     falling = {2024: YEAR | {"net_revenue": 1_000_000}, 2025: YEAR | {"net_revenue": 696_000}}
     text = read(make(financials(falling), lang="ro"), "brief", "ro")
-    assert "scăzut cu peste 30%" in text and f"696 mii lei · {MINUS}30,4%\n" in text
+    assert "scăzut cu peste 30%" in text and f"696.000 lei · {MINUS}30,4%\n" in text
 
 
 # --- Finances ---
 
 
-def rows(years: dict[int, dict], lang="en") -> dict[str, str]:
-    """The rows of the finances by label."""
-    text = read(make(financials(years)), "finances", lang).replace("\u00a0", " ")
-    figures = text.split("\n\n🏛")[0].split("\n\n", 1)[1]
-    return dict(line.split(": ", 1) for line in figures.splitlines() if ": " in line)
+def table(years: dict[int, dict], lang="en") -> list[list[str]]:
+    """The cells of the table of the finances as the reader sees them, row by row."""
+    text = raw(make(financials(years), lang=lang), "finances", lang)
+    return [
+        [shown(cell) for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", line)]
+        for line in re.findall(r"<tr>(.*?)</tr>", text)
+    ]
 
 
-def row(key: str, *values: int | None, lang="en") -> str | None:
+def rows(years: dict[int, dict], lang="en") -> dict[str, tuple[str, ...]]:
+    """The rows with figures by label."""
+    return {label: tuple(cells) for label, *cells in table(years, lang)[1:] if cells}
+
+
+def row(key: str, *values: int | None, lang="en") -> tuple[str, ...] | None:
     """What the row says for these values in the years up to 2025."""
     label = TEXTS[lang][f"finances.{key}"]
     first = 2026 - len(values)
@@ -313,91 +320,88 @@ LARGE[2024] = LARGE[2023] | {"net_revenue": 8_990_000_000, "net_profit": 0, "net
 LARGE[2025] = LARGE[2024] | {"net_revenue": 8_710_000_000, "net_loss": 370_653_210, "employees": 2889}
 
 
-def test_the_finances_in_english_look_as_agreed():
-    text = raw(make(financials(LARGE)), "finances").replace("\u00a0", " ")
-    assert (
-        "📊 <b>Finances</b>\n"
-        "2023 → 2024 → <b>2025</b>\n"
-        "\n"
-        "<b>Results</b>\n"
-        "Revenue: 7.72 → 8.99 → <b>8.71 bn lei</b>\n"
-        "Total income: 7.82 → 7.82 → <b>7.82 bn lei</b>\n"
-        "Total expenses: 7.68 → 7.68 → <b>7.68 bn lei</b>\n"
-        f"Net result: 119.1 → {MINUS}191.5 → <b>{MINUS}370.7 m lei</b>\n"
-        "\n"
-        "<b>What it owns</b>\n"
-        "Fixed assets: 1.9 → 1.9 → <b>1.9 bn lei</b>\n"
-        "Current assets: 2 → 2 → <b>2 bn lei</b>\n"
-        "• Stock: 1.2 → 1.2 → <b>1.2 bn lei</b>\n"
-        "• Receivables: 800 → 800 → <b>800 m lei</b>\n"
-        "• Cash and bank: 94 → 94 → <b>94 m lei</b>\n"
-        "\n"
-        "<b>How it is financed</b>\n"
-        "Equity: 1.8 → 1.8 → <b>1.8 bn lei</b>\n"
-        "Debt: 2.16 → 2.16 → <b>2.16 bn lei</b>\n"
-        "Debt / equity: 1.20x → 1.20x → <b>1.20x</b>\n"
-        "Current assets / debt: 0.93x → 0.93x → <b>0.93x</b>\n"
-        "\n"
-        "Employees (average): 3,231 → 3,231 → <b>2,889</b>\n"
-        "\n"
-        "The exact amounts are in the PDF.\n"
-        "\n"
-        "🏛 <b>"
-    ) in text
+def test_the_finances_are_a_table_with_whole_amounts():
+    assert table(LARGE) == [
+        ["Amounts in lei", "2023", "2024", "2025"],
+        ["Results"],
+        ["Revenue", "7,720,000,000", "8,990,000,000", "8,710,000,000"],
+        ["Total income", "7,820,000,000", "7,820,000,000", "7,820,000,000"],
+        ["Total expenses", "7,680,000,000", "7,680,000,000", "7,680,000,000"],
+        ["Net result", "119,100,000", f"{MINUS}191,500,000", f"{MINUS}370,653,210"],
+        ["What it owns"],
+        ["Fixed assets", "1,900,000,000", "1,900,000,000", "1,900,000,000"],
+        ["Current assets", "2,000,000,000", "2,000,000,000", "2,000,000,000"],
+        ["• Stock", "1,200,000,000", "1,200,000,000", "1,200,000,000"],
+        ["• Receivables", "800,000,000", "800,000,000", "800,000,000"],
+        ["• Cash and bank", "94,000,000", "94,000,000", "94,000,000"],
+        ["How it is financed"],
+        ["Equity", "1,800,000,000", "1,800,000,000", "1,800,000,000"],
+        ["Debt", "2,160,000,000", "2,160,000,000", "2,160,000,000"],
+        ["Ratios and staff"],
+        ["Debt / equity", "1.20x", "1.20x", "1.20x"],
+        ["Current assets / debt", "0.93x", "0.93x", "0.93x"],
+        ["Employees (average)", "3,231", "3,231", "2,889"],
+    ]
 
 
-def test_the_finances_of_one_year_in_romanian_have_no_arrows():
-    text = raw(make(financials({2025: LARGE[2025]})), "finances", "ro").replace("\u00a0", " ")
-    assert "→" not in text
-    assert "📊 <b>Finanțe</b>\n<b>2025</b>\n\n<b>Rezultate</b>\nCifra de afaceri: <b>8,71 mld. lei</b>\n" in text
-    assert f"Rezultat net: <b>{MINUS}370,7 mil. lei</b>\n\n<b>Ce deține</b>\n" in text
-    assert "• Casa și conturi la bănci: <b>94 mil. lei</b>\n\n<b>Cum se finanțează</b>\n" in text
-    assert "Datorii / capitaluri proprii: <b>1,20x</b>\n" in text
-    assert "Salariați (număr mediu): <b>2.889</b>\n" in text
+def test_the_finances_of_one_year_in_romanian():
+    found = table({2025: LARGE[2025]}, "ro")
+    assert found[:3] == [["Sume în lei", "2025"], ["Rezultate"], ["Cifra de afaceri", "8.710.000.000"]]
+    assert ["Rezultat net", f"{MINUS}370.653.210"] in found and ["Salariați (număr mediu)", "2.889"] in found
+    assert ["Datorii / capitaluri proprii", "1,20x"] in found
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_message_with_the_table_is_what_telegram_reads(lang):
+    """Only tags of rich messages, each closed, and every row as wide as the table."""
+    text = raw(make(financials(LARGE), name=HOSTILE, lang=lang), "finances", lang)
+    assert isinstance(text, messages.Rich)
+    opened = []
+    for closing, tag in re.findall(r"<(/?)([a-z]+)[^>]*>", text):
+        assert tag in {"p", "br", "b", "i", "a", "code", "table", "tr", "th", "td"}
+        if closing:
+            assert opened.pop() == tag
+        elif tag != "br":
+            opened.append(tag)
+    assert not opened
+    for line in re.findall(r"<tr>(.*?)</tr>", text):
+        cells = re.findall(r"<t[dh]([^>]*)>", line)
+        assert sum(int((re.findall(r'colspan="(\d+)"', cell) or [1])[0]) for cell in cells) == 4
+    # The newest year stands out.
+    assert re.search(r"<td align=\"right\">[^<]+</td><td align=\"right\"><b>[^<]+</b></td></tr>", text)
+    said = shown(text)
+    assert TEXTS[lang]["tax.note"] in said and TEXTS[lang]["report.disclaimer"] in said and "source.example" in said
 
 
 @pytest.mark.parametrize(
     ("values", "expected"),
     [
-        # A small company has its exact amounts.
-        ((8_020, 12_100), "8,020 → 12,100 lei"),
-        ((99_999, -5), f"99,999 → {MINUS}5 lei"),
-        ((8_020, 100_000), "8 → 100 thousand lei"),
-        ((8_020, 100_450), "8.0 → 100.5 thousand lei"),
-        # One unit for the row, by the largest value whatever its sign.
-        ((950_000, 1_200_000), "0.95 → 1.2 m lei"),
-        ((-1_200_000_000, 950_000_000), f"{MINUS}1.2 → 0.95 bn lei"),
-        ((500_000, 999_960), "0.5 → 1 m lei"),
-        # What is small beside the largest does not become nothing.
-        ((400_000, 370_000_000), "0.4 → 370 m lei"),
-        ((40_000, 370_653_210), "0.04 → 370.7 m lei"),
-        ((94_400_000, 1_200_000_000), "0.094 → 1.2 bn lei"),
-        ((-4_000, 370_653_210), f"{MINUS}0.004 → 370.7 m lei"),
-        ((400, 370_653_210), "<0.001 → 370.7 m lei"),
-        ((-400, 370_653_210), f">{MINUS}0.001 → 370.7 m lei"),
-        ((0, 370_653_210), "0 → 370.7 m lei"),
-        # A year without a value, also as the last one: the unit stays with a number.
-        ((5_000, None, 7_000), "5,000 → – → 7,000 lei"),
-        ((5_000, 6_000, None), "5,000 → 6,000 lei → –"),
-        ((None, 0, 5), "– → 0 → 5 lei"),
+        ((8_020, 12_100), ("8,020", "12,100")),
+        ((99_999, -5), ("99,999", f"{MINUS}5")),
+        ((400, 370_653_210), ("400", "370,653,210")),
+        ((-1_200_000_000, 950_000_001), (f"{MINUS}1,200,000,000", "950,000,001")),
+        ((0, 370_653_210), ("0", "370,653,210")),
+        # A year without a value.
+        ((5_000, None, 7_000), ("5,000", "–", "7,000")),
+        ((5_000, 6_000, None), ("5,000", "6,000", "–")),
         # Nothing to say.
         ((0, 0, None), None),
         ((None, None), None),
     ],
 )
-def test_a_row_has_one_unit_and_hides_no_small_value(values, expected):
+def test_a_row_has_whole_amounts(values, expected):
     assert row("total_equity", *values) == expected
 
 
 @pytest.mark.parametrize(
     ("years", "expected"),
     [
-        (({"net_profit": 9, "net_loss": 0}, {"net_profit": 0, "net_loss": 5}), f"9 → {MINUS}5 lei"),
-        (({"net_loss": 9}, {"net_profit": 5}), f"{MINUS}9 → 5 lei"),
-        (({"net_profit": 9, "net_loss": 0}, {"net_profit": 0, "net_loss": 0}), "9 → 0 lei"),
+        (({"net_profit": 9, "net_loss": 0}, {"net_profit": 0, "net_loss": 5}), ("9", f"{MINUS}5")),
+        (({"net_loss": 9}, {"net_profit": 5}), (f"{MINUS}9", "5")),
+        (({"net_profit": 9, "net_loss": 0}, {"net_profit": 0, "net_loss": 0}), ("9", "0")),
         # Without a loss of zero, a profit of zero does not say what happened.
-        (({"net_profit": 9}, {"net_profit": 0}), "9 lei → –"),
-        (({"net_profit": 0, "net_loss": 0}, {"cash": 5}), "0 lei → –"),
+        (({"net_profit": 9}, {"net_profit": 0}), ("9", "–")),
+        (({"net_profit": 0, "net_loss": 0}, {"cash": 5}), ("0", "–")),
         (({"net_profit": 0}, {"net_loss": 0}), None),
     ],
 )
@@ -408,14 +412,14 @@ def test_profit_and_loss_are_one_row(years, expected):
 @pytest.mark.parametrize(
     ("debt", "equity", "assets", "expected"),
     [
-        ((90, 90), (300, -5), (240, 240), ("0.30x → negative equity", "2.67x → 2.67x")),
-        ((90, 90), (0, 300), (240, 240), ("zero equity → 0.30x", "2.67x → 2.67x")),
+        ((90, 90), (300, -5), (240, 240), (("0.30x", "negative equity"), ("2.67x", "2.67x"))),
+        ((90, 90), (0, 300), (240, 240), (("zero equity", "0.30x"), ("2.67x", "2.67x"))),
         # The same words for all years are said once.
-        ((90, 90), (-3, -5), (240, 240), ("negative equity", "2.67x → 2.67x")),
-        ((0, 90), (300, 300), (240, 240), ("0.00x → 0.30x", "no debt → 2.67x")),
-        ((0, 0), (300, 300), (240, 240), (None, "no debt")),
-        ((90, None), (300, 300), (240, 240), ("0.30x → –", "2.67x → –")),
-        ((1, 90), (9_000, 300), (240, 240), ("<0.01x → 0.30x", "240.00x → 2.67x")),
+        ((90, 90), (-3, -5), (240, 240), (("negative equity",), ("2.67x", "2.67x"))),
+        ((0, 90), (300, 300), (240, 240), (("0.00x", "0.30x"), ("no debt", "2.67x"))),
+        ((0, 0), (300, 300), (240, 240), (None, ("no debt",))),
+        ((90, None), (300, 300), (240, 240), (("0.30x", "–"), ("2.67x", "–"))),
+        ((1, 90), (9_000, 300), (240, 240), (("<0.01x", "0.30x"), ("240.00x", "2.67x"))),
         ((90, 90), (None, None), (None, None), (None, None)),
     ],
 )
@@ -437,13 +441,13 @@ def test_no_revenue_and_no_result_are_said():
     zeros = dict.fromkeys(YEAR, 0)
     found = rows({2023: zeros, 2024: zeros, 2025: zeros})
     assert found == {
-        "Revenue": "0 → 0 → 0 lei",
-        "Net result": "0 → 0 → 0 lei",
-        "Debt / equity": "zero equity",
-        "Current assets / debt": "no debt",
+        "Revenue": ("0", "0", "0"),
+        "Net result": ("0", "0", "0"),
+        "Debt / equity": ("zero equity",),
+        "Current assets / debt": ("no debt",),
     }
-    assert rows({2025: zeros}, "ro")["Cifra de afaceri"] == "0 lei"
-    assert rows({2024: {"net_revenue": 0}, 2025: {"cash": 5}})["Revenue"] == "0 lei → –"
+    assert rows({2025: zeros}, "ro")["Cifra de afaceri"] == ("0",)
+    assert rows({2024: {"net_revenue": 0}, 2025: {"cash": 5}})["Revenue"] == ("0", "–")
     # What is not known is not said to be zero.
     assert not {"Revenue", "Net result"} & set(rows({2025: {"cash": 5}}))
 
@@ -452,38 +456,21 @@ def test_groups_and_details_without_figures_are_left_out():
     text = read(make(financials({2025: {"cash": 500, "total_income": 0}})), "finances")
     assert "Results" not in text and "financed" not in text and "Employees" not in text and "Revenue" not in text
     # A detail is only marked as one under what it is a part of.
-    assert "What it owns\nCash and bank: 500\u00a0lei\n" in text
+    assert table({2025: {"cash": 500}}) == [["Amounts in lei", "2025"], ["What it owns"], ["Cash and bank", "500"]]
 
 
 @pytest.mark.parametrize(("lang", "said"), [("en", "All the figures are zero."), ("ro", "Toate cifrele sunt zero.")])
 def test_nothing_but_zeros_and_neither_revenue_nor_result(lang, said):
     zeros = {"total_equity": 0, "cash": 0}
     text = read(make(financials({2024: zeros, 2025: zeros})), "finances", lang)
-    assert f"2024\u00a0→ 2025\n\n{said}\n\n🏛" in text
-
-
-@pytest.mark.parametrize("lang", ["ro", "en"])
-def test_the_pdf_is_mentioned_only_if_something_was_rounded(lang):
-    said = TEXTS[lang]["chat.exact"]
-    for value, rounded in ((99_999, False), (100_000, False), (100_010, True), (1_500_000, False), (1_234_567, True)):
-        assert (said in read(make(financials({2025: {"cash": value}})), "finances", lang)) == rounded
-    # Only one of the values.
-    assert said in read(make(financials({2024: {"cash": 1}, 2025: {"cash": 2_000_000}})), "finances", lang)
-
-
-@pytest.mark.parametrize("lang", ["ro", "en"])
-def test_a_long_row_breaks_only_after_an_arrow(lang):
-    text = read(make(financials(LARGE | {2025: LARGE[2025] | {"total_equity": -5}}), lang=lang), "finances", lang)
-    lines = [line.split(": ", 1)[-1] for line in text.split("🏛")[0].splitlines() if "→" in line]
-    assert len(lines) == 15
-    for line in lines:
-        assert re.fullmatch(r"[^ ]+\u00a0→ [^ ]+\u00a0→ [^ ]+", line), line
+    assert f"\n{said}\n🏛" in text
 
 
 def test_a_year_that_was_not_checked_is_said_and_not_shown():
-    text = read(make(partly({2023: YEAR, 2025: YEAR})), "finances").replace("\u00a0", " ")
-    assert "2023 → 2025\n⚠️ The balance sheet for 2024 could not be checked.\n\nResults\n" in text
-    assert "Revenue: 1 → 1 m lei\n" in text and "–" not in text
+    text = raw(make(partly({2023: YEAR, 2025: YEAR})), "finances")
+    assert "<br>⚠️ The balance sheet for 2024 could not be checked.</p>\n<table" in text and "–" not in text
+    found = table({2023: YEAR, 2025: YEAR})
+    assert found[0] == ["Amounts in lei", "2023", "2025"] and ["Revenue", "1,000,000", "1,000,000"] in found
 
 
 @pytest.mark.parametrize("lang", ["ro", "en"])
@@ -506,7 +493,7 @@ def test_a_source_is_given_once_with_a_link_for_each_year():
 
     for section in ("finances", "sources"):
         (line,) = [line for line in raw(report, section).splitlines() if "source.example/2025" in line]
-        assert line == (
+        assert line.removeprefix("<p>").removesuffix("</p>") == (
             '🔗 source.example: <a href="https://source.example/2024">2024</a> · '
             '<a href="https://source.example/2025">2025</a> · retrieved 23 December 2026'
         )
@@ -806,6 +793,10 @@ REPORTS = {
 @pytest.mark.parametrize("kind", REPORTS)
 def test_every_section_has_the_company_the_date_and_the_disclaimer(kind, section, lang):
     text = raw(make(**REPORTS[kind], lang=lang), section, lang)
+    if isinstance(text, messages.Rich):
+        # Its paragraphs are what blank lines are in the others.
+        assert text.startswith("<p>") and text.endswith("</p>")
+        text = text.replace("</p>\n<p>", "\n\n").replace("<br>", "\n")[3:-4]
     assert text.startswith("🏢 <b>EXEMPLU SRL</b>\nCUI <code>14399840</code> · ")
     assert text.endswith(f"{TEXTS[lang]['report.disclaimer']}</i>")
     assert ("23.12.2026" if lang == "ro" else "23 December 2026") in text.splitlines()[-1]

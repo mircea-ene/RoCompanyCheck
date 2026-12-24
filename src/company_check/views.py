@@ -23,6 +23,7 @@ from company_check.details import (
 from company_check.messages import (
     MESSAGE_LIMIT,
     SECTIONS,
+    Rich,
     closing_line,
     code,
     heading,
@@ -45,14 +46,13 @@ from company_check.presentation import (
     status_text,
 )
 from company_check.rules import checked_balance_years
-from company_check.texts import TEXTS, Lang, amount_row, format_amount, format_date, percent_change, short_amount
+from company_check.texts import TEXTS, Lang, format_date, lei, percent_change, signed_amount
 
 _MARKS = {"serious": "🔴", "warning": "🟠", "info": "🔵"}
 # How many parties, and how many categories of cases, a section lists. Fewer if they would not fit.
 _LISTED = (10, 5, 2)
 # The most of a name, a role or a category in a list.
 _ENTRY_LIMIT = 170
-_NO_BREAK = "\u00a0"
 # The rows of the finances that are there even if they are zero in every year.
 _ALWAYS_SHOWN = ("net_revenue", "net_result")
 # The percentage in the title of the flag for a fall of the revenue.
@@ -64,11 +64,13 @@ def view(report: Report, section: str, lang: Lang) -> list[str]:
     results = {result.source: result for result in report.results}
     if section == "brief":
         return _brief(report, results, lang)
+    if section == "finances" and balance(results["anaf_financials"], lang).years:
+        return [_finances_table(report, results["anaf_financials"], lang)]
     body = []
     for most in _LISTED:
         match section:
             case "finances":
-                body = _finances(report, results["anaf_financials"], lang)
+                body = _finances(results["anaf_financials"], lang)
             case "courts":
                 body = _courts(results["courts"], lang, most)
             case "suing":
@@ -169,7 +171,7 @@ def _key_figures(report: Report, result: SourceResult, lang: Lang) -> list[str]:
             change = texts["key.loss_before" if key == "net_profit" else "key.profit_before"].format(year=year - 1)
         compared |= change is not None
         change = f" · {html.escape(change, quote=False)}" if change else ""
-        lines.append(f"{label}: {short_amount(now[key], lang)}{change}")
+        lines.append(f"{label}: {lei(now[key], lang)}{change}")
     title = texts["key.compared" if compared else "key.year"].format(year=year, before=year - 1)
     return [heading("📊", title), *lines, *_unchecked_years(report, result, lang, after=year)]
 
@@ -264,21 +266,6 @@ def _court_origin(result: SourceResult, lang: Lang) -> list[str]:
     return [" ".join(source_notes("courts", lang)), *_origin(pages(result), lang)]
 
 
-def _across(texts: Sequence[str | None], unit: str = "") -> str:
-    """A row's values from the oldest year to the newest, which is bold. The unit is with the last one there is.
-
-    A line can break only after an arrow.
-    """
-    last = max((number for number, text in enumerate(texts) if text), default=0)
-    cells = []
-    for number, text in enumerate(texts):
-        cell = text or "–"
-        if unit and number == last:
-            cell = f"{cell} {unit}"
-        cells.append(html.escape(cell.replace(" ", _NO_BREAK), quote=False))
-    return f"{_NO_BREAK}→ ".join([*cells[:-1], f"<b>{cells[-1]}</b>"])
-
-
 def _net_results(result: SourceResult) -> dict[int, int]:
     """The profit of each year, negative for a loss."""
     found: dict[int, dict[str, int]] = {}
@@ -293,26 +280,30 @@ def _net_results(result: SourceResult) -> dict[int, int]:
     }
 
 
-def _figures(result: SourceResult, lang: Lang) -> tuple[list[str], bool]:
-    """The rows of the balance sheets under their titles, and whether an amount in them is rounded."""
+def _row(label: str, cells: Sequence[str | None], indent: bool = False) -> str:
+    """A row of the table. The newest year is bold, and the same words for every year are said once."""
+    texts = [html.escape(cell or "–", quote=False) for cell in cells]
+    if len(texts) > 1 and len(set(texts)) == 1 and texts[0][0].isalpha():
+        values = f'<td colspan="{len(texts)}" align="right"><b>{texts[0]}</b></td>'
+    else:
+        texts[-1] = f"<b>{texts[-1]}</b>"
+        values = "".join(f'<td align="right">{text}</td>' for text in texts)
+    return f"<tr><td>{'• ' if indent else ''}{html.escape(label, quote=False)}</td>{values}</tr>"
+
+
+def _figures(result: SourceResult, lang: Lang) -> str:
+    """The balance sheets as a table, with a column for each year."""
     texts = TEXTS[lang]
     values = {**figures_by_year(result), "net_result": _net_results(result)}
     sheets = balance(result, lang)
-    any_rounded = False
 
     def row(key: str, indent: bool = False) -> list[str]:
-        nonlocal any_rounded
         amounts = [values.get(key, {}).get(year) for year in sheets.years]
         # No revenue and no result are worth knowing. Of the rest, what is zero in every year only takes room.
         if not any(amounts) and (key not in _ALWAYS_SHOWN or all(amount is None for amount in amounts)):
             return []
-        if key == "employees":
-            across = _across([None if amount is None else format_amount(amount, lang) for amount in amounts])
-        else:
-            shown, unit, rounded = amount_row(amounts, lang)
-            any_rounded |= rounded
-            across = _across(shown, unit)
-        return [f"{'• ' if indent else ''}{texts[f'finances.{key}']}: {across}"]
+        cells = [None if amount is None else signed_amount(amount, lang) for amount in amounts]
+        return [_row(texts[f"finances.{key}"], cells, indent)]
 
     part = bool(row("current_assets"))
     # The chat has room for a word where the PDF has a sentence.
@@ -321,10 +312,8 @@ def _figures(result: SourceResult, lang: Lang) -> tuple[list[str], bool]:
     by_label = dict(sheets.ratios)
     for key in ("debt_to_equity", "assets_to_debt"):
         shown = [words.get(text, text) if text else None for text in by_label.get(texts[f"ratio.{key}"], [])]
-        if len(set(shown)) == 1 and shown[0] in words.values():
-            shown = shown[:1]
         if any(text and text.strip("0.,x") for text in shown):
-            ratios.append(f"{texts[f'finances.{key}']}: {_across(shown)}")
+            ratios.append(_row(texts[f"finances.{key}"], shown))
     groups = {
         "results": [*row("net_revenue"), *row("total_income"), *row("total_expenses"), *row("net_result")],
         "owns": [
@@ -335,38 +324,53 @@ def _figures(result: SourceResult, lang: Lang) -> tuple[list[str], bool]:
             *row("cash", part),
         ],
         "financed": [*row("total_equity"), *row("total_debt")],
+        "other": [*ratios, *row("employees")],
     }
-    employees = row("employees")
-    if not employees and not any(groups.values()):
-        return ["", texts["finances.zeros"]], False
-    groups["financed"] += ratios
-    lines = []
+    if not any(groups[title] for title in ("results", "owns", "financed")) and not row("employees"):
+        return f"<p>{texts['finances.zeros']}</p>"
+    years = "".join(f'<th align="right">{year}</th>' for year in sheets.years)
+    lines = [f'<tr><th align="left">{texts["finances.unit"]}</th>{years}</tr>']
     for title, found in groups.items():
         if found:
-            lines += ["", f"<b>{texts[f'finances.{title}']}</b>", *found]
-    if employees:
-        lines += ["", *employees]
-    return lines, any_rounded
+            span = len(sheets.years) + 1
+            lines += [f'<tr><th colspan="{span}" align="left">{texts[f"finances.{title}"]}</th></tr>', *found]
+    return f"<table bordered striped compact>\n{'\n'.join(lines)}\n</table>"
 
 
-def _finances(report: Report, result: SourceResult, lang: Lang) -> list[str]:
-    texts = TEXTS[lang]
-    years = balance(result, lang).years
-    if years:
-        figures, rounded = _figures(result, lang)
-        exact = ["", texts["chat.exact"]] if rounded else []
-        figures = [_across([str(year) for year in years]), *_unchecked_years(report, result, lang), *figures, *exact]
-    else:
-        figures = [_source_line(result, lang)]
+def _taxes(lang: Lang) -> list[str]:
     tax_link = f'<a href="{TAX_DEBTS_URL}">{TAX_DEBTS_URL.removeprefix("https://www.").rstrip("/")}</a>'
+    return [heading("🏛", TEXTS[lang]["details.taxes"]), TEXTS[lang]["tax.note"], tax_link]
+
+
+def _finances_table(report: Report, result: SourceResult, lang: Lang) -> Rich:
+    """The whole message, because a table can only be in a rich one."""
+
+    def paragraph(lines: Sequence[str]) -> str:
+        return f"<p>{'<br>'.join(lines)}</p>"
+
+    return Rich(
+        "\n".join(
+            [
+                paragraph(report_company_lines(report)),
+                paragraph([heading("📊", TEXTS[lang]["section.finances"]), *_unchecked_years(report, result, lang)]),
+                _figures(result, lang),
+                paragraph(_taxes(lang)),
+                paragraph(_origin(pages(result), lang)),
+                paragraph([closing_line(report, lang)]),
+            ]
+        )
+    )
+
+
+def _finances(result: SourceResult, lang: Lang) -> list[str]:
+    """The section when there is no balance sheet to show."""
+    origin = _origin(pages(result), lang)
     return [
-        heading("📊", texts["section.finances"]),
-        *figures,
+        heading("📊", TEXTS[lang]["section.finances"]),
+        _source_line(result, lang),
         "",
-        heading("🏛", texts["details.taxes"]),
-        texts["tax.note"],
-        tax_link,
-        *(["", *origin] if (origin := _origin(pages(result), lang)) else []),
+        *_taxes(lang),
+        *(["", *origin] if origin else []),
     ]
 
 

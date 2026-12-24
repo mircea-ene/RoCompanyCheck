@@ -22,6 +22,7 @@ from aiogram.methods import (
     GetUpdates,
     SendDocument,
     SendMessage,
+    SendRichMessage,
     SetMyCommands,
 )
 from aiogram.types import Update
@@ -83,6 +84,15 @@ def tap(user_id, data, language="en", keyboard=None, chat_type="private", messag
     return Update.model_validate({"update_id": next(_ids), "callback_query": query})
 
 
+_SHOWING = (SendMessage, SendRichMessage, EditMessageText)
+
+
+def text_of(request) -> str:
+    """What a request puts into the chat, whether as text or as a rich message."""
+    rich = getattr(request, "rich_message", None)
+    return rich.html if rich else request.text
+
+
 class Chat:
     """The bot, fed with updates."""
 
@@ -107,7 +117,7 @@ class Chat:
         return await self.feed(tap(user_id, data, **options))
 
     def texts(self) -> list[str]:
-        return [r.text for r in self.session.requests if isinstance(r, (SendMessage, EditMessageText))]
+        return [text_of(r) for r in self.session.requests if isinstance(r, _SHOWING)]
 
     def buttons(self) -> list[str]:
         return [
@@ -150,7 +160,7 @@ def stamped(chat, action) -> str:
 
 def assert_no_previews(requests):
     for request in requests:
-        if isinstance(request, (SendMessage, EditMessageText)):
+        if isinstance(request, (SendMessage, EditMessageText)) and request.text:
             assert request.link_preview_options.is_disabled, request
             assert request.parse_mode == "HTML", request
 
@@ -645,7 +655,7 @@ async def test_the_buttons_of_earlier_messages_and_of_alerts(chat, action, title
 
     # The report opens in a new message, because the alert is to stay.
     (request,) = chat.session.of(SendMessage if action == "report" else EditMessageText)
-    assert title in request.text and len(chat.texts()) == 1
+    assert title in text_of(request) and len(chat.texts()) == 1
     assert_no_previews(chat.session.requests)
 
 
@@ -663,8 +673,8 @@ SHOWN = 77
 
 def state(chat) -> tuple[str, str]:
     """The section that the message shows, by its text, and the one its buttons mark as open."""
-    request = [r for r in chat.session.requests if isinstance(r, (SendMessage, EditMessageText))][-1]
-    (text,) = [name for name, title in {"brief": "📝 <b>Summary</b>", **SECTIONS}.items() if title in request.text]
+    request = [r for r in chat.session.requests if isinstance(r, _SHOWING)][-1]
+    (text,) = [name for name, title in {"brief": "📝 <b>Summary</b>", **SECTIONS}.items() if title in text_of(request)]
     labels = {f"▾ {TEXTS['en'][f'button.{section}']}": section for section in SECTIONS}
     marked = [labels[b.text] for row in request.reply_markup.inline_keyboard for b in row if b.text in labels]
     return text, *(marked or ["brief"])
@@ -684,9 +694,9 @@ async def test_a_section_opens_and_closes_in_the_same_message(chat, sources, cap
 
     answer, edit = chat.session.requests
     assert isinstance(answer, AnswerCallbackQuery) and isinstance(edit, EditMessageText)
-    assert edit.message_id == SHOWN and "🏢 <b>EXEMPLU SRL</b>" in edit.text
+    assert edit.message_id == SHOWN and "🏢 <b>EXEMPLU SRL</b>" in text_of(edit)
     assert state(chat) == (section, section)
-    assert (SUING_PERSON in edit.text) == (section == "suing")
+    assert (SUING_PERSON in text_of(edit)) == (section == "suing")
     # A tap on the open section closes it, and so does "Back".
     closing = f"open:{CUI}:en:brief"
     assert chat.buttons().count(closing) == 2 and f"open:{CUI}:en:{section}" not in chat.buttons()
@@ -731,6 +741,21 @@ async def test_a_message_that_cannot_be_edited_is_sent_anew(chat, error):
     assert state(chat) == ("sources", "sources")
 
 
+async def test_a_table_that_cannot_replace_the_message_is_sent_anew(chat):
+    await chat.say(str(CUI))
+    chat.session.fail = lambda method: (
+        TelegramBadRequest(method, "Bad Request: message can't be edited")
+        if isinstance(method, EditMessageText)
+        else None
+    )
+
+    await chat.tap(f"open:{CUI}:en:finances")
+
+    (sent,) = chat.session.of(SendRichMessage)
+    assert "<table" in sent.rich_message.html and sent.rich_message.skip_entity_detection
+    assert state(chat) == ("finances", "finances")
+
+
 async def test_a_tap_without_its_message_is_answered_in_a_new_one(chat):
     await chat.say(str(CUI))
     update = tap(USER, f"open:{CUI}:en:people").model_dump(exclude_none=True, by_alias=True)
@@ -752,7 +777,7 @@ async def test_a_newer_report_is_shown_with_its_date(chat, clock, sources):
     await chat.tap(f"open:{CUI}:en:finances", message_id=SHOWN)
 
     (text,) = chat.texts()
-    assert "7,000\u00a0lei" in text and "Checked on 25 December 2026" in text
+    assert "<b>7,000</b>" in text and "Checked on 25 December 2026" in text
     # The watch button is that of the report now shown.
     assert stamped(chat, "watch") != old.replace(":brief", ":finances")
 
@@ -817,7 +842,7 @@ async def test_two_messages_open_their_sections_independently(chat):
     await chat.tap(watch_data, message_id=1)
 
     edit = chat.session.of(EditMessageText)[0]
-    assert edit.message_id == 1 and SECTIONS["finances"] in edit.text
+    assert edit.message_id == 1 and SECTIONS["finances"] in text_of(edit)
 
 
 @pytest.mark.parametrize("section", ["brief", "suing"])
@@ -1124,7 +1149,7 @@ async def test_the_watch_button_of_a_report_that_is_sent_anew(chat, monkeypatch,
 
     await chat.tap(f"watch:{CUI}:en:1{':finances' if place == 'report' else ''}", message_id=uneditable)
 
-    sent = next(r for r in chat.session.of(SendMessage) if r.reply_markup)
+    sent = next(r for r in chat.session.requests if isinstance(r, (SendMessage, SendRichMessage)) and r.reply_markup)
     number = chat.session.requests.index(sent) + 1
     keyboards = [sent.reply_markup] + [
         r.reply_markup for r in chat.session.of(EditMessageText) if r.message_id == number
