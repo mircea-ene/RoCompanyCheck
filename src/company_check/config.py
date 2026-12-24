@@ -5,13 +5,21 @@ from typing import Annotated
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from company_check.logs import LogFormat
 
-class Settings(BaseSettings):
+
+class LogSettings(BaseSettings):
+    """What is needed first, to log that the other settings are wrong."""
+
     # Errors must not echo input: the values are still unmasked strings when validation fails.
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
     )
 
+    log_format: LogFormat = "text"
+
+
+class Settings(LogSettings):
     telegram_bot_token: SecretStr
 
     # No profile means the default AWS credential chain, such as a server role.

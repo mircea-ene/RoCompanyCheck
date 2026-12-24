@@ -18,6 +18,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from company_check.config import Settings
 from company_check.db import create_pool, init_schema
+from company_check.logs import kind_of
 from company_check.models import Company, Flag, Representatives, Sentence, SourceResult
 from company_check.rules import checked_balance_years, evaluate, facts_by_id
 from company_check.sources import anaf, courts, onrc
@@ -94,7 +95,7 @@ async def _checked[T](source: str, fetch: Awaitable[T], failed: Callable[[Source
     try:
         return await fetch
     except Exception as error:
-        logger.error("%s check failed: %s", source, type(error).__name__)
+        logger.error("%s check failed: %s", source, kind_of(error))
         return failed(SourceResult(source=source, status="failed", facts=[]))
 
 
@@ -139,7 +140,7 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
                 representatives = representatives or Representatives(status="not_imported")
             except Exception as error:
                 # Only the kind of error: its text may quote names. The statuses are good without them.
-                logger.error("the representatives could not be read: %s", type(error).__name__)
+                logger.error("the representatives could not be read: %s", kind_of(error))
                 representatives = Representatives(status="failed")
             return result.model_copy(update={"representatives": representatives})
 

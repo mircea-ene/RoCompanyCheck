@@ -1,6 +1,7 @@
 """Database fixtures. Tests use their own database, never the real one."""
 
 import asyncio
+import logging
 import os
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -106,6 +107,15 @@ async def _prepare_database() -> dict:
     if await _create_if_missing(arguments) != arguments["database"]:
         raise _Refused
     return arguments
+
+
+@pytest.fixture(autouse=True)
+def own_log_handlers():
+    """Take away the handler that a command added, which writes to this test's output."""
+    yield
+    root = logging.getLogger()
+    for handler in [handler for handler in root.handlers if type(handler) is logging.StreamHandler]:
+        root.removeHandler(handler)
 
 
 @pytest.fixture(scope="session")

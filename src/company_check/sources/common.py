@@ -5,6 +5,8 @@ from collections.abc import Awaitable, Callable
 
 import httpx
 
+from company_check.logs import kind_of
+
 _ATTEMPTS = 2
 
 
@@ -39,4 +41,4 @@ def _may_be_temporary(error: httpx.HTTPError) -> bool:
 
 def log_failure(logger: logging.Logger, source: str, error: Exception) -> None:
     """Log only the kind of error: its message could quote the data."""
-    logger.warning("%s fetch failed: %s", source, type(error).__name__)
+    logger.warning("%s fetch failed: %s", source, kind_of(error))

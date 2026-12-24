@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from company_check import db
 from company_check.graph import SOURCES, Deps, Progress, build_graph
+from company_check.logs import kind_of
 from company_check.models import Refusal, Report
 from company_check.texts import Lang
 
@@ -94,7 +95,7 @@ async def _run(
                         try:
                             await on_progress(part["data"])
                         except Exception as error:
-                            logger.warning("the progress callback failed: %s", type(error).__name__)
+                            logger.warning("the progress callback failed: %s", kind_of(error))
                         continue
                     for update in part["data"].values():
                         results = state["results"] + update.get("results", [])
@@ -144,5 +145,5 @@ async def build_report(
             await db.save_report(deps.pool, cui, lang, outcome.model_dump_json(), outcome.created_at)
         except Exception as error:
             # The report is finished: losing the cache entry must not lose it.
-            logger.error("the report could not be saved: %s", type(error).__name__)
+            logger.error("the report could not be saved: %s", kind_of(error))
     return outcome

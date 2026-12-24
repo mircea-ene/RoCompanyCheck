@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from company_check import db, messages
 from company_check.graph import SOURCES, Deps, Progress
+from company_check.logs import kind_of
 from company_check.models import Fact, Flag, Refusal, Report, SourceResult
 from company_check.presentation import BUCHAREST
 from company_check.report import build_report
@@ -482,7 +483,7 @@ async def _tell(
         await db.delete_watches(deps.pool, user_id)
         return
     except Exception as error:
-        logger.warning("a watch of %d could not be told: %s", cui, type(error).__name__)
+        logger.warning("a watch of %d could not be told: %s", cui, kind_of(error))
     waits = isinstance(outcome, Refusal) and outcome.reason == "daily_limit"
     checked_at = None if waits else deps.now()
     await db.mark_checked(deps.pool, user_id, cui, watch["created_at"], checked_at, baseline, gone, memory)
@@ -514,7 +515,7 @@ async def run_watch_cycle(bot: Bot, deps: Deps) -> None:
             try:
                 outcome = await build_report(cui, lang, deps, _no_progress, force=True)
             except Exception as error:
-                logger.error("the watch check of %d failed: %s", cui, type(error).__name__)
+                logger.error("the watch check of %d failed: %s", cui, kind_of(error))
                 outcome = None
             if isinstance(outcome, Refusal) and outcome.reason == "daily_limit":
                 logger.warning("the daily limit is reached: the other watches wait")
@@ -526,7 +527,7 @@ async def run_watch_cycle(bot: Bot, deps: Deps) -> None:
                 await _finishing(_tell(bot, deps, watch, cui, lang, outcome))
             except Exception as error:
                 # The others are still told. This one stays due.
-                logger.error("a watch of %d could not be recorded: %s", cui, type(error).__name__)
+                logger.error("a watch of %d could not be recorded: %s", cui, kind_of(error))
 
 
 async def watch_forever(bot: Bot, deps: Deps) -> None:
@@ -535,5 +536,5 @@ async def watch_forever(bot: Bot, deps: Deps) -> None:
         try:
             await run_watch_cycle(bot, deps)
         except Exception as error:
-            logger.error("the watch cycle failed: %s", type(error).__name__)
+            logger.error("the watch cycle failed: %s", kind_of(error))
         await asyncio.sleep(_TICK_SECONDS)

@@ -5,14 +5,16 @@ import asyncio
 import logging
 
 import httpx
+from pydantic import ValidationError
 
 from company_check.bot import run_bot
-from company_check.config import Settings
+from company_check.config import LogSettings, Settings
 from company_check.cui import InvalidCui, parse_cui
 from company_check.db import SchemaError, create_pool, init_schema
 from company_check.details import TAX_DEBTS_URL, sections
 from company_check.find import InvalidName, find_companies
 from company_check.graph import Progress, bucharest_today, mermaid_document, open_deps
+from company_check.logs import configure, kind_of
 from company_check.models import Report, SourceResult
 from company_check.presentation import (
     dates,
@@ -152,10 +154,11 @@ def main(argv: list[str] | None = None) -> None:
         print(mermaid_document(), end="")
         return
 
-    level = logging.WARNING if args.command in ("check", "find") else logging.INFO
-    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    # It reports every request at INFO, which drowns the bot's own lines.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    try:
+        log_format = LogSettings().log_format
+    except ValidationError:
+        raise SystemExit("LOG_FORMAT must be text or json") from None
+    configure(log_format, logging.WARNING if args.command in ("check", "find") else logging.INFO)
     if args.command == "bot":
         action, run = "bot", run_bot()
     elif args.command == "check":
@@ -179,7 +182,7 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(1) from None
     except Exception as error:
         # Only the kind of error: its message could hold connection details or data.
-        logger.error("%s failed: %s", action, type(error).__name__)
+        logger.error("%s failed: %s", action, kind_of(error))
         raise SystemExit(1) from None
     if succeeded is False:
         raise SystemExit(1)

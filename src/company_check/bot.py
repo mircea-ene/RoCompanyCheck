@@ -41,6 +41,7 @@ from company_check import db, messages, views
 from company_check.cui import InvalidCui, is_meant_as_cui, parse_cui
 from company_check.find import InvalidName, find_companies
 from company_check.graph import Deps, Progress, open_deps
+from company_check.logs import kind_of
 from company_check.messages import Button
 from company_check.models import Report
 from company_check.pdf import render_pdf
@@ -92,7 +93,7 @@ class _Access(BaseMiddleware):
         try:
             chosen = await db.fetch_lang(self.deps.pool, user.id)
         except Exception as error:
-            logger.error("a user's language could not be read: %s", type(error).__name__)
+            logger.error("a user's language could not be read: %s", kind_of(error))
             chosen = None
         return chosen or _telegram_lang(user)
 
@@ -112,7 +113,7 @@ async def _refuse(bot: Bot, event: Update, user: User) -> None:
             lines = [TEXTS[lang]["bot.refused"].format(id=f"<code>{user.id}</code>") for lang in ("ro", "en")]
             await messages.send(bot, asked.chat.id, lines)
     except TelegramAPIError as error:
-        logger.info("a refusal could not be sent: %s", type(error).__name__)
+        logger.info("a refusal could not be sent: %s", kind_of(error))
 
 
 class _Conflicts(BaseRequestMiddleware):
@@ -209,7 +210,7 @@ class _Progress:
             # Progress is not worth waiting for: the check goes on.
             self.paused_until = now + error.retry_after
         except TelegramAPIError as error:
-            logger.info("progress could not be shown: %s", type(error).__name__)
+            logger.info("progress could not be shown: %s", kind_of(error))
 
 
 class _Opened:
@@ -312,7 +313,7 @@ class _Handlers:
                 await asyncio.wait_for(_edit(bot, message, interrupted), _SHUTDOWN_SECONDS)
             raise
         except Exception as error:
-            logger.error("the check of %d failed: %s", cui, type(error).__name__)
+            logger.error("the check of %d failed: %s", cui, kind_of(error))
             lines = [messages.notice(TEXTS[lang]["bot.failed"])]
         await _replace(bot, message, lines, keyboard)
 
@@ -324,7 +325,7 @@ class _Handlers:
 
     async def _failed(self, bot: Bot, user_id: int, lang: Lang, error: Exception) -> None:
         """Say that what was asked for did not happen."""
-        logger.error("a request failed: %s", type(error).__name__)
+        logger.error("a request failed: %s", kind_of(error))
         # If this cannot be sent either, there is nothing more to do.
         with contextlib.suppress(TelegramAPIError):
             await messages.send(bot, user_id, [messages.notice(TEXTS[lang]["bot.action_failed"])])
@@ -461,9 +462,9 @@ class _Handlers:
                 await self._set_keyboard(bot, message, keyboard)
         except TelegramAPIError as error:
             # The message may be too old to change, or already as wanted.
-            logger.info("a message could not be brought up to date: %s", type(error).__name__)
+            logger.info("a message could not be brought up to date: %s", kind_of(error))
         except Exception as error:
-            logger.error("a message could not be brought up to date: %s", type(error).__name__)
+            logger.error("a message could not be brought up to date: %s", kind_of(error))
 
     # --- Watching and the PDF ---
 
@@ -472,7 +473,7 @@ class _Handlers:
         try:
             await db.delete_watch(self.deps.pool, query.from_user.id, button.cui)
         except Exception as error:
-            logger.error("a watch of %d could not be removed: %s", button.cui, type(error).__name__)
+            logger.error("a watch of %d could not be removed: %s", button.cui, kind_of(error))
             with contextlib.suppress(TelegramAPIError):
                 await query.answer(TEXTS[button.lang]["bot.action_failed"], show_alert=True)
             return
@@ -560,7 +561,7 @@ class _Handlers:
 
 
 async def _log_error(event: ErrorEvent) -> bool:
-    logger.error("an update could not be handled: %s", type(event.exception).__name__)
+    logger.error("an update could not be handled: %s", kind_of(event.exception))
     return True
 
 

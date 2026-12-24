@@ -29,6 +29,7 @@ def test_defaults():
     assert settings.allowed_user_ids == frozenset()
     assert settings.daily_reports_total == 200
     assert settings.cache_hours == 24
+    assert settings.log_format == "text"
 
 
 def test_secrets_are_masked():

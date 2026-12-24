@@ -252,7 +252,7 @@ async def test_transient_failure_is_retried_once(failure, caplog):
     assert (found, result.status, len(handler.requests)) == (None, "failed", 2)
     [record] = [r for r in caplog.records if r.levelno >= logging.WARNING]
     expected = type(failure).__name__ if isinstance(failure, Exception) else "HTTPStatusError"
-    assert record.getMessage() == f"anaf_company fetch failed: {expected}"
+    assert record.getMessage().startswith(f"anaf_company fetch failed: {expected} at common.py:")
 
 
 async def test_retry_can_succeed():
@@ -434,9 +434,8 @@ async def test_other_forms_are_unsupported(name, cui, caplog):
         result = await anaf.fetch_financials(client, cui, [2024])
 
     assert (result.status, result.facts) == ("failed", [])
-    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == [
-        "anaf_financials fetch failed: UnsupportedFormError"
-    ]
+    (record,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert record.getMessage().startswith("anaf_financials fetch failed: UnsupportedFormError at anaf.py:")
 
 
 async def test_unsupported_form_in_one_year_makes_the_result_partial():
