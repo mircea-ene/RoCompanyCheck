@@ -63,6 +63,7 @@ NOT_FOUND = Refusal(reason="not_found")
 UNAVAILABLE = Refusal(reason="unavailable")
 DEREGISTERED = {"anaf_company": company(registration_status="RADIERE din data 01.02.2025"), "registry": registry()}
 BLANK = {"anaf_company": company(registration_status=None), "registry": registry()}
+UNTOLD_REGISTRY = {"registry": SourceResult(source="registry", status="failed", facts=[])}
 BROKEN = {"courts": SourceResult(source="courts", status="failed", facts=[])}
 
 
@@ -247,6 +248,11 @@ SEQUENCES = {
         cases(OLD),
         [(day, BROKEN) for day in range(1, 10)],
         [*quiet(6), [("not_monitored", "courts")], *quiet(2)],
+    ),
+    "a registry number turns out to be shared, so its statuses say nothing": (
+        {"registry": registry((1107, "insolvență"))},
+        [(day, UNTOLD_REGISTRY) for day in range(1, 9)],
+        [*quiet(6), [("not_monitored", "registry")], *quiet(1)],
     ),
     "a complete check starts the week again": (
         cases(OLD),
