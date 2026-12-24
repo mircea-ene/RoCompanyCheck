@@ -38,8 +38,12 @@ class CategoryCount(NamedTuple):
 
 
 class SuingParty(NamedTuple):
-    """A company or institution, never a person: see entities.py. The name is for the user only, never for Claude."""
+    """A company, an institution or a person. The name is for the user only, never for Claude.
 
+    Parties are told apart by their names alone, so two people with one name count as one party.
+    """
+
+    # As the court writes it.
     name: str
     cases: int
     latest: date | None
@@ -60,11 +64,10 @@ class CourtOverview(_Frozen):
     other: int
     # The same cases by category, the most first.
     categories: list[CategoryCount]
-    # Who claims something in the cases against the company and in its own insolvencies: the first few, how many more
-    # could be named, and how many are people or may be.
+    # Who claims something in the cases against the company and in its own insolvencies: those with the most cases
+    # first, and how many more there are.
     suing: list[SuingParty]
     suing_more: int
-    suing_not_shown: int
 
 
 class Representative(NamedTuple):

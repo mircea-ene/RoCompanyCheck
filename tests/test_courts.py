@@ -1053,7 +1053,7 @@ async def test_the_groups_of_an_insolvency(role, group):
 async def test_a_criminal_case_is_no_suit(role):
     result, _ = await fetch(answer(at("Fond", role, category="Penal", others=[("BETA SRL", "Reclamant")])))
     assert groups(result) == {"criminal": 1}
-    assert (result.overview.suing, result.overview.suing_not_shown) == ([], 0)
+    assert result.overview.suing == []
 
 
 async def test_an_appeal_takes_the_side_from_the_first_instance_whatever_its_age_and_court():
@@ -1099,30 +1099,59 @@ async def test_suing_parties_are_named_once_with_their_cases_and_latest_date():
         SuingParty("SC BETA SRL", 3, date(2026, 2, 2)),
         SuingParty("MINISTERUL ALFA", 1, date(2026, 1, 1)),
     ]
-    assert (result.overview.suing_more, result.overview.suing_not_shown) == (0, 0)
+    assert result.overview.suing_more == 0
 
 
-async def test_people_who_sue_are_only_counted_and_never_named(caplog):
+async def test_people_who_sue_are_listed_as_the_court_writes_them_and_never_logged(caplog):
     caplog.set_level(logging.DEBUG)
-    people = [("EXEMPLU VASILE", "Reclamant"), ("EXEMPLU VASILE prin avocat ALTUL", "Reclamant")]
-    people += [("EXEMPLU ELENA PFA", "Reclamant"), ("EXEMPLU ION prin mandatar SC GAMA SRL", "Reclamant")]
+    people = [("Exemplu Vasile", "Reclamant"), ("EXEMPLU VASILE prin avocat ALTUL", "Reclamant")]
+    people += [("EXEMPLU-ŞTEFAN  ELENA", "Reclamant"), ("EXEMPLU VASILE", "Reclamant")]
+    people += [("MARTOR VASILE", "Martor"), ("PARTE VASILE", "Pârât")]
     result, _ = await fetch(answer(at("Fond", "Pârât", others=people)))
-    assert (result.overview.suing, result.overview.suing_not_shown) == ([], 3)
-    for secret in ("EXEMPLU", "ALTUL", "GAMA"):
-        assert secret not in result.model_dump_json() + caplog.text
+    day = date(2026, 1, 1)
+    assert result.overview.suing == [
+        SuingParty("EXEMPLU VASILE", 1, day),
+        SuingParty("EXEMPLU-ŞTEFAN ELENA", 1, day),
+    ]
+    assert not [word for word in ("EXEMPLU", "Exemplu", "ALTUL") if word in caplog.text]
+    assert not [word for word in ("ALTUL", "MARTOR", "PARTE") if word in result.model_dump_json()]
 
 
-async def test_people_are_not_kept_even_in_the_records():
-    others = [("EXEMPLU VASILE", "Reclamant"), ("BETA SRL", "Pârât"), ("GAMA SRL", "Martor")]
-    records = courts._records(answer(at("Fond", "Pârât", others=others)).encode(), "ALFA SRL")
-    text = repr(records)
-    assert not [name for name in ("EXEMPLU", "BETA", "GAMA") if name in text]
+@pytest.mark.parametrize(
+    ("written", "shown"),
+    [
+        ("BETA\u202e\u200b SRL", "BETA SRL"),
+        ("BETA\t\nSRL", "BETA SRL"),
+        ("„BETA” SRL - în insolvenţă", "BETA SRL"),
+        ("X" * 300, "X" * 119 + "…"),
+        ("PRINTEX SRL", "PRINTEX SRL"),
+        ("SINDICATUL ALFA SRL", "SINDICATUL ALFA SRL"),
+    ],
+)
+async def test_how_a_suing_party_is_written(written, shown):
+    result, _ = await fetch(answer(at("Fond", "Pârât", others=[(written, "Reclamant")])))
+    assert [party.name for party in result.overview.suing] == [shown]
+
+
+@pytest.mark.parametrize("written", ["", "...", "prin avocat ALTUL"])
+async def test_a_party_without_a_name_is_left_out(written):
+    result, _ = await fetch(answer(at("Fond", "Pârât", others=[(written, "Reclamant")])))
+    assert result.overview.suing == []
+
+
+async def test_the_records_name_only_parties_that_sue():
+    others = [("EXEMPLU VASILE", "Martor"), ("BETA SRL", "Reclamant"), ("GAMA SRL", "Intervenient")]
+    against = courts._records(answer(at("Fond", "Pârât", others=others)).encode(), "ALFA SRL")
+    started = courts._records(answer(at("Fond", "Reclamant", others=others)).encode(), "ALFA SRL")
+    assert "BETA" in repr(against)
+    assert not [name for name in ("EXEMPLU", "GAMA") if name in repr(against)]
+    assert "BETA" not in repr(started)
 
 
 @pytest.mark.parametrize("company_role", ["Reclamant", "Contestator", "Intervenient", "Pârât Reclamant"])
 async def test_nobody_sues_in_a_case_that_is_not_against_the_company(company_role):
     result, _ = await fetch(answer(at("Fond", company_role, others=[("BETA SRL", "Reclamant")])))
-    assert (result.overview.suing, result.overview.suing_not_shown) == ([], 0)
+    assert result.overview.suing == []
 
 
 async def test_creditors_in_the_insolvency_of_another_do_not_sue_the_company():
@@ -1141,14 +1170,13 @@ async def test_who_claims_in_the_own_insolvency_of_any_age():
         ("EXEMPLU VASILE", "Creditor"),
     ]
     result, _ = await fetch(answer(at("Fond", "Debitor", category="Faliment", day="2010-01-01", others=others)))
-    assert [party.name for party in result.overview.suing] == ["BETA SRL", "DIRECŢIA GAMA"]
-    assert result.overview.suing_not_shown == 1
+    assert [party.name for party in result.overview.suing] == ["BETA SRL", "DIRECŢIA GAMA", "EXEMPLU VASILE"]
 
 
 async def test_a_party_on_both_sides_does_not_sue():
     others = [("BETA SRL", "Reclamant"), ("BETA SRL", "Pârât"), ("GAMA SRL", "Pârât")]
     result, _ = await fetch(answer(at("Fond", "Pârât", others=others)))
-    assert (result.overview.suing, result.overview.suing_not_shown) == ([], 0)
+    assert result.overview.suing == []
 
 
 async def test_the_company_never_sues_itself():
@@ -1158,18 +1186,17 @@ async def test_the_company_never_sues_itself():
     # Its own role on both sides is unclear, so it takes a second case to look for the similar names.
     other, _ = await fetch(answer(case(parties=[parties[0], *parties[3:]])))
     assert result.overview.suing == other.overview.suing == []
-    assert other.overview.suing_not_shown == 2
 
 
-async def test_at_most_ten_are_named_those_with_most_cases_first():
+async def test_at_most_a_hundred_are_named_those_with_most_cases_first():
     cases = [
-        at("Fond", "Pârât", number=f"{party}/{n}", others=[(f"FIRMA {party:02} SRL", "Reclamant")])
-        for party in range(1, 14)
-        for n in range(2 if party == 13 else 1)
+        at("Fond", "Pârât", number=f"{party}/{n}", others=[(f"FIRMA {party:03} SRL", "Reclamant")])
+        for party in range(1, 104)
+        for n in range(2 if party == 103 else 1)
     ]
     result, _ = await fetch(answer(*cases))
     names = [party.name for party in result.overview.suing]
-    assert names == ["FIRMA 13 SRL", *(f"FIRMA {n:02} SRL" for n in range(1, 10))]
+    assert names == ["FIRMA 103 SRL", *(f"FIRMA {n:03} SRL" for n in range(1, 100))]
     assert result.overview.suing_more == 3
 
 
