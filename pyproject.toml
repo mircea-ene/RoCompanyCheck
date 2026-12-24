@@ -3,6 +3,8 @@ name = "company-check"
 version = "0.1.0"
 description = "Telegram bot that checks Romanian companies using public data."
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE", "src/company_check/fonts/LICENSE"]
 dependencies = [
     "aiogram>=3.34",
     "anthropic[bedrock]>=2.25",

@@ -52,3 +52,7 @@ A new check costs about 1 cent in Claude usage. The public data is free.
 - Shareholders and tax debts are not included. The report links to ANAF's public list of tax debts.
 - Reports contain names of real people from public records. If you host the bot or share its reports, you are responsible for how that data is used.
 - Informational only, not legal or financial advice.
+
+## License
+
+[MIT](LICENSE). The DejaVu fonts have [their own license](src/company_check/fonts/LICENSE), and the public data keeps the terms of its sources.
