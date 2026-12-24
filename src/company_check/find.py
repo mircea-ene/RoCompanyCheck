@@ -12,7 +12,7 @@ from typing import NamedTuple
 
 import asyncpg
 
-from company_check.names import search_name
+from company_check.names import legal_form, search_name
 from company_check.sources.onrc import STRUCK_OFF
 
 MAX_MATCHES = 10
@@ -30,8 +30,6 @@ _CANDIDATE_ROWS = 300
 _LONG_NAME = 8
 # Rows, not companies: some companies are there under more than one name.
 _ROWS = 100
-# A common word is in more names than can be sorted in time. With this many matches the user must write more anyway.
-_WORD_ROWS = 1000
 
 
 class InvalidName(ValueError):
@@ -44,7 +42,7 @@ class Match(NamedTuple):
     name: str
     reg_no: str
     struck_off: bool
-    # The same name, apart from case, diacritics, punctuation and legal form.
+    # The name searched for, however it is written. If a legal form was typed, the company has the same one.
     same: bool
 
 
@@ -64,16 +62,16 @@ def _live_first(select: str, order: str) -> str:
 
 _COLUMNS = "SELECT cui, name, struck_off, search FROM onrc_name WHERE"
 _SAME = _live_first(
-    f"{_COLUMNS} struck_off = {{struck_off}} AND search = $1 ORDER BY search, name, cui LIMIT {_ROWS}", "name, cui"
+    f"{_COLUMNS} struck_off = {{struck_off}} AND search = $1 ORDER BY cui, name LIMIT {_ROWS}", "cui, name"
 )
 _STARTS = _live_first(
     f"{_COLUMNS} struck_off = {{struck_off}} AND search >= $1 AND search < $2 AND search <> $3"
-    f" ORDER BY search, cui LIMIT {_ROWS}",
-    "search, cui",
+    f" ORDER BY search, cui, name LIMIT {_ROWS}",
+    "search, cui, name",
 )
 _CANDIDATES = f"""
 SELECT cui, name, struck_off, search, similarity(search, $1) AS similarity FROM onrc_name
-WHERE search % $1 AND cui <> ALL($2::bigint[]) ORDER BY similarity DESC, search, cui LIMIT {_CANDIDATE_ROWS}
+WHERE search % $1 AND cui <> ALL($2::bigint[]) ORDER BY similarity DESC, search, cui, name LIMIT {_CANDIDATE_ROWS}
 """
 # A company that moved has several registrations: the one that is not struck off is the current one.
 _REG_NOS = f"""
@@ -86,8 +84,9 @@ def _words_query(count: int) -> str:
     """The names with all of `count` words, given as the parameters after the first."""
     conditions = " AND ".join(f"search LIKE ${number}" for number in range(2, count + 2))
     return _live_first(
-        f"{_COLUMNS} struck_off = {{struck_off}} AND cui <> ALL($1::bigint[]) AND {conditions} LIMIT {_WORD_ROWS}",
-        f"search, cui LIMIT {_ROWS}",
+        f"{_COLUMNS} struck_off = {{struck_off}} AND cui <> ALL($1::bigint[]) AND {conditions}"
+        f" ORDER BY search, cui, name LIMIT {_ROWS}",
+        "search, cui, name",
     )
 
 
@@ -147,7 +146,7 @@ async def find_companies(pool: asyncpg.Pool, text: str) -> Found | None:
                 found.setdefault(row["cui"], row)
             return len(found) > MAX_MATCHES
 
-        same = f" {key} "
+        same, form = f" {key} ", legal_form(text)
         words = [f"% {word} %" for word in dict.fromkeys(key.split())]
         # Each search is slower than the one before, and needed only if those found too few.
         _ = (
@@ -160,7 +159,13 @@ async def find_companies(pool: asyncpg.Pool, text: str) -> Found | None:
         shown = list(found.values())[:MAX_MATCHES]
         reg_nos = dict(await connection.fetch(_REG_NOS, [row["cui"] for row in shown]))
     matches = [
-        Match(row["cui"], row["name"], reg_nos.get(row["cui"], ""), row["struck_off"], row["search"] == same)
+        Match(
+            row["cui"],
+            row["name"],
+            reg_nos.get(row["cui"], ""),
+            row["struck_off"],
+            same=row["search"] == same and form in (None, legal_form(row["name"])),
+        )
         for row in shown
     ]
     return Found(file_date, matches, more=len(found) > MAX_MATCHES)

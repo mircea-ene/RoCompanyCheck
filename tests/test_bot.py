@@ -269,7 +269,22 @@ async def test_a_chosen_language_is_kept(chat):
     assert chat.texts() == [TEXTS["ro"]["bot.start"]]
 
 
-@pytest.mark.parametrize("text", [f"/check {CUI}", f"/check RO {CUI}", str(CUI), f"ro{CUI}", " RO 1439 9840 "])
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"/check {CUI}",
+        f"/check RO {CUI}",
+        f"/check CUI: RO{CUI}",
+        str(CUI),
+        f"ro{CUI}",
+        " RO 1439 9840 ",
+        f"CUI {CUI}",
+        f"RO-{CUI}",
+        "14.399.840",
+        f"{CUI}.",
+        f"\u200e{CUI}",
+    ],
+)
 async def test_a_check_shows_progress_then_the_brief(chat, text):
     await chat.say(text)
 
@@ -303,6 +318,9 @@ async def test_a_recent_report_is_shown_at_once(chat, sources):
         ("/check 14399841", "cui.check_digit"),
         ("123456789012", "cui.format"),
         ("/check 123 456 789 012", "cui.format"),
+        ("1439984O", "cui.format"),
+        ("/check 1439984O", "cui.format"),
+        ("CUI: 14399841", "cui.check_digit"),
         ("/check ab", "find.length"),
         ("S.C. AB S.R.L.", "find.length"),
         ("a" * 201, "find.length"),
@@ -459,7 +477,9 @@ async def add_company(chat, cui, name, struck_off=False):
     await pool.execute("INSERT INTO onrc_company VALUES ($1, $2, 1048)", cui, f"J40/{cui}/2000")
 
 
-@pytest.mark.parametrize("text", ["zarvon", "/check S.C. Zarvon S.R.L.", "ZÂRVON"])
+@pytest.mark.parametrize(
+    "text", ["zarvon", "/check S.C. Zarvon S.R.L.", "ZÂRVON", "Zarvon societate cu raspundere limitata"]
+)
 async def test_one_company_with_the_name_is_checked_at_once(chat, sources, text):
     await add_company(chat, CUI, "ZARVON SRL")
 
@@ -486,6 +506,16 @@ async def test_one_similar_company_is_confirmed_with_a_tap(chat, sources):
 
     assert "EXEMPLU SRL" in chat.texts()[-1]
     assert await chat.deps.pool.fetchval("SELECT used FROM daily_checks") == 1
+
+
+async def test_another_legal_form_than_typed_is_confirmed_with_a_tap(chat, sources):
+    await add_company(chat, CUI, "ZARVON SRL")
+
+    await chat.say("Zarvon S.A.")
+
+    assert "ZARVON SRL" in chat.texts()[0]
+    assert chat.buttons() == [f"check:{CUI}:en"]
+    assert not sources.calls
 
 
 async def test_two_companies_are_a_choice_even_if_one_has_the_very_name(chat, sources):

@@ -22,6 +22,12 @@ def normalize_name(name: str) -> str:
     return re.sub(r"\b(S N C|S C S|S C A|R A)\b", lambda form: form[0].replace(" ", ""), text)
 
 
+def legal_form(name: str) -> str | None:
+    """The legal form at the end of a name, such as "SRL", or None if it has none."""
+    form = NAME_FORM.search(f" {normalize_name(name)}")
+    return form[1] if form else None
+
+
 def search_name(name: str) -> str:
     """The name for searching: only words of letters and digits, without the legal form, and "A.B.C." as "ABC"."""
     text = NAME_FORM.sub("", f" {normalize_name(name)}").strip()

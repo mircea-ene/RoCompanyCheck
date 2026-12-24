@@ -1,6 +1,6 @@
 import pytest
 
-from company_check.cui import InvalidCui, parse_cui
+from company_check.cui import InvalidCui, is_meant_as_cui, parse_cui
 
 
 @pytest.mark.parametrize(
@@ -14,6 +14,18 @@ from company_check.cui import InvalidCui, parse_cui
         "  1590082  ",
         "R O 159 0082",
         "\tRO\u00a01590082\n",
+        "CUI 1590082",
+        "cui: RO1590082",
+        "CIF1590082",
+        "C.U.I. 1590082",
+        "C.I.F.: RO 1590082",
+        "Cod fiscal: 1590082",
+        "RO-1590082",
+        "1.590.082",
+        "1590082.",
+        "-1590082",
+        "\u200e1590082\u202c",
+        "CUI\u2066 1590082\u2069",
     ],
 )
 def test_accepts_spaces_and_ro_prefix(text):
@@ -37,8 +49,8 @@ def test_accepts_other_valid_numbers(text, cui):
         "12345678901",
         "0001590082",
         "1590082x",
-        "-1590082",
-        "15.90082",
+        "CUI",
+        "cod fiscal",
         "RORO1590082",
         "1590082RO",
         "١٥٩٠٠٨٢",
@@ -55,6 +67,51 @@ def test_rejects_wrong_check_digit(text):
     with pytest.raises(InvalidCui) as error:
         parse_cui(text)
     assert error.value.reason == "check_digit"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "14399840",
+        "14399841",
+        "123456789012",
+        "CUI: RO14399840",
+        "14.399.840",
+        "\u200f14399840",
+        "RO 5",
+        "1439984O",
+        "RO1439984O",
+        "CIF 1439984O",
+        "l4399840",
+        "14399840x",
+    ],
+)
+def test_meant_as_a_cui(text):
+    assert is_meant_as_cui(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "3M ROMANIA",
+        "2B INTERNATIONAL",
+        "RO STAR 2000",
+        "3M",
+        "RO",
+        "CUI",
+        "CUIBUL 2000",
+        "CIF CONSULT",
+        "365NET",
+        "ALFA 14399840",
+        "A 14399840",
+        "14399840 SRL",
+        "2000 A",
+        "",
+        "...",
+    ],
+)
+def test_not_meant_as_a_cui(text):
+    assert not is_meant_as_cui(text)
 
 
 def test_check_digit_result_of_ten_becomes_zero():

@@ -7,7 +7,6 @@ can quote what was sent.
 import asyncio
 import contextlib
 import logging
-import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -36,7 +35,7 @@ from aiogram.types import (
 )
 
 from company_check import db, messages
-from company_check.cui import InvalidCui, parse_cui
+from company_check.cui import InvalidCui, is_meant_as_cui, parse_cui
 from company_check.find import InvalidName, find_companies
 from company_check.graph import Deps, Progress, open_deps
 from company_check.models import Report
@@ -49,8 +48,6 @@ from company_check.watch import watch_forever
 # A public company, offered on /start for a quick look.
 _SAMPLE_CUI = 14399840
 _COMMANDS = ("start", "check", "watches")
-# A plain message that is meant as a CUI, even if a mistyped one.
-_LOOKS_LIKE_CUI = re.compile(r"\s*(RO)?[\s0-9]*[0-9][\s0-9]*", re.IGNORECASE)
 _WATCHES_PER_MESSAGE = 50
 # How long running checks may take to finish on shutdown before they are cancelled.
 _SHUTDOWN_SECONDS = 1
@@ -228,7 +225,7 @@ class _Handlers:
             await messages.send(bot, message.chat.id, [TEXTS[lang]["bot.hint"]])
 
     async def check_or_find(self, bot: Bot, user_id: int, text: str, lang: Lang) -> None:
-        if _LOOKS_LIKE_CUI.fullmatch(text):
+        if is_meant_as_cui(text):
             await self.check_text(bot, user_id, text, lang)
         else:
             await self.find(bot, user_id, text, lang)

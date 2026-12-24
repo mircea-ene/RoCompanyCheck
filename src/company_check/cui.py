@@ -4,7 +4,13 @@ import re
 from typing import Literal
 
 _WEIGHTS = (7, 5, 3, 2, 1, 7, 5, 3, 2)
-_CUI = re.compile(r"(?:RO)?([1-9][0-9]{1,9})", re.IGNORECASE)
+# What people write before the number.
+_PREFIX = r"(?:CUI|CIF|CODFISCAL)?(?:RO)?"
+_CUI = re.compile(rf"{_PREFIX}([1-9][0-9]{{1,9}})")
+_ONLY_DIGITS = re.compile(rf"{_PREFIX}[0-9]+")
+_ONLY_PREFIX = re.compile(_PREFIX)
+# One wrong character among at least 5 digits. Shorter ones, such as "365N", are more likely names.
+_ONE_LETTER = re.compile(r"(?=.{6})[0-9]*[^\W\d_][0-9]*")
 
 
 class InvalidCui(ValueError):
@@ -15,9 +21,24 @@ class InvalidCui(ValueError):
         self.reason = reason
 
 
+def _compact(text: str) -> str:
+    """Only the letters and digits: without spaces, punctuation and invisible characters."""
+    return re.sub(r"[\W_]+", "", text).upper()
+
+
+def is_meant_as_cui(text: str) -> bool:
+    """Whether the text is a CUI, even a mistyped one, and not the name of a company."""
+    if _ONLY_DIGITS.fullmatch(_compact(text)):
+        return True
+    *before, last = [word for word in map(_compact, text.split()) if word] or [""]
+    if not _ONLY_PREFIX.fullmatch("".join(before)):
+        return False
+    return _ONE_LETTER.fullmatch(_ONLY_PREFIX.sub("", last, count=1)) is not None
+
+
 def parse_cui(text: str) -> int:
-    """Return the CUI in `text` as a number, ignoring spaces and an optional RO prefix."""
-    match = _CUI.fullmatch("".join(text.split()))
+    """Return the CUI in `text` as a number, ignoring separators, a label such as "CUI:" and an optional RO prefix."""
+    match = _CUI.fullmatch(_compact(text))
     if match is None:
         raise InvalidCui("format")
     digits = match[1]

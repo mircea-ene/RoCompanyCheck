@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 
 import pytest
@@ -111,6 +112,24 @@ def test_typing_errors(a, b, most, errors):
     assert find._typing_errors(a, b, most) == find._typing_errors(b, a, most) == errors
 
 
+@pytest.mark.parametrize(
+    ("text", "name", "same"),
+    [
+        ("zarvon", "ZARVON SRL", True),
+        ("zarvon srl", "S.C. ZARVON S.R.L.", True),
+        ("zarvon sa", "ZARVON SRL", False),
+        ("zarvon srl", "ZARVON SRL-D", False),
+        ("zarvon sa", "ZARVON", False),
+    ],
+)
+async def test_a_legal_form_that_was_typed_must_be_the_same(pool, text, name, same):
+    await add(pool, name)
+
+    (match,) = (await find.find_companies(pool, text)).matches
+
+    assert (match.name, match.same) == (name, same)
+
+
 async def test_a_company_with_several_names_and_registrations_is_listed_once(pool):
     (cui,) = await add(pool, "ZARVON SRL")
     await pool.execute(
@@ -169,15 +188,33 @@ async def test_without_names_the_registry_is_not_imported(pool):
     assert await find.find_companies(pool, "zarvon") is None
 
 
-async def test_a_search_has_a_time_limit_and_leaves_the_connection_as_it_was(pool, monkeypatch):
+class HeldPool:
+    """Gives the same connection each time, without the reset that a pool makes when it gets one back."""
+
+    def __init__(self, connection):
+        self.connection = connection
+
+    @asynccontextmanager
+    async def acquire(self, **options):
+        yield self.connection
+
+
+async def test_a_search_has_a_time_limit_for_itself_only(pool, monkeypatch):
     await add(pool, "ZARVON SRL")
-    monkeypatch.setattr(find, "_STATEMENT_MS", 50)
-    before = await pool.fetchval("SHOW statement_timeout")
-    async with pool.acquire() as blocker, blocker.transaction():
-        await blocker.execute("LOCK TABLE onrc_name")
+    settings = ("statement_timeout", "plan_cache_mode", "pg_trgm.similarity_threshold")
+    async with pool.acquire() as connection:
+        held = HeldPool(connection)
+        # Loads the extension's library, without which its setting is unknown.
+        await connection.execute("SELECT 'a' % 'b'")
+        before = [await connection.fetchval(f"SHOW {name}") for name in settings]
 
-        with pytest.raises(find.asyncpg.QueryCanceledError):
-            await asyncio.wait_for(find.find_companies(pool, "zarvon"), 5)
+        assert await found_names(held, "zarvon") == ["ZARVON SRL"]
+        assert [await connection.fetchval(f"SHOW {name}") for name in settings] == before
 
-    assert await found_names(pool, "zarvon") == ["ZARVON SRL"]
-    assert await pool.fetchval("SHOW statement_timeout") == before
+        monkeypatch.setattr(find, "_STATEMENT_MS", 50)
+        async with pool.acquire() as blocker, blocker.transaction():
+            await blocker.execute("LOCK TABLE onrc_name")
+            with pytest.raises(find.asyncpg.QueryCanceledError):
+                await asyncio.wait_for(find.find_companies(held, "zarvon"), 5)
+
+        assert [await connection.fetchval(f"SHOW {name}") for name in settings] == before
