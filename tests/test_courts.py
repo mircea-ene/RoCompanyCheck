@@ -10,7 +10,7 @@ import httpx
 import pytest
 from defusedxml import ElementTree
 
-from company_check.models import SourceResult
+from company_check.models import CategoryCount, SourceResult, SuingParty
 from company_check.names import normalize_name
 from company_check.sources import courts
 from company_check.sources.courts import fetch_cases
@@ -30,6 +30,8 @@ TOO_SLOW = httpx.ReadTimeout("slow")
 @pytest.fixture(autouse=True)
 def today(monkeypatch):
     monkeypatch.setattr(courts, "_today", lambda: TODAY)
+    # Each test has an event loop of its own.
+    monkeypatch.setattr(courts, "_slots", asyncio.Semaphore(3))
 
 
 def envelope(body: str) -> str:
@@ -258,7 +260,7 @@ async def test_every_matched_case_has_a_key_that_names_no_party():
     assert len(result.case_keys) == 32
     assert result.case_keys[0] == ("1/2", "TribunalulCLUJ", True, date(2010, 1, 1))
     assert {key.number for key in result.case_keys} == {f"{n}/1" for n in range(30)} | {"1/2", "2/2"}
-    assert "SECRET" not in result.model_dump_json()
+    assert "SECRET" not in result.model_dump_json(exclude={"overview"})
     assert SourceResult.model_validate_json(result.model_dump_json()) == result
     assert values(result)["case_count"] == 32
 
@@ -413,6 +415,8 @@ async def test_slow_undated_search_falls_back_to_the_months_of_three_years(undat
     # The newest first, in case the time runs out.
     assert windows[0][0] == "2026-11-23T00:00:00"
     windows.sort()
+    # What is dated after today comes last.
+    assert windows.pop() == ("2026-12-23T00:00:00", "2100-01-01T23:59:59")
     assert len(windows) == 36
     assert windows[0][0] == "2023-12-23T00:00:00"
     assert windows[-1][1] == "2026-12-23T23:59:59"
@@ -438,8 +442,9 @@ async def test_failed_windows_leave_the_others():
     assert values(result)["case_count"] == 6
     # Nothing is known from before the oldest answer.
     assert values(result)["searched_from"] == "2026-06-23"
-    # A window that timed out is not asked again.
-    assert len(requests) == 37
+    # A window that timed out is not asked again, and the search stops when too many failed in a row.
+    # Two more may have been on their way.
+    assert 1 + 6 + 5 <= len(requests) <= 1 + 6 + 5 + 2
 
 
 @pytest.mark.parametrize("failure", [httpx.ReadTimeout("slow"), 524, "<html></html>"])
@@ -449,27 +454,29 @@ async def test_all_windows_failed(failure):
 
 
 async def test_window_is_retried_once_after_another_error():
-    _, requests = await fetch_large(lambda start: 500)
-    assert len(requests) == 73
+    _, requests = await fetch_large(lambda start: 500 if start == "2026-11-23" else answer())
+    assert len(requests) == 39
 
 
-async def test_at_most_three_windows_run_at_once():
+@pytest.mark.parametrize("companies", [1, 3])
+async def test_at_most_three_requests_run_at_once_in_the_whole_process(companies):
     running = most = 0
 
     async def handler(request: httpx.Request) -> httpx.Response:
         nonlocal running, most
-        if window_of(request) is None:
-            raise httpx.ReadTimeout("slow")
         running += 1
         most = max(most, running)
         for _ in range(5):
             await asyncio.sleep(0)
         running -= 1
+        if window_of(request) is None:
+            raise httpx.ReadTimeout("slow")
         return httpx.Response(200, text=answer())
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        await fetch_cases(client, "ALFA SRL")
+        results = await asyncio.gather(*(fetch_cases(client, "ALFA SRL") for _ in range(companies)))
     assert most == 3
+    assert [result.status for result in results] == ["ok"] * companies
 
 
 @pytest.mark.parametrize("cancel", ["the fetch", "one window"])
@@ -787,11 +794,11 @@ async def test_after_a_capped_answer_the_whole_history_is_searched(monkeypatch, 
     assert windows[0] == ("2026-11-23", "2026-12-23")
     assert windows.index(("2023-12-23", "2024-01-23")) < windows.index(("2022-12-23", "2023-12-23"))
     # Without a gap: each window starts by the day after another one stops.
-    covered = "1989-12-31"
+    covered = "1799-12-31"
     for first, last in sorted(windows):
         assert date.fromisoformat(first) <= date.fromisoformat(covered) + timedelta(days=1)
         covered = max(covered, last)
-    assert (min(windows)[0], covered) == ("1990-01-01", "2026-12-23")
+    assert (min(windows)[0], covered) == ("1800-01-01", "2100-01-01")
 
 
 async def test_a_capped_answer_keeps_what_no_window_can_find(monkeypatch):
@@ -902,3 +909,275 @@ async def test_a_case_of_the_capped_answer_is_kept_when_the_windows_fail(monkeyp
     )
     assert (result.partial, values(result)["searched_from"]) == (True, "2023-12-23")
     assert numbers(result) == ["1/26", "2/26", "3/26", "7/26"]
+
+
+# --- What the service does wrong, and how far the search goes ---
+
+
+async def test_cases_with_a_mistyped_date_are_found_by_the_windows(monkeypatch):
+    mistyped = [("1/20", "1820-01-01", INSOLVENT), ("2/62", "2062-01-01", {})]
+    result, _ = await fetch_from(OLD + AFTER, monkeypatch, left_out=mistyped)
+    assert (result.partial, {"1/20", "2/62"} <= set(numbers(result))) == (False, True)
+
+
+@pytest.mark.parametrize("undated", ["slow", "capped"])
+async def test_without_an_answer_about_the_last_years_the_search_failed(monkeypatch, undated):
+    monkeypatch.setattr(courts, "_CAP", 1)
+
+    def reply(start: str):
+        # The window for what is dated after today is no answer about the last three years.
+        return answer() if start >= "2026-12-23" else httpx.ReadTimeout("slow")
+
+    reply_undated = TOO_SLOW if undated == "slow" else answer(case(day="1999-01-01", category="Faliment"))
+    result, _ = await fetch_large(reply, reply_undated)
+    assert (result.status, result.facts, result.overview) == ("failed", [], None)
+
+
+async def test_the_search_stops_after_failures_in_a_row_and_asks_for_no_earlier_years(monkeypatch):
+    result, windows = await fetch_from(
+        OLD + AFTER + RECENT, monkeypatch, fails=lambda first, last: "2020" < first < "2026-06"
+    )
+    assert (result.status, result.partial) == ("ok", True)
+    assert not [first for first, _ in windows if first < "2023"]
+    assert len(windows) < 20
+
+
+async def test_a_few_failures_do_not_stop_the_search():
+    asked = []
+
+    def reply(start: str):
+        asked.append(start)
+        return httpx.ReadTimeout("slow") if len(asked) % 2 else answer()
+
+    result, requests = await fetch_large(reply)
+    assert (result.status, len(requests)) == ("ok", 38)
+
+
+async def test_the_total_time_also_limits_the_wait_for_a_turn(monkeypatch):
+    monkeypatch.setattr(courts, "_TOTAL_SECONDS", 0.05)
+    monkeypatch.setattr(courts, "_slots", asyncio.Semaphore(0))
+    async with asyncio.timeout(5):
+        result, requests = await fetch(answer())
+    assert (result.status, requests) == ("failed", [])
+
+
+@pytest.mark.parametrize("separator", ["\x0b", "\x0c", "\x1c", "\x1f", "&#x1F;", "&#11;"])
+async def test_a_separator_does_not_join_two_words(separator):
+    party = case(parties=[("ALFA_SRL", "Debitor")], category="Faliment").replace("ALFA_SRL", f"ALFA{separator}SRL")
+    result, _ = await fetch(answer(party))
+    assert values(result)["own_insolvency_count"] == 1
+
+
+@pytest.mark.parametrize("character", ["\ufffe", "\uffff"])
+async def test_a_raw_noncharacter_is_left_out(character):
+    result, _ = await fetch(answer(case(parties=[(f"AL{character}FA SRL", "Debitor")])))
+    assert (result.status, values(result)["case_count"]) == ("ok", 1)
+
+
+# --- The overview: who started the cases ---
+
+
+GROUPS = ("started", "against", "own_insolvency", "creditor", "criminal", "other")
+
+
+def groups(result) -> dict[str, int]:
+    """The groups that have cases. All of them together are the cases of the fact."""
+    found = {group: getattr(result.overview, group) for group in GROUPS}
+    assert sum(found.values()) == result.overview.total == values(result)["case_count"]
+    assert sum(category.cases for category in result.overview.categories) == result.overview.total
+    return {group: count for group, count in found.items() if count}
+
+
+def at(stage: str, role: str, **options) -> str:
+    """A record in which ALFA SRL has this role at this stage."""
+    others = options.pop("others", ())
+    return case(parties=[("ALFA SRL", role), *others], **options).replace(">Fond<", f">{stage}<")
+
+
+@pytest.mark.parametrize(
+    ("stage", "role", "group"),
+    [
+        ("Fond", "Reclamant", "started"),
+        ("Fond", "Petent", "started"),
+        ("Fond", "Contestator", "started"),
+        ("Fond", "Creditor", "started"),
+        ("Fond", "Creditor Reclamant", "started"),
+        ("Fond", "Pârât", "against"),
+        ("Fond", "PARAT", "against"),
+        ("Fond", "Intimat", "against"),
+        ("Fond", "Debitor", "against"),
+        ("Fond", "Intervenient", "other"),
+        ("Fond", "Terţ poprit", "other"),
+        ("Fond", "Parte responsabilă civilmente", "other"),
+        ("Fond", "Pârât Reclamant", "other"),
+        ("Fond", "Intimat Creditor", "other"),
+        ("Fond", "", "other"),
+        ("Fond", "Reclamant prin mandatar pârât", "started"),
+        ("Fond", "Administrator judiciar reclamant", "other"),
+        ("Apel", "Apelant Reclamant", "started"),
+        ("Recurs", "Intimat Reclamant", "started"),
+        ("Apel", "Apelant Contestator", "started"),
+        ("Apel", "Intimat Pârât", "against"),
+        ("Recurs", "Recurent Pârât", "against"),
+        ("Apel", "Apelant", "other"),
+        ("Apel", "Intimat", "other"),
+        ("Recurs", "Recurent", "other"),
+        ("Apel", "Intimat Creditor", "other"),
+        ("Contestaţie în anulare - Apel", "Contestator", "other"),
+        ("Revizuire - Fond", "Intimat", "other"),
+    ],
+)
+async def test_who_started_a_case(stage, role, group):
+    result, _ = await fetch(answer(at(stage, role)))
+    assert groups(result) == {group: 1}
+
+
+@pytest.mark.parametrize(
+    ("role", "group"),
+    [
+        ("Creditor", "creditor"),
+        ("Intimat Creditor", "creditor"),
+        ("Contestator Creditor", "creditor"),
+        ("Debitor", "own_insolvency"),
+        ("Pârât", "against"),
+        ("Reclamant", "started"),
+        ("Intimat", "other"),
+    ],
+)
+async def test_the_groups_of_an_insolvency(role, group):
+    result, _ = await fetch(answer(at("Fond", role, category="Faliment")))
+    assert groups(result) == {group: 1}
+
+
+@pytest.mark.parametrize("role", ["Parte civilă", "Inculpat", "Intimat", "Reclamant"])
+async def test_a_criminal_case_is_no_suit(role):
+    result, _ = await fetch(answer(at("Fond", role, category="Penal", others=[("BETA SRL", "Reclamant")])))
+    assert groups(result) == {"criminal": 1}
+    assert (result.overview.suing, result.overview.suing_not_shown) == ([], 0)
+
+
+async def test_an_appeal_takes_the_side_from_the_first_instance_whatever_its_age_and_court():
+    first = at("Fond", "Pârât", day="2015-01-01", others=[("BETA SRL", "Reclamant")])
+    appeal = at("Apel", "Apelant", court="CurteadeApelCLUJ", others=[("BETA SRL", "Intimat")])
+    result, _ = await fetch(answer(appeal, first))
+    assert groups(result) == {"against": 1}
+    assert result.overview.suing == [SuingParty("BETA SRL", 1, date(2026, 1, 1))]
+
+
+async def test_the_first_instance_outweighs_a_later_role():
+    result, _ = await fetch(answer(at("Apel", "Intimat Reclamant"), at("Fond", "Pârât")))
+    assert groups(result) == {"against": 1}
+
+
+async def test_contradicting_roles_at_first_instance_are_unclear():
+    result, _ = await fetch(answer(at("Fond", "Reclamant"), at("Fond", "Pârât")))
+    assert groups(result) == {"other": 1}
+
+
+async def test_the_overview_counts_every_case_and_category_and_no_unclear_match():
+    mixed = [case(f"{n}/1", day=f"2026-02-{n:02}", category="Civil" if n % 2 else "Penal") for n in range(1, 26)]
+    unclear = case("9/9", parties=[("ALFA", "Reclamant")])
+    old = case("8/8", day="2010-01-01")
+    result, _ = await fetch(answer(*mixed, unclear, old))
+    assert groups(result) == {"started": 13, "criminal": 12}
+    assert result.overview.categories == [CategoryCount("Civil", 13), CategoryCount("Penal", 12)]
+
+
+# --- The overview: who sues the company ---
+
+
+async def test_suing_parties_are_named_once_with_their_cases_and_latest_date():
+    result, _ = await fetch(
+        answer(
+            at("Fond", "Pârât", number="1/1", day="2025-01-01", others=[("SC BETA SRL", "Reclamant")]),
+            at("Fond", "Pârât", number="2/1", day="2026-02-02", others=[("S.C. „Beta” S.R.L.", "Reclamant")]),
+            at("Fond", "Pârât", number="3/1", day="2024-03-03", others=[("SC BETA SRL prin avocat X Y", "Reclamant")]),
+            at("Fond", "Intimat", number="4/1", others=[("MINISTERUL ALFA", "Contestator")]),
+        )
+    )
+    assert result.overview.suing == [
+        SuingParty("SC BETA SRL", 3, date(2026, 2, 2)),
+        SuingParty("MINISTERUL ALFA", 1, date(2026, 1, 1)),
+    ]
+    assert (result.overview.suing_more, result.overview.suing_not_shown) == (0, 0)
+
+
+async def test_people_who_sue_are_only_counted_and_never_named(caplog):
+    caplog.set_level(logging.DEBUG)
+    people = [("EXEMPLU VASILE", "Reclamant"), ("EXEMPLU VASILE prin avocat ALTUL", "Reclamant")]
+    people += [("EXEMPLU ELENA PFA", "Reclamant"), ("EXEMPLU ION prin mandatar SC GAMA SRL", "Reclamant")]
+    result, _ = await fetch(answer(at("Fond", "Pârât", others=people)))
+    assert (result.overview.suing, result.overview.suing_not_shown) == ([], 3)
+    for secret in ("EXEMPLU", "ALTUL", "GAMA"):
+        assert secret not in result.model_dump_json() + caplog.text
+
+
+async def test_people_are_not_kept_even_in_the_records():
+    others = [("EXEMPLU VASILE", "Reclamant"), ("BETA SRL", "Pârât"), ("GAMA SRL", "Martor")]
+    records = courts._records(answer(at("Fond", "Pârât", others=others)).encode(), "ALFA SRL")
+    text = repr(records)
+    assert not [name for name in ("EXEMPLU", "BETA", "GAMA") if name in text]
+
+
+@pytest.mark.parametrize("company_role", ["Reclamant", "Contestator", "Intervenient", "Pârât Reclamant"])
+async def test_nobody_sues_in_a_case_that_is_not_against_the_company(company_role):
+    result, _ = await fetch(answer(at("Fond", company_role, others=[("BETA SRL", "Reclamant")])))
+    assert (result.overview.suing, result.overview.suing_not_shown) == ([], 0)
+
+
+async def test_creditors_in_the_insolvency_of_another_do_not_sue_the_company():
+    others = [("BETA SRL", "Creditor"), ("GAMA SRL", "Debitor")]
+    result, _ = await fetch(answer(at("Fond", "Creditor", category="Faliment", others=others)))
+    assert groups(result) == {"creditor": 1}
+    assert result.overview.suing == []
+
+
+async def test_who_claims_in_the_own_insolvency_of_any_age():
+    others = [
+        ("BETA SRL", "Creditor"),
+        ("DIRECŢIA GAMA", "Creditor Preşedinte al Comitetului Creditorilor"),
+        ("DELTA SPRL", "Administrator judiciar"),
+        ("OMEGA SRL", "Intervenient"),
+        ("EXEMPLU VASILE", "Creditor"),
+    ]
+    result, _ = await fetch(answer(at("Fond", "Debitor", category="Faliment", day="2010-01-01", others=others)))
+    assert [party.name for party in result.overview.suing] == ["BETA SRL", "DIRECŢIA GAMA"]
+    assert result.overview.suing_not_shown == 1
+
+
+async def test_a_party_on_both_sides_does_not_sue():
+    others = [("BETA SRL", "Reclamant"), ("BETA SRL", "Pârât"), ("GAMA SRL", "Pârât")]
+    result, _ = await fetch(answer(at("Fond", "Pârât", others=others)))
+    assert (result.overview.suing, result.overview.suing_not_shown) == ([], 0)
+
+
+async def test_the_company_never_sues_itself():
+    itself = ["ALFA SRL prin lichidator BETA SPRL", "SC ALFA SRL", "ALFA SRL CLUJ", "SOCIETATEA ALFA SRL"]
+    parties = [("ALFA SRL", "Pârât"), *((name, "Reclamant") for name in itself)]
+    result, _ = await fetch(answer(case(parties=parties)))
+    # Its own role on both sides is unclear, so it takes a second case to look for the similar names.
+    other, _ = await fetch(answer(case(parties=[parties[0], *parties[3:]])))
+    assert result.overview.suing == other.overview.suing == []
+    assert other.overview.suing_not_shown == 2
+
+
+async def test_at_most_ten_are_named_those_with_most_cases_first():
+    cases = [
+        at("Fond", "Pârât", number=f"{party}/{n}", others=[(f"FIRMA {party:02} SRL", "Reclamant")])
+        for party in range(1, 14)
+        for n in range(2 if party == 13 else 1)
+    ]
+    result, _ = await fetch(answer(*cases))
+    names = [party.name for party in result.overview.suing]
+    assert names == ["FIRMA 13 SRL", *(f"FIRMA {n:02} SRL" for n in range(1, 10))]
+    assert result.overview.suing_more == 3
+
+
+async def test_a_partial_answer_has_an_overview_too():
+    result, _ = await fetch_large(lambda start: answer(at("Fond", "Pârât", day=start, number=start)))
+    assert result.partial and groups(result) == {"against": 37}
+
+
+def test_an_overview_survives_being_stored():
+    stored = '{"source": "courts", "status": "ok", "facts": []}'
+    assert SourceResult.model_validate_json(stored).overview is None

@@ -4,6 +4,8 @@ import re
 import unicodedata
 
 NAME_FORM = re.compile(r" (SRL D|SRL|SA|SNC|SCS|SCA|RA)$")
+# What stands around names, or parts of them, in the sources.
+QUOTES = re.compile("''|[\"\u201c\u201d\u201e\u00ab\u00bb]")
 _INITIALS = re.compile(r"\b[^\W\d_](?: [^\W\d_]\b)+")
 
 

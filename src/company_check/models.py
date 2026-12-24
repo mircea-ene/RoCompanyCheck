@@ -31,6 +31,61 @@ class CaseKey(NamedTuple):
     filed: date | None
 
 
+class CategoryCount(NamedTuple):
+    # As the court writes it.
+    name: str
+    cases: int
+
+
+class SuingParty(NamedTuple):
+    """A company or institution, never a person: see entities.py. The name is for the user only, never for Claude."""
+
+    name: str
+    cases: int
+    latest: date | None
+
+
+class CourtOverview(_Frozen):
+    """All the cases that the fact `case_count` counts, each in one of the groups below."""
+
+    total: int
+    started: int
+    against: int
+    # Insolvencies with the company as the debtor.
+    own_insolvency: int
+    # Insolvencies of others with the company as a creditor.
+    creditor: int
+    criminal: int
+    # Neither, or not clear from the company's roles.
+    other: int
+    # The same cases by category, the most first.
+    categories: list[CategoryCount]
+    # Who claims something in the cases against the company and in its own insolvencies: the first few, how many more
+    # could be named, and how many are people or may be.
+    suing: list[SuingParty]
+    suing_more: int
+    suing_not_shown: int
+
+
+class Representative(NamedTuple):
+    """A legal representative. The name is for the user only, never for Claude."""
+
+    name: str
+    # As the registry writes it, such as "administrator" or "lichidator judiciar".
+    role: str
+
+
+class Representatives(_Frozen):
+    # "ok": all that the file has, perhaps none. "partial": there may be others, because one of the company's
+    # registration numbers stands for several companies. "unavailable": nothing can be told, because all of them do or
+    # the company is not in the file. "failed": the lookup failed.
+    status: Literal["ok", "partial", "unavailable", "failed"]
+    file_date: date | None = None
+    # The first few, administrators before others, and how many more there are.
+    people: list[Representative] = []
+    more: int = 0
+
+
 class SourceResult(_Frozen):
     source: str
     status: Literal["ok", "not_found", "failed"]
@@ -44,6 +99,10 @@ class SourceResult(_Frozen):
     # Courts only: every case found, also those beyond the listed ones. Data for comparison, never to be shown.
     # None in what was stored before this field.
     case_keys: list[CaseKey] | None = None
+    # Courts only. For the user, not for rules, summary or watches. None in what was stored before this field.
+    overview: CourtOverview | None = None
+    # Registry only, likewise. None also if the representatives were never imported.
+    representatives: Representatives | None = None
 
 
 class Company(_Frozen):

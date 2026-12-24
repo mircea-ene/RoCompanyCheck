@@ -51,6 +51,11 @@ _PLACES_BY_CODE |= {
 _PLACES_BY_CODE |= {f"SECTORUL{number}BUCURESTI": f"Sectorul {number} București" for number in range(1, 7)}
 
 
+def is_place(name: str) -> bool:
+    """Whether a name in capitals and without diacritics is that of a place with a court."""
+    return name.translate(_PLAIN) in _PLACES_BY_CODE
+
+
 def court_name(code: str) -> str:
     """The court's readable name. An unknown place keeps its code, and an unknown kind of court the whole code."""
     for prefix, kind in _KINDS.items():
