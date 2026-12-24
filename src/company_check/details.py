@@ -1,4 +1,4 @@
-"""The details of a report, for the chat, the command line and the PDF: figures, ratios, court overview and people.
+"""The details of a report, for the bot, the command line and the PDF: figures, ratios, court overview and people.
 
 They hold names from the sources, so nothing here is for Claude or for a log.
 """
@@ -29,8 +29,8 @@ FIGURES = (
     "total_debt",
     "employees",
 )
-_GROUPS = ("started", "against", "own_insolvency", "creditor", "criminal", "other")
-# How many of the suing parties, and of the creditors, the chat lists. The PDF lists all that the report has.
+COURT_GROUPS = ("started", "against", "own_insolvency", "creditor", "criminal", "other")
+# How many of the suing parties, and of the creditors, the command line lists. The PDF lists all that the report has.
 _LISTED_PARTIES = 10
 # The roles in the registry file, in lowercase and without diacritics. Others are shown as they are.
 _ROLES = {
@@ -88,17 +88,23 @@ def _ratio(part: int, whole: int, lang: Lang) -> str:
     return localized(text, lang)
 
 
-def balance(result: SourceResult, lang: Lang) -> Balance:
-    texts = TEXTS[lang]
+def figures_by_year(result: SourceResult) -> dict[str, dict[int, int]]:
+    """The figures of the balance sheets by key and year."""
     values: dict[str, dict[int, int]] = {}
     for fact in result.facts:
         if fact.value is not None and fact.as_of:
             values.setdefault(fact.key, {})[fact.as_of.year] = fact.value
-    years = sorted({year for by_year in values.values() for year in by_year})
     # A year has a profit and a loss, and the one that did not happen is 0 and says nothing.
     for one, other in (("net_profit", "net_loss"), ("net_loss", "net_profit")):
         if not any(values.get(one, {}).values()) and any(values.get(other, {}).values()):
             values.pop(one, None)
+    return values
+
+
+def balance(result: SourceResult, lang: Lang) -> Balance:
+    texts = TEXTS[lang]
+    values = figures_by_year(result)
+    years = sorted({fact.as_of.year for fact in result.facts if fact.value is not None and fact.as_of})
 
     def ratio(part: str, whole: str, without: Callable[[int], str]) -> list[str | None]:
         row = []
@@ -138,7 +144,7 @@ def _overview_lines(result: SourceResult, overview: CourtOverview, lang: Lang) -
     lines = [f"{texts['fact.case_count']}: {overview.total}"]
     if since:
         lines.append(f"{texts['fact.searched_from']}: {format_date(date.fromisoformat(str(since)), lang)}")
-    lines += [f"{texts[f'overview.{group}']}: {getattr(overview, group)}" for group in _GROUPS]
+    lines += [f"{texts[f'overview.{group}']}: {getattr(overview, group)}" for group in COURT_GROUPS]
     if overview.categories:
         counts = ", ".join(f"{name or texts['overview.no_category']} {cases}" for name, cases in overview.categories)
         lines.append(f"{texts['overview.categories']}: {counts}")
@@ -225,7 +231,7 @@ def people_section(result: SourceResult, lang: Lang) -> Section:
 
 
 def sections(report: Report, lang: Lang) -> list[Section]:
-    """The details for the chat and the command line, but for the link to the list of tax debts."""
+    """The details for the command line, but for the link to the list of tax debts."""
     texts = TEXTS[lang]
     results = {result.source: result for result in report.results}
 

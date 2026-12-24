@@ -1,0 +1,382 @@
+"""A report as one Telegram message, which shows either the report itself or one of its sections.
+
+What does not fit is cut at the end of a list, and the message says that the PDF has it.
+"""
+
+import html
+from collections.abc import Sequence
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+from urllib.parse import urlsplit
+
+from company_check.details import (
+    COURT_GROUPS,
+    FIGURES,
+    TAX_DEBTS_URL,
+    Line,
+    balance,
+    creditors_section,
+    figures_by_year,
+    people_section,
+    suing_section,
+)
+from company_check.messages import (
+    MESSAGE_LIMIT,
+    closing_line,
+    code,
+    heading,
+    report_company_lines,
+    safe,
+    visible_length,
+)
+from company_check.models import CourtParty, Report, SourceResult
+from company_check.presentation import BUCHAREST, Page, day, pages, source_line, source_notes, status_of
+from company_check.texts import TEXTS, Lang, format_amount, format_date, localized, percent_change, short_amount
+
+_MARKS = {"serious": "🔴", "warning": "🟠", "info": "🔵"}
+# How many parties, and how many categories of cases, a section lists. Fewer if they would not fit.
+_LISTED = (10, 5, 2)
+# The most of a name, a role or a category in a list.
+_ENTRY_LIMIT = 170
+# From this amount on, the table is in millions.
+_MILLIONS_FROM = 10_000_000
+_TABLE_WIDTH = 34
+
+
+def view(report: Report, section: str, lang: Lang) -> list[str]:
+    """The message that shows this section, or the report itself for "brief"."""
+    results = {result.source: result for result in report.results}
+    if section == "brief":
+        return _brief(report, results, lang)
+    body = []
+    for most in _LISTED:
+        match section:
+            case "finances":
+                body = _finances(results["anaf_financials"], lang)
+            case "courts":
+                body = _courts(results["courts"], lang, most)
+            case "suing":
+                body = _suing(results["courts"], lang, most)
+            case "people":
+                body = _people(results["registry"], lang, most)
+            case "sources":
+                body = _sources(report, lang)
+            case _:
+                raise ValueError(f"unknown section: {section}")
+        body = [*report_company_lines(report), "", *body, "", closing_line(report, lang)]
+        if visible_length("\n".join(body)) <= MESSAGE_LIMIT:
+            break
+    return body
+
+
+# --- The report ---
+
+
+def _gaps(report: Report, results: dict[str, SourceResult], lang: Lang) -> list[str]:
+    """What was not checked, or not in full, by name."""
+    texts = TEXTS[lang]
+    failed = [texts[f"source.{result.source}"] for result in report.results if result.status == "failed"]
+    partial = [texts[f"source.{r.source}"] for r in report.results if r.partial and r.status != "failed"]
+    people = results["registry"].representatives
+    if people and people.status in ("failed", "not_imported"):
+        failed.append(texts["gaps.people"])
+    named = (("gaps.failed", failed), ("gaps.partial", partial))
+    return [f"⚠️ {texts[key].format(sources=', '.join(sources))}" for key, sources in named if sources]
+
+
+def _key_figures(result: SourceResult, lang: Lang) -> list[str]:
+    """The newest revenue, profit or loss, equity and debt, each with its change from the year before."""
+    texts = TEXTS[lang]
+    if result.status == "not_found":
+        return [f"📊 {source_line(result.source, result.status, lang)}"]
+    values = figures_by_year(result)
+    keys = ("net_revenue", "net_profit", "net_loss", "total_equity", "total_debt")
+    years = [year for key in keys for year in values.get(key, {})]
+    if not years:
+        return []
+    year = max(years)
+    now, before = ({key: values.get(key, {}).get(y) for key in keys} for y in (year, year - 1))
+    outcome, other = ("net_loss", "net_profit") if now["net_loss"] else ("net_profit", "net_loss")
+    if now[outcome] is None:
+        outcome = other
+
+    lines, compared = [], False
+    for key in ("net_revenue", outcome, "total_equity", "total_debt"):
+        if now[key] is None:
+            continue
+        label = texts["key.net_revenue" if key == "net_revenue" else f"fact.{key}"]
+        change = percent_change(before[key], now[key])
+        if key == outcome and now[key] and before[other]:
+            change = texts["key.loss_before" if key == "net_profit" else "key.profit_before"].format(year=year - 1)
+        compared |= change is not None
+        change = f" · {html.escape(change, quote=False)}" if change else ""
+        lines.append(f"{label}: {short_amount(now[key], lang)}{change}")
+    title = texts["key.compared" if compared else "key.year"].format(year=year, before=year - 1)
+    return [heading("📊", title), *lines]
+
+
+def _case_counts(result: SourceResult, lang: Lang) -> list[str]:
+    texts = TEXTS[lang]
+    values = {fact.key: fact.value for fact in result.facts}
+    if result.status == "failed" or "case_count" not in values:
+        return []
+    since = format_date(date.fromisoformat(str(values["searched_from"])), lang)
+    matched = texts["key.matched"].format(date=since)
+    lines = [f"⚖️ <b>{texts['key.cases']}:</b> {values['case_count']} ({matched})"]
+    if (overview := result.overview) and overview.total:
+        lines.append(f"{texts['key.against']}: {overview.against} · {texts['key.started']}: {overview.started}")
+    if result.partial:
+        lines.append(texts["chat.partial"])
+    return lines
+
+
+def _summary(report: Report, lang: Lang, room: int) -> list[str]:
+    """The sentences in a block that opens with a tap, as many as fit in `room`."""
+    if not report.sentences:
+        return []
+    texts = TEXTS[lang]
+    title, rest = heading("📝", texts["report.summary"]), texts["chat.pdf_rest"]
+    room -= visible_length(title) + len(rest) + 2
+    lines = []
+    for sentence in report.sentences:
+        line = f"• {safe(sentence.text)}"
+        room -= visible_length(line) + 1
+        if room < 0:
+            lines.append(rest)
+            break
+        lines.append(line)
+    # Telegram folds a block of more than three lines, and shows a shorter one whole.
+    return [title, f"<blockquote expandable>{'\n'.join(lines)}</blockquote>"]
+
+
+def _brief(report: Report, results: dict[str, SourceResult], lang: Lang) -> list[str]:
+    texts = TEXTS[lang]
+    gaps = _gaps(report, results, lang)
+    flags = [f"{_MARKS[flag.severity]} {texts[f'flag.{flag.code}.title']}" for flag in report.flags]
+    if not flags:
+        mark, none = ("⚠️", "report.no_flags.gaps") if gaps else ("✅", "report.no_flags")
+        flags = [f"{mark} {texts['report.flags']}: {texts[none]}"]
+    blocks = [
+        report_company_lines(report),
+        [*flags, *gaps],
+        _key_figures(results["anaf_financials"], lang),
+        _case_counts(results["courts"], lang),
+    ]
+    end = closing_line(report, lang)
+    lines = [line for block in blocks if block for line in [*block, ""]]
+    summary = _summary(report, lang, MESSAGE_LIMIT - visible_length("\n".join([*lines, "", end])))
+    return [*lines, *summary, *([""] if summary else []), end]
+
+
+# --- The sections ---
+
+
+def _origin(found: Sequence[Page], lang: Lang) -> list[str]:
+    """Where something is from, in one line: a link, or one for each year, and the dates."""
+    if not found:
+        return []
+    texts = TEXTS[lang]
+    first = found[0]
+    host = html.escape(urlsplit(first.url).netloc)
+    if len(found) == 1:
+        links = f'<a href="{html.escape(first.url)}">{host}</a>'
+    else:
+        names = [str(page.as_of.year) if page.as_of else str(number) for number, page in enumerate(found, 1)]
+        links = " · ".join(
+            f'<a href="{html.escape(page.url)}">{name}</a>' for name, page in zip(names, found, strict=True)
+        )
+        links = f"{host}: {links}"
+    parts = [links]
+    if first.retrieved_at:
+        parts.append(texts["report.retrieved"].format(date=day(first.retrieved_at, lang)))
+    # The date of the data, if it has a single one, and unless the link says it or it is the same day.
+    retrieved_on = first.retrieved_at.astimezone(BUCHAREST).date() if first.retrieved_at else None
+    single = len(found) == 1 and len({fact.as_of for fact in first.facts}) <= 1
+    if single and first.as_of and first.as_of != retrieved_on:
+        parts.append(texts["report.file_date"].format(date=format_date(first.as_of, lang)))
+    return [f"🔗 {' · '.join(parts)}"]
+
+
+def _court_origin(result: SourceResult, lang: Lang) -> list[str]:
+    return [" ".join(source_notes("courts", lang)), *_origin(pages(result), lang)]
+
+
+def _in_table(value: int | None, exponent: int, places: int, lang: Lang) -> str:
+    """An amount in thousands or millions."""
+    if value is None:
+        return "–"
+    if value == 0:
+        return "0"
+    sign, smallest = "\u2212" if value < 0 else "", Decimal(1).scaleb(-places)
+    size = Decimal(abs(value)).scaleb(-exponent).quantize(smallest, ROUND_HALF_UP)
+    # What is there must not look like nothing.
+    small = "" if size else ">" if value < 0 else "<"
+    return f"{small}{sign}{localized(f'{size or smallest:,f}', lang)}"
+
+
+def _table(values: dict[str, dict[int, int]], lang: Lang) -> list[str]:
+    """The figures by year, in thousands or millions of lei, narrow enough not to wrap on a phone."""
+    texts = TEXTS[lang]
+    years = sorted({year for by_year in values.values() for year in by_year})
+    keys = [key for key in FIGURES if key in values]
+    amounts = [abs(value) for key in keys if key != "employees" for value in values[key].values()]
+    unit, exponent = ("million", 6) if max(amounts, default=0) >= _MILLIONS_FROM else ("thousand", 3)
+    labels = ["", *(texts[f"table.{key}"] for key in keys)]
+    lines = []
+    # Without decimals if it is too wide with them.
+    for places in (1, 0):
+        columns = [labels]
+        for year in years:
+            column = [str(year)]
+            for key in keys:
+                value = values[key].get(year)
+                if key == "employees" and value is not None:
+                    column.append(format_amount(value, lang))
+                else:
+                    column.append(_in_table(value, exponent, places, lang))
+            width = max(map(len, column)) + 1
+            columns.append([cell.rjust(width) for cell in column])
+        width = max(map(len, labels))
+        lines = [first.ljust(width) + "".join(cells) for first, *cells in zip(*columns, strict=True)]
+        if len(lines[0]) <= _TABLE_WIDTH:
+            break
+    return [texts[f"table.{unit}"], f"<pre>{html.escape('\n'.join(lines), quote=False)}</pre>"]
+
+
+def _ratios(result: SourceResult, lang: Lang) -> list[str]:
+    texts = TEXTS[lang]
+    rows = balance(result, lang)
+    short = {texts[key]: texts[f"{key}.short"] for key in ("ratio.debt_to_equity", "ratio.assets_to_debt")}
+    lines = []
+    for label, row in rows.ratios:
+        by_year = [f"{year}: {text}" for year, text in zip(rows.years, row, strict=True) if text]
+        # A reason why there is no ratio is too long to share a line.
+        numbers = all(text is None or text.endswith("x") for text in row)
+        joined = (" · " if numbers else "\n").join(by_year)
+        lines += ["", heading("➗", short[label]), html.escape(joined, quote=False)]
+    return lines
+
+
+def _finances(result: SourceResult, lang: Lang) -> list[str]:
+    texts = TEXTS[lang]
+    values = figures_by_year(result)
+    if values:
+        figures = [*_table(values, lang), texts["chat.exact"], *_ratios(result, lang)]
+    else:
+        figures = [source_line(result.source, status_of(result), lang)]
+    tax_link = f'<a href="{TAX_DEBTS_URL}">{TAX_DEBTS_URL.removeprefix("https://www.").rstrip("/")}</a>'
+    return [
+        heading("📊", texts["section.finances"]),
+        *figures,
+        "",
+        heading("🏛", texts["details.taxes"]),
+        texts["tax.note"],
+        tax_link,
+        *(["", *origin] if (origin := _origin(pages(result), lang)) else []),
+    ]
+
+
+def _partial(result: SourceResult, lang: Lang) -> list[str]:
+    return [f"⚠️ {TEXTS[lang]['chat.partial']}"] if result.partial else []
+
+
+def _without_overview(title: str, result: SourceResult, lang: Lang) -> list[str]:
+    """A section for courts that were not checked, or were before the overview existed."""
+    old = result.status == "ok"
+    said = TEXTS[lang]["details.not_in_report"] if old else source_line(result.source, result.status, lang)
+    return [title, said, *(["", *_court_origin(result, lang)] if old else [])]
+
+
+def _courts(result: SourceResult, lang: Lang, most: int) -> list[str]:
+    texts = TEXTS[lang]
+    title = heading("⚖️", texts["section.courts"])
+    if not (overview := result.overview):
+        return _without_overview(title, result, lang)
+    since = next(fact.value for fact in result.facts if fact.key == "searched_from")
+    lines = [
+        title,
+        f"{texts['fact.case_count']}: {overview.total}",
+        f"{texts['fact.searched_from']}: {format_date(date.fromisoformat(str(since)), lang)}",
+        *_partial(result, lang),
+        "",
+    ]
+    for group in COURT_GROUPS:
+        count = getattr(overview, group)
+        # That there are none of the first three is worth saying.
+        if count or group in ("started", "against", "own_insolvency"):
+            lines.append(f"{texts[f'overview.{group}']}: {count}")
+    if overview.categories:
+        lines += ["", f"<b>{texts['overview.categories']}</b>"]
+        for name, cases in overview.categories[:most]:
+            lines.append(f"{safe(name or texts['overview.no_category'], _ENTRY_LIMIT)}: {cases}")
+        if len(overview.categories) > most:
+            lines.append(texts["chat.pdf_rest"])
+    return [*lines, "", texts["details.overview_note"], "", *_court_origin(result, lang)]
+
+
+def _entries(lines: Sequence[Line]) -> list[str]:
+    """The lines of a section with names, and those about what is missing."""
+    return [
+        f"• {code(line.name, _ENTRY_LIMIT)}\n  {safe(line.text, _ENTRY_LIMIT)}"
+        if line.name
+        else safe(f"{line.text[0].upper()}{line.text[1:]}")
+        for line in lines
+    ]
+
+
+def _in_pdf(parties: Sequence[CourtParty], more: int, most: int, lang: Lang) -> list[str]:
+    if len(parties) <= most:
+        return []
+    return [TEXTS[lang]["chat.pdf_first"].format(count=len(parties)) if more else TEXTS[lang]["chat.pdf_all"]]
+
+
+def _suing(result: SourceResult, lang: Lang, most: int) -> list[str]:
+    """Who sues the company, and the creditors in its own insolvency."""
+    texts = TEXTS[lang]
+    title = heading("👤", texts["section.suing"])
+    if not (overview := result.overview):
+        return _without_overview(title, result, lang)
+    lines = [
+        title,
+        texts["chat.no_proof"],
+        *_partial(result, lang),
+        "",
+        *_entries(suing_section(result, lang, most).lines),
+        *_in_pdf(overview.suing, overview.suing_more, most, lang),
+    ]
+    if creditors := creditors_section(result, lang, most):
+        lines += [
+            "",
+            heading("🏦", creditors.title),
+            texts["details.creditors_note"],
+            "",
+            *_entries(creditors.lines),
+            *_in_pdf(overview.creditors or [], overview.creditors_more, most, lang),
+        ]
+    notes = f"{texts['chat.same_name']} {texts['details.appeal_note']}"
+    return [*lines, "", notes, "", *_court_origin(result, lang)]
+
+
+def _people(result: SourceResult, lang: Lang, most: int) -> list[str]:
+    section = people_section(result, lang)
+    named = [line for line in section.lines if line.name]
+    rest = [TEXTS[lang]["chat.pdf_rest"]] if len(named) > most else []
+    lines = [*_entries(named[:most]), *rest, *_entries([line for line in section.lines if not line.name])]
+    # The line about the source has the date of the file.
+    origin, known = _origin(section.pages, lang), result.representatives
+    partial = [TEXTS[lang]["people.partial"]] if known and known.status == "partial" else []
+    notes = [*partial, *origin] if origin else section.notes
+    return [heading("👥", section.title), *lines, *(["", *notes] if notes else [])]
+
+
+def _sources(report: Report, lang: Lang) -> list[str]:
+    texts = TEXTS[lang]
+    lines = [heading("🔗", texts["report.sources"])]
+    for result in report.results:
+        name, _, status = source_line(result.source, status_of(result), lang).partition(": ")
+        mark = "⚠️ " if result.partial or result.status == "failed" else ""
+        lines += ["", f"{mark}<b>{name}:</b> {status}"]
+        if result.status != "failed" and (notes := source_notes(result.source, lang)):
+            lines.append(" ".join(notes))
+        lines += _origin(pages(result), lang)
+    return lines

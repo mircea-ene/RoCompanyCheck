@@ -1,4 +1,4 @@
-"""Telegram messages: a report as lines of HTML, the buttons under it, and sending them.
+"""Telegram messages: what they are made of, the alerts and lists, the buttons, and sending them. Reports: views.py.
 
 Text from a source is cleaned, made unable to link or mention anything, and escaped. Every line is complete HTML,
 so a long message can be cut between any two lines.
@@ -9,8 +9,7 @@ import html
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
-from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
+from typing import TYPE_CHECKING, NamedTuple
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
@@ -18,32 +17,37 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 
 from company_check.court_names import court_name
 from company_check.cui import InvalidCui, parse_cui
-from company_check.details import TAX_DEBTS_URL, sections
 from company_check.find import Found
 from company_check.models import Report
-from company_check.presentation import Page, dates, day, no_flags, pages, source_line, source_notes, status_of
+from company_check.presentation import day, source_notes
 from company_check.texts import TEXTS, Lang, format_date, printable
 
 if TYPE_CHECKING:
     from company_check.watch import Change
 
 # Telegram allows 4096, counted as the reader sees the text, in UTF-16 units. Some room is left.
-_MESSAGE_LIMIT = 4000
+MESSAGE_LIMIT = 4000
 # The most of one text from a source on a line, so that the line always fits in a message.
 _TEXT_LIMIT = 1800
+# The most of a company's name above a message.
+_NAME_LIMIT = 200
 # The most of a name on a button.
 NAME_ON_BUTTON = 40
+# The parts of a report that a button opens, in the order of the buttons. "brief" is the report itself.
+SECTIONS = ("finances", "courts", "suing", "people", "sources")
 _WORD_JOINER = "\u2060"
 # Seven or more digits, however grouped: what a phone or card number looks like.
 _NUMBER = re.compile(r"\+?\d(?:[ ().\-]?\d){6,}")
 # What a mention, hashtag, cashtag, command, link or address hangs on.
 _TRIGGER = re.compile(r"([@#$/\\.:])(?=\S)")
-# The buttons that watch or stop watching also say which report they are under.
+# The buttons that watch or stop watching also say which report they are under, and what it shows. Under an alert, and
+# in messages from an earlier version of the code, they do not say what.
+_SECTION = rf"(brief|{'|'.join(SECTIONS)})"
 _CALLBACK = re.compile(
-    r"(?:(check|details|pdf|src|remove|lang)|(watch|unwatch)):([0-9]{1,10}):(ro|en)(?(2):([0-9]{1,17}))"
+    r"(?:(check|details|pdf|src|remove|lang|report)|(watch|unwatch)|(open)):([0-9]{1,10}):(ro|en)"
+    rf"(?(2):([0-9]{{1,17}})(?::{_SECTION})?)(?(3):{_SECTION})"
 )
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-_SEVERITY_MARKS = {"serious": "🔴", "warning": "🟠", "info": "🔵"}
 _ATTEMPTS = 3
 # The longest flood wait sat out for someone who is waiting.
 _MAX_WAIT_SECONDS = 60
@@ -59,85 +63,47 @@ def inert(text: str) -> str:
     return _TRIGGER.sub(rf"\1{_WORD_JOINER}", text)
 
 
-def _clip(text: str) -> str:
-    return text if len(text) <= _TEXT_LIMIT else f"{text[:_TEXT_LIMIT]}…"
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else f"{text[:limit]}…"
 
 
-def safe(text: object) -> str:
+def safe(text: object, limit: int = _TEXT_LIMIT) -> str:
     """Text from a source, ready to be put into a message."""
-    return html.escape(inert(_clip(str(text))), quote=False)
+    return html.escape(inert(_clip(str(text), limit)), quote=False)
 
 
-def code(text: object) -> str:
+def code(text: object, limit: int = _TEXT_LIMIT) -> str:
     """Text from a source that stands by itself. Telegram recognises nothing inside `code`, and a tap copies it."""
-    return f"<code>{html.escape(printable(_clip(str(text))), quote=False)}</code>"
+    return f"<code>{html.escape(printable(_clip(str(text), limit)), quote=False)}</code>"
 
 
-def _heading(text: str) -> str:
-    return f"<b>{html.escape(text, quote=False)}</b>"
+def heading(icon: str, text: str) -> str:
+    return f"{icon} <b>{html.escape(text, quote=False)}</b>"
 
 
-def _company_lines(report: Report) -> list[str]:
-    company = report.company
-    reg_no = f", {safe(company.reg_no)}" if company.reg_no else ""
-    return [code(company.name), f"CUI {code(company.cui)}{reg_no}"]
+def notice(text: str, icon: str = "⚠️") -> str:
+    """One of the bot's own texts as a message: what it is about in bold, and the rest below."""
+    title, stop, rest = text.partition(". ")
+    if not rest:
+        return f"{icon} {html.escape(text, quote=False)}"
+    return f"{heading(icon, title + stop.strip())}\n{html.escape(rest, quote=False)}"
 
 
-def brief(report: Report, lang: Lang) -> list[str]:
+def company_lines(name: str, cui: int, reg_no: str = "") -> list[str]:
+    """What stands above everything about a company."""
+    number = f" · {safe(reg_no)}" if reg_no else ""
+    return [f"🏢 <b>{safe(name, _NAME_LIMIT)}</b>", f"CUI {code(cui)}{number}"]
+
+
+def report_company_lines(report: Report) -> list[str]:
+    return company_lines(report.company.name, report.company.cui, report.company.reg_no)
+
+
+def closing_line(report: Report, lang: Lang) -> str:
+    """What stands under everything taken from a report."""
     texts = TEXTS[lang]
-    flags = [
-        f"{_SEVERITY_MARKS[flag.severity]} {texts[f'flag.{flag.code}.title']} ({texts[f'severity.{flag.severity}']})"
-        for flag in report.flags
-    ]
-    return [
-        *_company_lines(report),
-        "",
-        _heading(texts["report.flags"]),
-        *(flags or [no_flags(report, lang)]),
-        "",
-        _heading(texts["report.summary"]),
-        *(f"• {safe(sentence.text)}" for sentence in report.sentences),
-        "",
-        texts["report.checked_on"].format(date=day(report.created_at, lang)),
-        texts["report.disclaimer"],
-    ]
-
-
-def _link(url: str) -> str:
-    return f'<a href="{html.escape(url)}">{html.escape(urlsplit(url).netloc)}</a>'
-
-
-def _page_lines(found: Sequence[Page], lang: Lang) -> list[str]:
-    return [f"{_link(page.url)}: {dates(page.retrieved_at, page.as_of, lang)}" for page in found]
-
-
-def sources_view(report: Report, lang: Lang) -> list[str]:
-    lines = [*_company_lines(report), "", _heading(TEXTS[lang]["report.sources"])]
-    for result in report.results:
-        lines += ["", _heading(source_line(result.source, status_of(result), lang)), *source_notes(result.source, lang)]
-        lines += _page_lines(pages(result), lang)
-    return [*lines, "", TEXTS[lang]["report.disclaimer"]]
-
-
-def details(report: Report, lang: Lang) -> list[str]:
-    """The figures, ratios, court overview and people that the brief leaves out."""
-    texts = TEXTS[lang]
-    lines = _company_lines(report)
-    for section in sections(report, lang):
-        lines += ["", _heading(section.title)]
-        lines += [f"• {f'{code(line.name)}: ' if line.name else ''}{safe(line.text)}" for line in section.lines]
-        lines += [html.escape(note, quote=False) for note in section.notes]
-        lines += _page_lines(section.pages, lang)
-    return [
-        *lines,
-        "",
-        _heading(texts["details.taxes"]),
-        texts["details.taxes_note"],
-        _link(TAX_DEBTS_URL),
-        "",
-        texts["report.checked_on"].format(date=day(report.created_at, lang)),
-        texts["report.disclaimer"],
-    ]
+    checked_on = texts["report.checked_on"].format(date=day(report.created_at, lang))
+    return f"<i>{checked_on} · {texts['report.disclaimer']}</i>"
 
 
 def _change_line(change: "Change", lang: Lang) -> str:
@@ -177,23 +143,31 @@ def change_lines(report: Report, changes: Sequence["Change"], lang: Lang) -> lis
     texts = TEXTS[lang]
     kinds = {"new_case", "found_case", "misdated_case", "own_case", "older_cases", "courts_renamed"}
     about_courts = any(change.kind in kinds or "insolvency_case" in change.values for change in changes)
-    court_notes = source_notes("courts", lang) if about_courts else []
+    court_notes = ["", " ".join(source_notes("courts", lang))] if about_courts else []
     return [
-        _heading(texts["watch.changes"]),
-        *_company_lines(report),
+        heading("🔔", texts["watch.changes"]),
+        "",
+        *report_company_lines(report),
         "",
         *(f"• {_change_line(change, lang)}" for change in changes),
         *court_notes,
         "",
-        texts["report.checked_on"].format(date=day(report.created_at, lang)),
-        texts["report.disclaimer"],
+        closing_line(report, lang),
     ]
 
 
 def notice_lines(name: str, cui: int, changes: Sequence["Change"], lang: Lang) -> list[str]:
     """What a watcher is told after a check that gave no report."""
-    lines = [_change_line(change, lang) for change in changes]
-    return [code(name), f"CUI {code(cui)}", *lines, "", TEXTS[lang]["report.disclaimer"]]
+    texts = TEXTS[lang]
+    return [
+        heading("🔔", texts["watch.notice"]),
+        "",
+        *company_lines(name, cui),
+        "",
+        *(f"• {_change_line(change, lang)}" for change in changes),
+        "",
+        f"<i>{texts['report.disclaimer']}</i>",
+    ]
 
 
 def found_lines(found: Found, lang: Lang) -> list[str]:
@@ -201,34 +175,34 @@ def found_lines(found: Found, lang: Lang) -> list[str]:
     texts = TEXTS[lang]
     file_date = format_date(found.file_date, lang)
     if not found.matches:
-        return [texts["find.none"].format(date=file_date)]
+        return [notice(texts["find.none"].format(date=file_date), "🔎")]
     companies = []
     for number, match in enumerate(found.matches, 1):
-        parts = [code(match.name), f"CUI {code(match.cui)}", safe(match.reg_no)]
+        parts = [f"CUI {code(match.cui)}", safe(match.reg_no)]
         if match.struck_off:
             parts.append(texts["find.struck_off"])
-        companies.append(f"{number}. {' · '.join(parts)}")
+        companies.append(f"{number}. {code(match.name)}\n{' · '.join(parts)}")
     return [
-        texts["find.one" if len(companies) == 1 else "find.choose"],
+        notice(texts["find.one" if len(companies) == 1 else "find.choose"], "🔎"),
         *([texts["find.more"]] if found.more else []),
         "",
         *companies,
         "",
-        texts["find.source"].format(date=file_date),
+        f"<i>{texts['find.source'].format(date=file_date)}</i>",
     ]
 
 
-def _visible_length(line: str) -> int:
+def visible_length(line: str) -> int:
     return len(html.unescape(re.sub(r"<[^>]*>", "", line)).encode("utf-16-le")) // 2
 
 
 def _fitting(line: str) -> str:
     """The line, cut to fit a message if need be. A cut line loses its formatting, so that no tag is left open."""
-    if _visible_length(line) <= _MESSAGE_LIMIT:
+    if visible_length(line) <= MESSAGE_LIMIT:
         return line
     # What stood in `code` until now needs the joiners, which count too.
     text = inert(html.unescape(re.sub(r"<[^>]*>", "", line)).replace(_WORD_JOINER, ""))
-    cut = text.encode("utf-16-le")[: (_MESSAGE_LIMIT - 1) * 2].decode("utf-16-le", errors="ignore")
+    cut = text.encode("utf-16-le")[: (MESSAGE_LIMIT - 1) * 2].decode("utf-16-le", errors="ignore")
     return f"{html.escape(cut, quote=False)}…"
 
 
@@ -237,8 +211,8 @@ def split(lines: Sequence[str]) -> list[str]:
     parts: list[list[str]] = [[]]
     length = 0
     for line in map(_fitting, lines):
-        size = _visible_length(line) + 1
-        if parts[-1] and length + size > _MESSAGE_LIMIT:
+        size = visible_length(line) + 1
+        if parts[-1] and length + size > MESSAGE_LIMIT:
             parts.append([])
             length = 0
         parts[-1].append(line)
@@ -254,42 +228,76 @@ def stamp(report: Report) -> int:
     return (report.created_at - _EPOCH) // timedelta(microseconds=1)
 
 
-def callback_data(action: str, cui: int, lang: Lang, report_stamp: int = 0) -> str:
+class Button(NamedTuple):
+    """What a button does."""
+
+    action: str
+    cui: int
+    lang: Lang
+    # Which report it is under. 0: it does not say.
+    stamp: int = 0
+    # What it opens, or what the report it is under shows. "": it does not say.
+    section: str = ""
+
+
+def callback_data(action: str, cui: int, lang: Lang, report_stamp: int = 0, section: str = "") -> str:
     data = f"{action}:{cui}:{lang}"
-    return f"{data}:{report_stamp}" if action in ("watch", "unwatch") else data
+    if action in ("watch", "unwatch"):
+        data += f":{report_stamp}"
+    return f"{data}:{section}" if section else data
 
 
-def parse_callback(data: str | None) -> tuple[str, int, Lang, int] | None:
-    """The action, CUI, language and report of a button, or None. A client can send any data, so it is checked."""
+def parse_callback(data: str | None) -> Button | None:
+    """What a button does, or None. A client can send any data, so it is checked."""
     match = _CALLBACK.fullmatch(data or "")
     if match is None:
         return None
-    other, watching, digits, lang, report_stamp = match.groups()
-    action, report_stamp = other or watching, int(report_stamp or 0)
+    plain, watching, opening, digits, lang, report_stamp, shown, opened = match.groups()
+    action = plain or watching or opening
     if action == "lang":
-        return (action, 0, lang, 0) if digits == "0" else None
+        return Button(action, 0, lang) if digits == "0" else None
     try:
         cui = parse_cui(digits)
     except InvalidCui:
         return None
-    return action, cui, lang, report_stamp
+    return Button(action, cui, lang, int(report_stamp or 0), shown or opened or "")
 
 
-def button(text: str, action: str, cui: int, lang: Lang, report_stamp: int = 0) -> InlineKeyboardButton:
-    return InlineKeyboardButton(text=text, callback_data=callback_data(action, cui, lang, report_stamp))
+def button(
+    text: str, action: str, cui: int, lang: Lang, report_stamp: int = 0, section: str = ""
+) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=callback_data(action, cui, lang, report_stamp, section))
 
 
-def report_keyboard(cui: int, lang: Lang, watched: bool, stamp: int) -> InlineKeyboardMarkup:
+def _watch_button(cui: int, lang: Lang, watched: bool, stamp: int, section: str = "") -> InlineKeyboardButton:
+    action = "unwatch" if watched else "watch"
+    return button(TEXTS[lang][f"button.{action}"], action, cui, lang, stamp, section)
+
+
+def report_keyboard(cui: int, lang: Lang, watched: bool, stamp: int, opened: str = "brief") -> InlineKeyboardMarkup:
+    """The buttons under a report. Each says what a tap is to show, so a second tap changes nothing."""
     texts = TEXTS[lang]
-    watch = "unwatch" if watched else "watch"
+    sections = []
+    for section in SECTIONS:
+        text = texts[f"button.{section}"]
+        if section == opened:
+            sections.append(button(f"▾ {text}", "open", cui, lang, section="brief"))
+        else:
+            sections.append(button(text, "open", cui, lang, section=section))
+    if opened != "brief":
+        sections.append(button(texts["button.back"], "open", cui, lang, section="brief"))
+    rows = [sections[start : start + 2] for start in range(0, len(sections), 2)]
+    pdf = button(texts["button.pdf"], "pdf", cui, lang)
+    return InlineKeyboardMarkup(inline_keyboard=[*rows, [pdf, _watch_button(cui, lang, watched, stamp, opened)]])
+
+
+def alert_keyboard(cui: int, lang: Lang, watched: bool, stamp: int) -> InlineKeyboardMarkup:
+    """The buttons under an alert. The report opens in a message of its own, so that the alert stays."""
+    texts = TEXTS[lang]
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [
-                button(texts["button.details"], "details", cui, lang),
-                button(texts["button.pdf"], "pdf", cui, lang),
-                button(texts["button.sources"], "src", cui, lang),
-            ],
-            [button(texts[f"button.{watch}"], watch, cui, lang, stamp)],
+            [button(texts["button.report"], "report", cui, lang)],
+            [button(texts["button.pdf"], "pdf", cui, lang), _watch_button(cui, lang, watched, stamp)],
         ]
     )
 

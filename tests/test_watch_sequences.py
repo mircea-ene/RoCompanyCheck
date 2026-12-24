@@ -309,18 +309,24 @@ BULLETS = {
 }
 UNCHECKED = {
     "en": [
-        "<code>EXEMPLU SRL</code>",
-        "CUI <code>14399840</code>",
-        "This company could not be checked since 24 December 2026, so it is currently not monitored.",
+        "🔔 <b>About a company you watch</b>",
         "",
-        "Informational only. Based on public data; verify before deciding.",
+        "🏢 <b>EXEMPLU SRL</b>",
+        "CUI <code>14399840</code>",
+        "",
+        "• This company could not be checked since 24 December 2026, so it is currently not monitored.",
+        "",
+        "<i>Informational only. Based on public data; verify before deciding.</i>",
     ],
     "ro": [
-        "<code>EXEMPLU SRL</code>",
-        "CUI <code>14399840</code>",
-        "Această companie nu a putut fi verificată din 24.12.2026, deci momentan nu este monitorizată.",
+        "🔔 <b>Despre o companie urmărită</b>",
         "",
-        TEXTS["ro"]["report.disclaimer"],
+        "🏢 <b>EXEMPLU SRL</b>",
+        "CUI <code>14399840</code>",
+        "",
+        "• Această companie nu a putut fi verificată din 24.12.2026, deci momentan nu este monitorizată.",
+        "",
+        f"<i>{TEXTS['ro']['report.disclaimer']}</i>",
     ],
 }
 

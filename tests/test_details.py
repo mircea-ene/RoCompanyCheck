@@ -1,6 +1,5 @@
 import io
 import logging
-import re
 from datetime import UTC, date, datetime
 
 import pytest
@@ -21,7 +20,6 @@ from facts import (
 )
 from pypdf import PdfReader
 
-from company_check import messages
 from company_check.details import sections
 from company_check.models import Company, CourtParty, Report, Representative, SourceResult
 from company_check.pdf import render_pdf
@@ -115,7 +113,7 @@ def test_a_ratio_needs_both_figures_of_the_same_year():
     assert first.endswith("0.30x (2024)")
 
 
-def test_the_unit_of_the_figures_is_said_in_the_chat():
+def test_the_unit_of_the_figures_is_said():
     assert section(make(), "details.balance")[-1] == "Amounts in lei; employees: average number."
 
 
@@ -161,7 +159,7 @@ def many(count: int, more: int = 0) -> Report:
     return make(cases=detailed_courts(suing=parties, suing_more=more))
 
 
-def test_the_chat_lists_ten_and_the_pdf_all():
+def test_the_command_line_lists_ten_and_the_pdf_all():
     report = many(100, more=7)
     lines = section(report, "details.suing")
     assert [line for line in lines if line.startswith("PARTEA")][-1].startswith("PARTEA 009")
@@ -183,7 +181,7 @@ def test_there_is_no_section_of_creditors_without_an_own_insolvency():
     assert squashed(TEXTS["en"]["details.creditors"]) not in pdf_text(make(cases=courts()))
 
 
-def test_the_chat_lists_ten_creditors_and_the_pdf_all():
+def test_the_command_line_lists_ten_creditors_and_the_pdf_all():
     creditors = [CourtParty(f"PARTEA {n:03} SRL", 1, None) for n in range(100)]
     report = make(cases=detailed_courts(creditors=creditors, creditors_more=7))
     assert "More parties, not listed here: 97" in section(report, "details.creditors")
@@ -281,44 +279,27 @@ def test_a_report_without_representatives():
     assert lines == [TEXTS["en"]["details.not_in_report"]]
 
 
-@pytest.mark.parametrize("lang", ["ro", "en"])
-def test_tax_debts_are_never_said_to_be_absent(lang):
-    text = "\n".join(messages.details(make(), lang))
-    assert '<a href="https://www.anaf.ro/restante/">' in text
-    assert TEXTS[lang]["details.taxes_note"] in text
-
-
-# --- In the chat and in the PDF ---
+# --- In the PDF ---
 
 
 @pytest.mark.parametrize("lang", ["ro", "en"])
-def test_the_chat_and_the_pdf_show_all_of_it(lang):
+def test_the_pdf_shows_all_of_it(lang):
     report = make()
-    chat = "\n".join(messages.details(report, lang))
     text = pdf_text(report, lang)
-    for title in TITLES:
-        assert f"<b>{TEXTS[lang][title]}</b>" in chat
     for title in TITLES[1:]:
         assert squashed(TEXTS[lang][title]) in text, title
     for name in (SUING, SUING_PERSON, CREDITOR, PERSON):
-        assert f"<code>{name}</code>" in chat and squashed(name) in text
+        assert squashed(name) in text
     for key in ("details.suing_note", "details.taxes_note", "ratio.debt_to_equity", "report.disclaimer"):
         assert squashed(TEXTS[lang][key]) in text, key
-        assert TEXTS[lang][key] in chat, key
     for figure in ("150,000", "101,500", "1,040,000"):
         assert (figure if lang == "en" else figure.replace(",", ".")) in text
-    # Every section says where its data is from, and when it was fetched.
-    assert chat.count("source.example</a>: ") == 6
-    assert ("retrieved" if lang == "en" else "preluat") in chat
 
 
-def test_hostile_names_are_escaped_and_link_nothing():
+def test_hostile_names_make_a_pdf():
     hostile = "<b>@cineva</b> https://rau.example \u202eSRL #tag +40 721 000 000"
     cases = detailed_courts(suing=[CourtParty(hostile, 1, None)])
     report = make(cases=cases, people=represented(people=[Representative(hostile, hostile)]))
-    text = "\n".join(messages.details(report, "en"))
-    assert "<b>@cineva" not in text and "\u202e" not in text
-    assert not re.search(r"@cineva|https://rau|#tag|721 000 000", re.sub(r"<code>.*?</code>", "", text))
     assert render_pdf(report, "en").startswith(b"%PDF")
 
 
@@ -331,13 +312,11 @@ def test_characters_that_the_font_lacks_are_marked_and_not_logged(caplog):
     assert "\\u6f22" not in caplog.text and "\u6f22" not in caplog.text and "missing" not in caplog.text
 
 
-def test_long_names_fit_in_a_message_and_in_the_pdf(caplog):
+def test_long_names_fit_in_the_pdf(caplog):
     caplog.set_level(logging.DEBUG)
     parties = [CourtParty(f"{n:03}" + "W" * 117, 1, date(2026, 1, 1)) for n in range(100)]
     people = [Representative(f"{n}" + "PERSOANA " * 18, "administrator") for n in range(10)]
     report = make(cases=detailed_courts(suing=parties), people=represented(people=people))
-    parts = messages.split(messages.details(report, "ro"))
-    assert len(parts) > 1 and all(messages._visible_length(part) <= 4096 for part in parts)
     text = pdf_text(report, "ro")
     assert text.count("W" * 5) and all(f"{n:03}WWW" in text for n in range(100))
     assert "PERSOANA" not in caplog.text and "WWW" not in caplog.text

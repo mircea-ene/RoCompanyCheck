@@ -27,7 +27,7 @@ from facts import (
 from fakes import CUI, NOW, RISE, fake_bot, settings
 from pypdf import PdfReader
 
-from company_check import cli, db, messages, report, watch
+from company_check import cli, db, messages, report, views, watch
 from company_check.models import Company, Refusal, Report, SourceResult
 from company_check.pdf import render_pdf
 from company_check.rules import evaluate, facts_by_id
@@ -929,18 +929,16 @@ def test_the_keys_of_cases_are_shown_nowhere():
     built = make(healthy_results(courts=courts(*lots(30))))
 
     pages = PdfReader(io.BytesIO(render_pdf(built, "en"))).pages
-    views = [
-        "\n".join(messages.brief(built, "en")),
-        "\n".join(messages.sources_view(built, "en")),
-        "\n".join(messages.details(built, "en")),
+    shown = [
+        *("\n".join(views.view(built, section, "en")) for section in ("brief", *messages.SECTIONS)),
         cli._report_text(built, "en", details=True),
         "".join(page.extract_text() for page in pages),
         # What the prompt and the summary are made from.
         str(facts_by_id(built.results)),
     ]
 
-    assert "20/7/2025" in views[-1]
-    assert not any("21/7/2025" in view.replace("\u2060", "") for view in views)
+    assert "20/7/2025" in shown[-1]
+    assert not any("21/7/2025" in view.replace("\u2060", "") for view in shown)
 
 
 async def test_a_check_that_cannot_be_recorded_does_not_hold_up_the_others(work, monkeypatch, caplog):

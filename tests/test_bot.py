@@ -68,8 +68,9 @@ def message(user_id, text, language="en", chat_type="private", kind="message"):
     return Update.model_validate({"update_id": next(_ids), kind: message_dict(user_id, text, language, chat_type)})
 
 
-def tap(user_id, data, language="en", keyboard=None, chat_type="private"):
+def tap(user_id, data, language="en", keyboard=None, chat_type="private", message_id=None):
     shown = message_dict(user_id, "shown", chat_type=chat_type)
+    shown["message_id"] = message_id or shown["message_id"]
     if keyboard:
         shown["reply_markup"] = keyboard.model_dump(exclude_none=True)
     query = {
@@ -135,6 +136,11 @@ async def until(done):
             await asyncio.sleep(0.01)
 
 
+def said(key: str, lang="en", icon="⚠️") -> str:
+    """One of the bot's plain texts, as a message."""
+    return messages.notice(TEXTS[lang][key], icon)
+
+
 def stamped(chat, action) -> str:
     """The data of the button under the last brief."""
     return next(data for data in reversed(chat.buttons()) if data.startswith(f"{action}:"))
@@ -150,9 +156,10 @@ def assert_no_previews(requests):
 # --- Who may use the bot ---
 
 _ATTEMPTS = ["/start", f"/check {CUI}", "/watches", str(CUI), "secret words"]
-_BUTTONS = [f"{a}:{CUI}:en" for a in ("check", "pdf", "src", "remove")] + [
+_BUTTONS = [f"{a}:{CUI}:en" for a in ("check", "pdf", "src", "remove", "report")] + [
     f"watch:{CUI}:en:1",
     f"unwatch:{CUI}:en:1",
+    f"open:{CUI}:en:suing",
     "lang:0:ro",
     "junk",
 ]
@@ -296,8 +303,11 @@ async def test_a_check_shows_progress_then_the_brief(chat, text):
     assert "EXEMPLU SRL" in edits[-1].text and TEXTS["en"]["report.disclaimer"] in edits[-1].text
     assert edits[-1].reply_markup
     *others, watch_button = chat.buttons()
-    assert others == [f"details:{CUI}:en", f"pdf:{CUI}:en", f"src:{CUI}:en"]
-    assert re.fullmatch(rf"watch:{CUI}:en:\d+", watch_button)
+    assert others == [
+        *(f"open:{CUI}:en:{section}" for section in ("finances", "courts", "suing", "people", "sources")),
+        f"pdf:{CUI}:en",
+    ]
+    assert re.fullmatch(rf"watch:{CUI}:en:\d+:brief", watch_button)
     assert_no_previews(chat.session.requests)
 
 
@@ -331,7 +341,8 @@ async def test_a_recent_report_is_shown_at_once(chat, sources):
 async def test_what_is_not_a_cui_is_explained(chat, sources, text, key):
     await chat.say(text)
 
-    assert chat.texts() == [TEXTS["en"][key]]
+    icon = "⚠️" if key.startswith("cui.") else "ℹ️"
+    assert chat.texts() == [said(key, icon=icon)]
     assert not sources.calls
 
 
@@ -340,7 +351,7 @@ async def test_a_refused_company(chat, sources):
 
     await chat.say(str(CUI))
 
-    assert chat.texts()[-1] == TEXTS["en"]["refusal.not_found"]
+    assert chat.texts()[-1] == said("refusal.not_found")
 
 
 async def test_a_check_that_breaks_says_so(chat, monkeypatch, caplog):
@@ -352,7 +363,7 @@ async def test_a_check_that_breaks_says_so(chat, monkeypatch, caplog):
     await chat.say(str(CUI))
     await chat.say(str(CUI))
 
-    assert chat.texts()[-1] == TEXTS["en"]["bot.failed"]
+    assert chat.texts()[-1] == said("bot.failed")
     assert "secret words" not in caplog.text
 
 
@@ -367,7 +378,7 @@ async def test_one_check_at_a_time_for_each_user(chat, sources):
             await until(lambda: len(chat.texts()) == 4)
 
             await chat.say(str(CUI))
-            assert chat.texts() == [TEXTS["en"]["bot.busy"]]
+            assert chat.texts() == [said("bot.busy", icon="⏳")]
 
             # Another user is served while this check waits.
             await chat.say("/start", user_id=OTHER)
@@ -376,7 +387,7 @@ async def test_one_check_at_a_time_for_each_user(chat, sources):
         release.set()
     await first
     await chat.say(str(CUI))
-    assert TEXTS["en"]["bot.busy"] not in chat.texts()
+    assert said("bot.busy", icon="⏳") not in chat.texts()
 
 
 async def test_a_cancelled_check_says_it_was_interrupted(chat, sources):
@@ -388,7 +399,7 @@ async def test_a_cancelled_check_says_it_was_interrupted(chat, sources):
     with pytest.raises(asyncio.CancelledError):
         await check
 
-    assert chat.texts()[-1] == TEXTS["en"]["bot.interrupted"]
+    assert chat.texts()[-1] == said("bot.interrupted")
 
 
 @pytest.mark.parametrize("error", ["flood", "not modified"])
@@ -457,7 +468,7 @@ async def test_the_brief_arrives_when_its_edit_fails(chat, monkeypatch, error):
     }
     assert [type(r) for r in briefs] == expected[error]
     assert waited == ([3] if error == "flood" else [])
-    assert TEXTS["en"]["bot.failed"] not in chat.texts()
+    assert said("bot.failed") not in chat.texts()
 
 
 async def test_a_message_without_text_gets_the_hint(chat):
@@ -466,7 +477,7 @@ async def test_a_message_without_text_gets_the_hint(chat):
 
     await chat.feed(Update.model_validate(update))
 
-    assert chat.texts() == [TEXTS["en"]["bot.hint"]]
+    assert chat.texts() == [said("bot.hint", icon="ℹ️")]
 
 
 # --- Finding a company by name ---
@@ -498,7 +509,7 @@ async def test_one_similar_company_is_confirmed_with_a_tap(chat, sources):
     await chat.say("zarvon")
 
     (text,) = chat.texts()
-    assert TEXTS["en"]["find.one"] in text and "ZARVON TRANS SRL" in text and "3 December 2026" in text
+    assert said("find.one", icon="🔎") in text and "ZARVON TRANS SRL" in text and "3 December 2026" in text
     assert "ONRC" in text and "CC BY 4.0" in text
     assert chat.buttons() == [f"check:{CUI}:en"]
     assert not sources.calls and await chat.stored() == 0
@@ -527,7 +538,7 @@ async def test_two_companies_are_a_choice_even_if_one_has_the_very_name(chat, so
 
     (reply,) = await chat.say("zarvon", language="ro")
 
-    assert TEXTS["ro"]["find.choose"] in reply.text and TEXTS["ro"]["find.more"] not in reply.text
+    assert said("find.choose", "ro", icon="🔎") in reply.text and TEXTS["ro"]["find.more"] not in reply.text
     labels = [row[0].text for row in reply.reply_markup.inline_keyboard]
     assert labels == [
         f"ZARVON SRL · {CUI} · J40/{CUI}/2000",
@@ -553,7 +564,7 @@ async def test_no_company_with_the_name(chat, sources):
     await chat.say("mobila de lemn")
 
     (text,) = chat.texts()
-    assert TEXTS["en"]["find.none"].format(date="3 December 2026") in text
+    assert text.startswith("🔎 <b>No company with a name like this") and "of 3 December 2026.</b>\n" in text
     assert "sole traders" in text and "CUI" in text
     assert not chat.buttons() and not sources.calls
 
@@ -561,7 +572,7 @@ async def test_no_company_with_the_name(chat, sources):
 async def test_names_must_be_imported_first(chat, sources):
     await chat.say("zarvon")
 
-    assert chat.texts() == [TEXTS["en"]["find.not_imported"]]
+    assert chat.texts() == [said("find.not_imported")]
     await chat.say(str(CUI))
     assert "EXEMPLU SRL" in chat.texts()[-1]
 
@@ -574,7 +585,7 @@ async def test_a_search_that_fails_says_so_and_logs_only_the_kind(chat, monkeypa
 
     await chat.say("secret words")
 
-    assert chat.texts() == [TEXTS["en"]["bot.action_failed"]]
+    assert chat.texts() == [said("bot.action_failed")]
     assert "OSError" in caplog.text and "secret words" not in caplog.text
 
 
@@ -611,41 +622,276 @@ async def test_the_pdf_button(chat, monkeypatch):
     assert chat.session.of(AnswerCallbackQuery)
 
 
-async def test_the_sources_button(chat):
-    await chat.say(str(CUI))
+@pytest.mark.parametrize(
+    ("action", "title"), [("details", "📊 <b>Finanțe</b>"), ("src", "🔗 <b>Surse</b>"), ("report", "📝 <b>Rezumat</b>")]
+)
+async def test_the_buttons_of_earlier_messages_and_of_alerts(chat, action, title):
+    await chat.say(str(CUI), language="ro")
 
-    await chat.tap(f"src:{CUI}:en")
+    # The language is the button's, whatever the user's is now.
+    await chat.tap(f"{action}:{CUI}:ro")
 
-    (text,) = chat.texts()
-    assert "Matched by name." in text and TEXTS["en"]["report.disclaimer"] in text
+    # The report opens in a new message, because the alert is to stay.
+    (request,) = chat.session.of(SendMessage if action == "report" else EditMessageText)
+    assert title in request.text and len(chat.texts()) == 1
     assert_no_previews(chat.session.requests)
 
 
-@pytest.mark.parametrize(("lang", "title"), [("en", "Parties suing the company"), ("ro", "Părți care")])
-async def test_the_details_button(chat, sources, caplog, lang, title):
+# --- Sections ---
+
+SECTIONS = {
+    "finances": "📊 <b>Finances</b>",
+    "courts": "⚖️ <b>Court cases</b>",
+    "suing": "👤 <b>Who is suing the company</b>",
+    "people": "👥 <b>Legal representatives</b>",
+    "sources": "🔗 <b>Sources</b>",
+}
+SHOWN = 77
+
+
+def state(chat) -> tuple[str, str]:
+    """The section that the message shows, by its text, and the one its buttons mark as open."""
+    request = [r for r in chat.session.requests if isinstance(r, (SendMessage, EditMessageText))][-1]
+    (text,) = [name for name, title in {"brief": "📝 <b>Summary</b>", **SECTIONS}.items() if title in request.text]
+    marked = [
+        section
+        for section, button in zip(SECTIONS, sum(request.reply_markup.inline_keyboard, []), strict=False)
+        if button.text.startswith("▾")
+    ]
+    return text, *(marked or ["brief"])
+
+
+@pytest.mark.parametrize("section", SECTIONS)
+async def test_a_section_opens_and_closes_in_the_same_message(chat, sources, caplog, section):
     caplog.set_level(logging.DEBUG)
     sources.results["courts"] = detailed_courts()
     await chat.say(str(CUI))
     assert SUING_PERSON not in chat.texts()[-1]
-    # The language is the button's, whatever the user's is now.
-    stored = await db.fetch_report(chat.deps.pool, CUI, "en")
-    await db.save_report(chat.deps.pool, CUI, lang, stored, chat.deps.now())
     sources.calls.clear()
+    # Also after a restart.
+    chat.dispatcher = app.create_dispatcher(chat.deps)
 
-    await chat.tap(f"details:{CUI}:{lang}")
+    await chat.tap(f"open:{CUI}:en:{section}", message_id=SHOWN)
 
-    text = "\n".join(chat.texts())
-    assert title in text and SUING_PERSON in text
-    assert not sources.calls
+    answer, edit = chat.session.requests
+    assert isinstance(answer, AnswerCallbackQuery) and isinstance(edit, EditMessageText)
+    assert edit.message_id == SHOWN and "🏢 <b>EXEMPLU SRL</b>" in edit.text
+    assert state(chat) == (section, section)
+    assert (SUING_PERSON in edit.text) == (section == "suing")
+    # A tap on the open section closes it, and so does "Back".
+    closing = f"open:{CUI}:en:brief"
+    assert chat.buttons().count(closing) == 2 and f"open:{CUI}:en:{section}" not in chat.buttons()
+    assert chat.buttons()[-2:] == [f"pdf:{CUI}:en", stamped(chat, "watch")]
+    assert stamped(chat, "watch").endswith(f":{section}")
     assert_no_previews(chat.session.requests)
+
+    await chat.tap(closing, message_id=SHOWN)
+
+    assert state(chat) == ("brief", "brief") and len(chat.texts()) == 1
+    assert chat.buttons().count(closing) == 0
+    assert not sources.calls
     assert SUING not in caplog.text and SUING_PERSON not in caplog.text
 
 
-@pytest.mark.parametrize("action", ["details", "pdf", "src", "watch"])
-async def test_a_report_that_is_no_longer_stored(chat, sources, action):
-    await chat.tap(f"{action}:{CUI}:en:0" if action == "watch" else f"{action}:{CUI}:en")
+async def test_a_section_that_is_already_open_is_no_error(chat):
+    await chat.say(str(CUI))
+    chat.session.fail = lambda method: (
+        TelegramBadRequest(method, "Bad Request: message is not modified")
+        if isinstance(method, EditMessageText)
+        else None
+    )
 
-    assert chat.texts() == [TEXTS["en"]["bot.report_gone"]]
+    requests = await chat.tap(f"open:{CUI}:en:finances")
+
+    assert [type(r) for r in requests] == [AnswerCallbackQuery, EditMessageText]
+
+
+@pytest.mark.parametrize("error", ["message to edit not found", "message can't be edited"])
+async def test_a_message_that_cannot_be_edited_is_sent_anew(chat, error):
+    await chat.say(str(CUI))
+    chat.session.fail = lambda method: (
+        TelegramBadRequest(method, f"Bad Request: {error}") if isinstance(method, EditMessageText) else None
+    )
+
+    await chat.tap(f"open:{CUI}:en:courts")
+
+    assert len(chat.session.of(SendMessage)) == 1 and state(chat) == ("courts", "courts")
+    # The next tap is under the new message.
+    chat.session.fail = lambda method: None
+    await chat.tap(f"open:{CUI}:en:sources")
+    assert state(chat) == ("sources", "sources")
+
+
+async def test_a_tap_without_its_message_is_answered_in_a_new_one(chat):
+    await chat.say(str(CUI))
+    update = tap(USER, f"open:{CUI}:en:people").model_dump(exclude_none=True, by_alias=True)
+    del update["callback_query"]["message"]
+    update["callback_query"]["inline_message_id"] = "1"
+
+    await chat.feed(Update.model_validate(update))
+
+    assert len(chat.session.of(SendMessage)) == 1 and state(chat) == ("people", "people")
+
+
+async def test_a_newer_report_is_shown_with_its_date(chat, clock, sources):
+    await chat.say(str(CUI))
+    old = stamped(chat, "watch")
+    clock.now += timedelta(days=2)
+    sources.results["anaf_financials"] = financials({2025: HEALTHY_YEAR | {"net_revenue": 7_000}})
+    await chat.say(str(CUI), user_id=OTHER)
+
+    await chat.tap(f"open:{CUI}:en:finances", message_id=SHOWN)
+
+    (text,) = chat.texts()
+    assert "7.0" in text and "Checked on 25 December 2026" in text
+    # The watch button is that of the report now shown.
+    assert stamped(chat, "watch") != old.replace(":brief", ":finances")
+
+
+async def test_quick_taps_leave_the_last_one(chat):
+    """Edits that arrive in another order than the taps, or late, must not win over the last tap."""
+    await chat.say(str(CUI))
+    make_request = chat.session.make_request
+    waiting = []
+
+    async def slow(bot, method, timeout=None):  # noqa: ASYNC109 - aiogram's signature
+        if isinstance(method, EditMessageText):
+            waiting.append(method)
+            # The first takes the longest.
+            await asyncio.sleep(0.05 / len(waiting))
+        return await make_request(bot, method, timeout)
+
+    chat.session.make_request = slow
+    chat.session.requests.clear()
+    taps = ["finances", "courts", "brief", "suing"]
+
+    await asyncio.gather(
+        *(
+            chat.dispatcher.feed_update(chat.bot, tap(USER, f"open:{CUI}:en:{section}", message_id=SHOWN))
+            for section in taps
+        )
+    )
+
+    assert state(chat) == ("suing", "suing")
+    assert len(chat.session.of(AnswerCallbackQuery)) == len(taps)
+    assert not chat.session.of(SendMessage)
+
+
+async def test_the_order_of_taps_is_that_of_their_arrival(chat, monkeypatch):
+    """Reading the user's language can take longer for the first tap than for the second."""
+    await chat.say(str(CUI))
+    fetch_lang, delays = db.fetch_lang, [0.05, 0]
+
+    async def slow(pool, user_id):
+        await asyncio.sleep(delays.pop(0))
+        return await fetch_lang(pool, user_id)
+
+    monkeypatch.setattr(db, "fetch_lang", slow)
+    chat.session.requests.clear()
+
+    await asyncio.gather(
+        *(
+            chat.dispatcher.feed_update(chat.bot, tap(USER, f"open:{CUI}:en:{section}", message_id=SHOWN))
+            for section in ("finances", "courts")
+        )
+    )
+
+    assert state(chat) == ("courts", "courts")
+
+
+async def test_two_messages_open_their_sections_independently(chat):
+    await chat.say(str(CUI))
+
+    await chat.tap(f"open:{CUI}:en:finances", message_id=1)
+    await chat.tap(f"open:{CUI}:en:courts", message_id=2)
+    watch_data = stamped(chat, "watch").replace(":courts", ":finances")
+    await chat.tap(watch_data, message_id=1)
+
+    edit = chat.session.of(EditMessageText)[0]
+    assert edit.message_id == 1 and SECTIONS["finances"] in edit.text
+
+
+@pytest.mark.parametrize("section", ["brief", "suing"])
+async def test_watching_and_stopping_leave_the_section_open(chat, section):
+    await chat.say(str(CUI))
+    await chat.tap(f"open:{CUI}:en:{section}", message_id=SHOWN)
+
+    for action, other in (("watch", "unwatch"), ("unwatch", "watch")):
+        await chat.tap(stamped(chat, action), message_id=SHOWN)
+        (edit,) = chat.session.of(EditMessageText)
+        assert edit.reply_markup.inline_keyboard[-1][-1].callback_data.startswith(f"{other}:")
+        assert f":{section}" in edit.reply_markup.inline_keyboard[-1][-1].callback_data
+        chat.session.requests[:] = [edit]
+        assert state(chat) == (section, section)
+
+
+async def test_a_watch_tap_right_after_a_section_tap_keeps_the_section(chat):
+    """The second tap comes from the buttons as they were before the first."""
+    await chat.say(str(CUI))
+    before = stamped(chat, "watch")
+    chat.session.requests.clear()
+
+    await asyncio.gather(
+        *(
+            chat.dispatcher.feed_update(chat.bot, tap(USER, data, message_id=SHOWN))
+            for data in (f"open:{CUI}:en:people", before)
+        )
+    )
+
+    edit = chat.session.of(EditMessageText)[-1]
+    assert SECTIONS["people"] in edit.text
+    assert edit.reply_markup.inline_keyboard[-1][-1].callback_data.startswith("unwatch:")
+    assert edit.reply_markup.inline_keyboard[-1][-1].callback_data.endswith(":people")
+
+
+@pytest.mark.parametrize("kind", ["watch", "unwatch"])
+async def test_the_watch_button_of_an_alert_leaves_the_alert(chat, kind):
+    await chat.say(str(CUI))
+    stamp = stamped(chat, "watch").split(":")[3]
+    if kind == "unwatch":
+        await chat.tap(stamped(chat, "watch"))
+
+    await chat.tap(f"{kind}:{CUI}:en:{stamp}")
+
+    assert not chat.session.of(EditMessageText)
+    (edit,) = chat.session.of(EditMessageReplyMarkup)
+    other = "watch" if kind == "unwatch" else "unwatch"
+    assert [b.callback_data for row in edit.reply_markup.inline_keyboard for b in row] == [
+        f"report:{CUI}:en",
+        f"pdf:{CUI}:en",
+        f"{other}:{CUI}:en:{stamp}",
+    ]
+
+
+async def test_stopping_when_the_report_is_gone_still_changes_the_button(chat):
+    await chat.say(str(CUI))
+    await chat.tap(stamped(chat, "watch"))
+    unwatch = stamped(chat, "unwatch")
+    await chat.deps.pool.execute("DELETE FROM report_cache")
+
+    await chat.tap(unwatch)
+
+    (edit,) = chat.session.of(EditMessageReplyMarkup)
+    assert edit.reply_markup.inline_keyboard[-1][-1].callback_data == unwatch.replace("unwatch", "watch")
+
+
+async def test_the_messages_remembered_are_limited(chat, monkeypatch):
+    monkeypatch.setattr(app, "_REMEMBERED_MESSAGES", 2)
+    handlers = app._Handlers(chat.deps)
+    monkeypatch.setattr(app, "_Handlers", lambda deps: handlers)
+    chat.dispatcher = app.create_dispatcher(chat.deps)
+    await chat.say(str(CUI))
+    for number in range(5):
+        await chat.tap(f"open:{CUI}:en:finances", message_id=number + 1)
+        assert state(chat) == ("finances", "finances")
+    assert [message_id for _, message_id in handlers.opened] == [4, 5]
+
+
+@pytest.mark.parametrize("action", ["details", "pdf", "src", "watch", "report", "open"])
+async def test_a_report_that_is_no_longer_stored(chat, sources, action):
+    await chat.tap(f"{action}:{CUI}:en{ {'watch': ':0:brief', 'open': ':courts'}.get(action, '') }")
+
+    assert chat.texts() == [said("bot.report_gone", icon="ℹ️")]
     assert chat.buttons() == [f"check:{CUI}:en"]
     assert not sources.calls and not chat.session.of(SendDocument)
     assert await chat.deps.pool.fetchval("SELECT count(*) FROM watch") == 0
@@ -661,6 +907,7 @@ async def broken(*args, **kwargs):
         (f"pdf:{CUI}:en", app, "render_pdf"),
         (f"src:{CUI}:en", app, "load_latest"),
         (f"details:{CUI}:en", app, "load_latest"),
+        (f"open:{CUI}:en:people", app, "load_latest"),
         (f"watch:{CUI}:en:0", db, "save_watch"),
     ],
 )
@@ -675,7 +922,7 @@ async def test_a_button_that_fails_says_so(chat, monkeypatch, caplog, data, modu
 
     await chat.tap(data)
 
-    assert chat.texts()[-1] == TEXTS["en"]["bot.action_failed"]
+    assert chat.texts()[-1] == said("bot.action_failed")
     assert "secret words" not in caplog.text
 
 
@@ -694,11 +941,11 @@ async def test_the_database_is_down(chat, monkeypatch):
         monkeypatch.setattr(db, name, broken)
 
     await chat.say(str(CUI))
-    assert chat.texts()[-1] == TEXTS["en"]["bot.failed"]
+    assert chat.texts()[-1] == said("bot.failed")
     await chat.tap(f"pdf:{CUI}:en")
-    assert chat.texts()[-1] == TEXTS["en"]["bot.action_failed"]
+    assert chat.texts()[-1] == said("bot.action_failed")
     await chat.say("/watches")
-    assert chat.texts() == [TEXTS["en"]["bot.action_failed"]]
+    assert chat.texts() == [said("bot.action_failed")]
 
 
 @pytest.mark.parametrize("data", [f"check:{CUI}:en", f"pdf:{CUI}:en", "lang:0:ro"])
@@ -711,7 +958,7 @@ async def test_a_tap_that_cannot_be_answered_is_still_served(chat, data):
     requests = await chat.tap(data)
 
     assert len(requests) > 1
-    assert TEXTS["en"]["bot.action_failed"] not in chat.texts()
+    assert said("bot.action_failed") not in chat.texts()
 
 
 async def test_a_list_that_fails_says_so(chat, monkeypatch):
@@ -719,7 +966,7 @@ async def test_a_list_that_fails_says_so(chat, monkeypatch):
 
     await chat.say("/watches")
 
-    assert chat.texts() == [TEXTS["en"]["bot.action_failed"]]
+    assert chat.texts() == [said("bot.action_failed")]
 
 
 @pytest.mark.parametrize("data", [f"remove:{CUI}:en", f"unwatch:{CUI}:en:0"])
@@ -755,23 +1002,23 @@ async def test_watch_list_and_stop(chat):
     watch_data = stamped(chat, "watch")
 
     await chat.tap(watch_data)
-    assert len(chat.session.of(EditMessageReplyMarkup)) == 1
+    assert len(chat.session.of(EditMessageText)) == 1
     assert chat.buttons()[-1] == watch_data.replace("watch", "unwatch")
-    assert chat.texts() == [TEXTS["en"]["bot.watching"].format(cui=f"<code>{CUI}</code>")]
+    assert chat.texts()[1:] == [TEXTS["en"]["bot.watching"].format(cui=f"<code>{CUI}</code>")]
     assert await db.is_watched(chat.deps.pool, USER, CUI)
     await chat.say(str(CUI))
     assert chat.buttons()[-1].startswith(f"unwatch:{CUI}:en:")
 
     await chat.say("/watches")
     (listing,) = chat.session.of(SendMessage)
-    assert listing.text == TEXTS["en"]["bot.watches"]
+    assert listing.text == said("bot.watches", icon="🔔")
     assert chat.buttons() == [f"remove:{CUI}:en"]
     assert "EXEMPLU SRL" in listing.reply_markup.inline_keyboard[0][0].text
     await chat.say("/watches", user_id=OTHER)
-    assert chat.texts() == [TEXTS["en"]["bot.no_watches"]]
+    assert chat.texts() == [said("bot.no_watches", icon="🔔")]
 
     await chat.tap(f"remove:{CUI}:en", keyboard=listing.reply_markup)
-    assert chat.texts() == [TEXTS["en"]["bot.no_watches"]]
+    assert chat.texts() == [said("bot.no_watches", icon="🔔")]
     assert not await db.is_watched(chat.deps.pool, USER, CUI)
 
 
@@ -828,10 +1075,23 @@ async def test_watching_under_an_old_brief_shows_the_current_one_first(chat, clo
 
     await chat.tap(old_button)
 
-    brief, watching = chat.texts()
-    assert "Net loss" in brief and "EXEMPLU SRL" in brief
-    assert watching.startswith("Watching")
+    # In the same message, and only then the watch begins.
+    assert [type(r) for r in chat.session.requests[1:]] == [EditMessageText, EditMessageText, SendMessage]
+    brief, _, watching = chat.texts()
+    assert "Net loss" in brief and "25 December 2026" in brief
+    assert "<b>Watching</b>" in watching
     assert "Net loss" in await watched_baseline(chat) or "net_loss" in await watched_baseline(chat)
+
+
+async def test_watching_under_an_old_alert_shows_the_current_report_in_a_new_message(chat):
+    await chat.say(str(CUI))
+
+    await chat.tap(f"watch:{CUI}:en:1")
+
+    report, watching = chat.session.of(SendMessage)
+    assert TEXTS["en"]["report.disclaimer"] in report.text and "<b>Watching</b>" in watching.text
+    assert report.reply_markup.inline_keyboard[-1][-1].callback_data.startswith("unwatch:")
+    assert not chat.session.of(EditMessageText)
 
 
 async def test_watching_names_the_sources_that_are_incomplete(chat, sources):
@@ -934,7 +1194,7 @@ async def test_stopping_the_bot_cancels_a_running_check(chat, sources, monkeypat
     os.kill(os.getpid(), signal.SIGINT)
     await asyncio.wait_for(serving, 5)
 
-    assert chat.texts()[-1] == TEXTS["en"]["bot.interrupted"]
+    assert chat.texts()[-1] == said("bot.interrupted")
 
 
 async def test_the_scheduler_starts_only_once_polling_works(chat, monkeypatch):

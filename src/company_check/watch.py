@@ -473,7 +473,7 @@ async def _tell(
                 known = watched.baseline
                 lines = messages.notice_lines(known.company.name if known else str(cui), cui, changes, lang)
             stamp = messages.stamp(known) if known else 0
-            keyboard = messages.report_keyboard(cui, lang, watched=True, stamp=stamp)
+            keyboard = messages.alert_keyboard(cui, lang, watched=True, stamp=stamp)
             await messages.send(bot, user_id, lines, keyboard, _MAX_WAIT_SECONDS)
         baseline = after.baseline.model_dump_json(exclude=_NOT_KEPT) if after.baseline else None
         gone, memory = after.gone, after.memory.model_dump_json()
