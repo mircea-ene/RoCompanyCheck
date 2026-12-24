@@ -36,6 +36,18 @@ CREATE TABLE IF NOT EXISTS onrc_company (cui bigint NOT NULL, reg_no text NOT NU
 -- Create an index only after checking that it is missing, here and for later tables: CREATE INDEX IF NOT EXISTS
 -- locks the table even when the index exists, so it would wait for a running import to finish.
 {_create_index("onrc_company_cui_idx", "onrc_company", "btree (cui)")}
+-- `shared`: the number stands for more than one company in the file, so nothing can be told from it and its row has no
+-- status. Null in rows from before the column. ALTER TABLE locks the table even when there is nothing to add.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT FROM pg_attribute
+        WHERE attrelid = to_regclass('onrc_company') AND attname = 'shared' AND NOT attisdropped
+    ) THEN
+        ALTER TABLE onrc_company ADD COLUMN shared boolean;
+    END IF;
+END
+$$;
 -- Each name of each company that can be checked. `search` is what names.search_name makes of it, with a space before
 -- and after. Compared byte by byte, so that an index on it can find what a name starts with.
 -- `struck_off`: the company is struck off, and not only one of its registrations.

@@ -10,6 +10,7 @@ from anthropic import AsyncAnthropicBedrock
 from pydantic import BaseModel
 
 from company_check.models import Fact, Flag, Sentence, SourceResult
+from company_check.presentation import has_gaps
 from company_check.rules import facts_by_id
 from company_check.texts import TEXTS, VOCABULARY, Lang, Vocabulary, format_amount, format_date
 
@@ -357,6 +358,8 @@ def _other_statuses(facts: dict[str, Fact], flags: Sequence[Flag], lang: Lang) -
     elif operating and old:
         values = {"operating": operating.value, "deregistered": old.value}
         sentences.append(_sentence(lang, "summary.moved", [operating, old], **values))
+    elif old:
+        names[_DEREGISTERED] = old
     if names:
         quoted = "; ".join(TEXTS[lang]["quoted"].format(text=fact.value) for fact in names.values())
         sentences.append(_sentence(lang, "summary.other_statuses", list(names.values()), statuses=quoted))
@@ -405,7 +408,7 @@ def template_summary(
     facts = facts_by_id(results)
     sentences = [sentence for flag in flags for sentence in _flag_sentences(flag, facts, lang)]
     if not flags and any(result.status != "failed" for result in results):
-        sentences.append(_sentence(lang, "summary.no_flags"))
+        sentences.append(_sentence(lang, "summary.no_flags.gaps" if has_gaps(results) else "summary.no_flags"))
     sentences += _other_statuses(facts, flags, lang)
     sentences += _source_gaps(results, lang)
     stated = {fact_id for flag in flags if flag.code in _FLAGS_WITH_FIGURES for fact_id in flag.fact_ids}

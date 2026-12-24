@@ -849,3 +849,25 @@ def test_a_figure_that_a_flag_states_is_not_said_again(claude):
     for figure in ("812,400 lei (2025)", "-1 lei (2025)", "100,000 lei (2025)"):
         assert sum(figure in text for text in texts) == 1, figure
     assert "Total debt was 90,000 lei (2025)." in texts
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_a_company_whose_registry_data_cannot_be_told_apart_does_not_look_clean(lang):
+    unchecked = SourceResult(source="registry", status="failed", facts=[])
+
+    texts = summary_texts([*healthy()[:3], unchecked], lang)
+
+    assert TEXTS[lang]["summary.no_flags"] not in texts
+    assert TEXTS[lang]["summary.no_flags.gaps"] in texts
+    assert TEXTS[lang]["summary.failed"].format(sources=TEXTS[lang]["source.registry"]) in texts
+    assert TEXTS[lang]["summary.no_flags"] in summary_texts(healthy(), lang)
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_a_struck_off_registration_that_raised_no_flag_is_still_told(lang):
+    partly = registry((1084, "radiată")).model_copy(update={"partial": True})
+
+    texts = summary_texts([*healthy()[:3], partly], lang)
+
+    assert any("radiată" in text for text in texts)
+    assert TEXTS[lang]["summary.partial"].format(sources=TEXTS[lang]["source.registry"]) in texts

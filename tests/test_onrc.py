@@ -5,6 +5,7 @@ from datetime import date
 import httpx
 import pytest
 
+from company_check import db
 from company_check.find import find_companies
 from company_check.sources import onrc
 
@@ -552,13 +553,14 @@ async def test_data_missing_from_an_older_import_is_imported_with_the_same_date(
     assert await pool.fetchval(f"SELECT count(*) FROM {table}") == 2
 
 
-async def test_older_files_do_not_replace_newer_ones_that_lack_names(pool):
+async def test_older_files_do_not_replace_newer_ones_that_lack_names(pool, caplog):
     await run(pool, Portal())
     await pool.execute("DELETE FROM onrc_name")
 
     assert await run(pool, Portal(day="05.11.2026")) == date(2026, 12, 3)
 
     assert await names(pool) == []
+    assert "--force" in caplog.text
 
 
 async def test_the_name_indexes_survive_an_import(pool):
@@ -615,3 +617,117 @@ async def test_logs_hold_nothing_about_people(pool, monkeypatch, caplog):
 
     assert "od_reprezentanti_legali.csv: 2 unreadable lines" in caplog.text
     assert not [word for word in PEOPLE_WORDS if word in caplog.text]
+
+
+# --- Registration numbers that belong to more than one company ---
+
+SHARED = "J40/50/2000"
+
+
+async def run_shared(pool, *firms, statuses=(), people=()):
+    await run(pool, Portal(firms=[*FIRMS, *firms], statuses=[*STATUSES, *statuses], people=[*PEOPLE, *people]))
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        firm(337, SHARED, name=MANY_NAMES),
+        firm(601, SHARED, "PF"),
+        firm("", SHARED),
+        firm(0, SHARED),
+        firm(222, SHARED, name='"ROMÂNA'),
+    ],
+    ids=["company", "sole trader", "no CUI", "zero", "wrong check digit"],
+)
+async def test_nothing_is_attributed_through_a_shared_number(pool, other, caplog):
+    caplog.set_level(logging.INFO)
+    await run_shared(
+        pool,
+        firm(14399840, SHARED, name="ZARVON SRL"),
+        other,
+        statuses=[f"{SHARED}^1107", f"{SHARED}^1084"],
+        people=[f"{SHARED}^PERSOANA STRAINA^administrator^^^"],
+    )
+
+    result = await onrc.fetch_status(pool, 14399840)
+    people = await onrc.fetch_representatives(pool, 14399840)
+
+    assert (result.status, result.facts, result.as_of) == ("failed", [], date(2026, 12, 3))
+    assert (people.status, people.people) == ("unavailable", [])
+    assert not await pool.fetchval("SELECT count(*) FROM onrc_representative WHERE name = 'PERSOANA STRAINA'")
+    (match,) = (await find_companies(pool, "zarvon")).matches
+    assert (match.cui, match.struck_off) == (14399840, False)
+    assert "1 registration numbers with more than one CUI" in caplog.text and SHARED not in caplog.text
+
+
+async def test_a_number_repeated_for_one_company_is_not_shared(pool):
+    await run_shared(
+        pool, firm(14399840, SHARED), firm("14399840 ", SHARED, name="ALT NUME SRL"), statuses=[f"{SHARED}^1107"]
+    )
+
+    result = await onrc.fetch_status(pool, 14399840)
+
+    assert (result.status, result.partial, len(result.facts)) == ("ok", False, 2)
+
+
+async def test_another_number_of_the_company_still_counts(pool):
+    await run_shared(
+        pool,
+        firm(14399840, SHARED, name="ZARVON SRL"),
+        firm(337, SHARED, name=MANY_NAMES),
+        firm(14399840, "J12/5/2000", name="ZARVON SRL"),
+        statuses=[f"{SHARED}^1107", "J12/5/2000^1084"],
+        people=["J12/5/2000^PERSOANA PROPRIE^administrator^^^", f"{SHARED}^PERSOANA STRAINA^administrator^^^"],
+    )
+
+    result = await onrc.fetch_status(pool, 14399840)
+    people = await onrc.fetch_representatives(pool, 14399840)
+
+    assert (result.status, result.partial) == ("ok", True)
+    assert [fact.value for fact in result.facts if fact.key == "status_code"] == [1084]
+    # The company may have moved to the shared number, so this is not known to be its end, nor who runs it now.
+    (match,) = (await find_companies(pool, "zarvon")).matches
+    assert not match.struck_off
+    assert (people.status, people.people) == ("partial", [])
+
+
+async def test_people_of_the_number_that_is_not_shared(pool):
+    await run_shared(
+        pool,
+        firm(14399840, SHARED),
+        firm(337, SHARED, name=MANY_NAMES),
+        firm(14399840, "J12/5/2000"),
+        statuses=["J12/5/2000^1048"],
+        people=["J12/5/2000^PERSOANA PROPRIE^administrator^^^", f"{SHARED}^PERSOANA STRAINA^administrator^^^"],
+    )
+
+    people = await onrc.fetch_representatives(pool, 14399840)
+
+    assert (people.status, [person.name for person in people.people]) == ("partial", ["PERSOANA PROPRIE"])
+
+
+async def test_representatives_of_a_company_that_is_not_in_the_file(pool):
+    await run(pool, Portal())
+
+    assert (await onrc.fetch_representatives(pool, 14399840)).status == "unavailable"
+    assert (await onrc.fetch_representatives(pool, 337)).status == "ok"
+
+
+async def test_an_import_from_before_shared_numbers_is_made_again(pool):
+    await run(pool, Portal())
+    await pool.execute("ALTER TABLE onrc_company DROP COLUMN shared")
+    await db.init_schema(pool)
+    assert (await onrc.fetch_status(pool, 1590082)).status == "ok"
+    again = Portal()
+
+    await run(pool, again)
+
+    assert [url for url in again.requested if url.endswith("od_firme.csv")]
+
+
+@pytest.mark.parametrize("cui", ["abc", "9" * 19])
+async def test_a_sole_trader_with_an_odd_cui_is_no_unreadable_line(pool, cui, caplog):
+    await run_shared(pool, firm(14399840, SHARED), firm(cui, SHARED, "PF"))
+
+    assert "unreadable" not in caplog.text
+    assert (await onrc.fetch_status(pool, 14399840)).status == "failed"

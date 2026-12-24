@@ -57,6 +57,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "summary.no_recent_balance_sheet.year": "The newest balance sheet found at ANAF is for {year}, "
         "older than expected by now.",
         "summary.no_flags": "None of the automatic checks raised a flag.",
+        "summary.no_flags.gaps": "The checks that could be made raised no flag, but not everything could be checked.",
         "summary.other_statuses": "The trade registry also lists the following, which did not raise a flag: "
         "{statuses}.",
         "summary.moved": "The trade registry lists both “{operating}” and “{deregistered}”. "
@@ -84,6 +85,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "report.summary": "Summary",
         "report.flags": "Flags",
         "report.no_flags": "none",
+        "report.no_flags.gaps": "none in what could be checked",
         "report.sources": "Sources",
         "report.retrieved": "retrieved {date}",
         "report.file_date": "data of {date}",
@@ -258,6 +260,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "summary.no_recent_balance_sheet.year": "Cel mai nou bilanț găsit la ANAF este pentru anul {year}, "
         "mai vechi decât era de așteptat.",
         "summary.no_flags": "Niciuna dintre verificările automate nu a ridicat un semnal.",
+        "summary.no_flags.gaps": "Verificările care s-au putut face nu au ridicat niciun semnal, dar nu totul a putut "
+        "fi verificat.",
         "summary.other_statuses": "Registrul comerțului mai menționează următoarele, care nu au ridicat un semnal: "
         "{statuses}.",
         "summary.moved": "Registrul comerțului menționează atât „{operating}”, cât și „{deregistered}”. "
@@ -285,6 +289,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "report.summary": "Rezumat",
         "report.flags": "Semnale",
         "report.no_flags": "niciunul",
+        "report.no_flags.gaps": "niciunul în ce s-a putut verifica",
         "report.sources": "Surse",
         "report.retrieved": "preluat la {date}",
         "report.file_date": "date din {date}",
@@ -352,14 +357,14 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "bot.stopped_watching": "Nu mai este urmărită.",
         "find.length": "Ca să găsesc o companie după nume, scrieți cel puțin 3 litere sau cifre din el, în afară de "
         "forma juridică, și cel mult 200 de caractere.",
-        "find.not_imported": "Companiile nu pot fi găsite încă după nume: fișierul registrului comerțului trebuie "
-        "importat din nou. Verificările după CUI funcționează.",
+        "find.not_imported": "Deocamdată, companiile nu pot fi găsite după nume: fișierul registrului comerțului "
+        "trebuie importat din nou. Verificările după CUI funcționează.",
         "find.none": "Nicio companie cu un astfel de nume în fișierul registrului comerțului din {date}. Companiile "
         "foarte noi și persoanele fizice autorizate nu apar în el. Dacă știți CUI-ul companiei, "
         "trimiteți-l și o verific.",
         "find.one": "O companie cu un nume similar. Apăsați pe ea ca să o verific.",
         "find.choose": "Mai multe companii au acest nume sau unul similar. Apăsați pe cea de verificat.",
-        "find.more": "Sunt mai multe decât acestea 10. Dacă a dumneavoastră lipsește, scrieți un nume mai lung sau "
+        "find.more": "Sunt mai multe decât aceste 10. Dacă a dumneavoastră lipsește, scrieți un nume mai lung sau "
         "trimiteți CUI-ul.",
         "find.struck_off": "radiată",
         "find.source": "Sursa: ONRC, registrul comerțului, CC BY 4.0, date din {date}.",

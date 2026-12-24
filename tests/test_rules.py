@@ -227,3 +227,12 @@ def test_order_and_evidence():
 def test_an_own_insolvency_case_without_a_date_is_not_recent():
     (flag,) = evaluate([courts(own_case(""))], TODAY)
     assert (flag.code, flag.severity) == ("insolvency_case", "warning")
+
+
+def test_a_struck_off_registration_is_not_the_end_when_another_could_not_be_checked():
+    """The company may have moved: its other registration would then show that it operates."""
+    only_old = registry((1084, "radiată"), (1107, "insolvență"))
+
+    assert "deregistered" in codes(only_old)
+    partly = codes(only_old.model_copy(update={"partial": True}))
+    assert "deregistered" not in partly and "insolvency_status" in partly

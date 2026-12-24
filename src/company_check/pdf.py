@@ -9,7 +9,17 @@ from fpdf.fonts import FontFace
 
 from company_check.court_names import court_name
 from company_check.models import Fact, Report, SourceResult
-from company_check.presentation import Page, dates, day, identifiers, pages, source_line, source_notes, status_of
+from company_check.presentation import (
+    Page,
+    dates,
+    day,
+    identifiers,
+    no_flags,
+    pages,
+    source_line,
+    source_notes,
+    status_of,
+)
 from company_check.texts import TEXTS, Lang, format_amount, format_date, printable
 
 _FONTS = Path(__file__).parent / "fonts"
@@ -256,7 +266,7 @@ def render_pdf(report: Report, lang: Lang) -> bytes:
         explanation = texts[f"flag.{flag.code}.explanation"]
         document.flag(flag.severity, texts[f"flag.{flag.code}.title"], explanation)
     if not report.flags:
-        document.line_of_text(texts["report.no_flags"])
+        document.line_of_text(no_flags(report, lang))
 
     document.heading(texts["report.summary"])
     for sentence in report.sentences:

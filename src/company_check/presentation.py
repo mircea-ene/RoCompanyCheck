@@ -1,10 +1,11 @@
 """What the command line, the bot's messages and the PDF share when they present a report."""
 
+from collections.abc import Sequence
 from datetime import date, datetime
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
-from company_check.models import Company, Fact, SourceResult
+from company_check.models import Company, Fact, Report, SourceResult
 from company_check.texts import TEXTS, Lang, format_date
 
 BUCHAREST = ZoneInfo("Europe/Bucharest")
@@ -26,6 +27,15 @@ def source_line(source: str, status: str, lang: Lang) -> str:
 
 def status_of(result: SourceResult) -> str:
     return "partial" if result.partial and result.status != "failed" else result.status
+
+
+def has_gaps(results: Sequence[SourceResult]) -> bool:
+    """Whether something could not be checked, so that no flags does not mean that there is nothing to flag."""
+    return any(result.status == "failed" or result.partial for result in results)
+
+
+def no_flags(report: Report, lang: Lang) -> str:
+    return TEXTS[lang]["report.no_flags.gaps" if has_gaps(report.results) else "report.no_flags"]
 
 
 def pages(result: SourceResult) -> list[Page]:

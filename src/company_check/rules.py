@@ -56,10 +56,11 @@ def _status_ids(facts: dict[str, Fact], codes: frozenset[int]) -> list[str]:
     return [i for i in ids if i in facts]
 
 
-def _deregistration_ids(facts: dict[str, Fact]) -> list[str]:
+def _deregistration_ids(facts: dict[str, Fact], registry_partial: bool) -> list[str]:
     ids = []
     # A company that moved to another county has both codes, one for each registration.
-    if not _status_ids(facts, frozenset({OPERATING})):
+    # If one of its registrations could not be checked, that may be the one that operates.
+    if not registry_partial and not _status_ids(facts, frozenset({OPERATING})):
         ids += _status_ids(facts, frozenset({DEREGISTERED}))
     status = facts.get("anaf_company.registration_status")
     if status and fold(str(status.value)).startswith("radie"):
@@ -140,7 +141,7 @@ def evaluate(results: list[SourceResult], today: date) -> list[Flag]:
     """Return the flags that the facts support, the most serious first. Failed sources support none."""
     facts = facts_by_id(results)
     years = _figures(facts)
-    deregistration = _deregistration_ids(facts)
+    deregistration = _deregistration_ids(facts, any(r.source == "registry" and r.partial for r in results))
 
     flags = _company_flags(facts, deregistered=bool(deregistration))
     for code, ids in (

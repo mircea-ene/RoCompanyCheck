@@ -62,6 +62,17 @@ def test_the_pdf_has_the_brief_the_facts_and_the_cases(lang):
         assert squashed(value) in text, value
 
 
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_pdf_says_that_a_source_without_flags_could_not_be_checked(lang):
+    results = [company(), financials({2025: HEALTHY_YEAR}), courts()]
+    results.append(SourceResult(source="registry", status="failed", facts=[]))
+
+    text = squashed(" ".join(pages(render_pdf(make_report(results, lang=lang), lang))))
+
+    for expected in ("report.no_flags.gaps", "summary.no_flags.gaps", "status.failed"):
+        assert squashed(TEXTS[lang][expected]) in text
+
+
 def test_every_source_url_is_written_and_linked():
     results = [
         company(),

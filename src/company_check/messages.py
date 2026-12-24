@@ -20,7 +20,7 @@ from company_check.court_names import court_name
 from company_check.cui import InvalidCui, parse_cui
 from company_check.find import Found
 from company_check.models import Report
-from company_check.presentation import dates, day, pages, source_line, source_notes, status_of
+from company_check.presentation import dates, day, no_flags, pages, source_line, source_notes, status_of
 from company_check.texts import TEXTS, Lang, format_date, printable
 
 if TYPE_CHECKING:
@@ -90,7 +90,7 @@ def brief(report: Report, lang: Lang) -> list[str]:
         *_company_lines(report),
         "",
         _heading(texts["report.flags"]),
-        *(flags or [texts["report.no_flags"]]),
+        *(flags or [no_flags(report, lang)]),
         "",
         _heading(texts["report.summary"]),
         *(f"• {safe(sentence.text)}" for sentence in report.sentences),

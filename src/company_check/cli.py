@@ -13,7 +13,7 @@ from company_check.db import SchemaError, create_pool, init_schema
 from company_check.find import InvalidName, find_companies
 from company_check.graph import Progress, mermaid_document, open_deps
 from company_check.models import Report, SourceResult
-from company_check.presentation import dates, identifiers, pages, source_line, status_of
+from company_check.presentation import dates, identifiers, no_flags, pages, source_line, status_of
 from company_check.report import build_report
 from company_check.sources.onrc import ImportFailedError, import_latest
 from company_check.texts import TEXTS, Lang, format_date, printable
@@ -79,7 +79,7 @@ def _report_text(report: Report, lang: Lang) -> str:
         *(f"- {sentence.text}" for sentence in report.sentences),
         "",
         texts["report.flags"],
-        *(flags or [f"- {texts['report.no_flags']}"]),
+        *(flags or [f"- {no_flags(report, lang)}"]),
         "",
         texts["report.sources"],
         *(line for result in report.results for line in _source_lines(result, lang)),

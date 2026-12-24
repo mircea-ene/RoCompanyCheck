@@ -103,6 +103,16 @@ def test_the_sources_view():
     assert '<a href="https://source.example/page">source.example</a>' in "\n".join(lines)
 
 
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_no_flags_is_not_said_of_what_could_not_be_checked(lang):
+    clean = [company(), financials({2025: HEALTHY_YEAR}), courts(), registry((1048, "funcțiune"))]
+    unchecked = [*clean[:3], SourceResult(source="registry", status="failed", facts=[])]
+
+    assert TEXTS[lang]["report.no_flags"] in messages.brief(make(results=clean, lang=lang), lang)
+    brief = messages.brief(make(results=unchecked, lang=lang), lang)
+    assert TEXTS[lang]["report.no_flags"] not in brief and TEXTS[lang]["report.no_flags.gaps"] in brief
+
+
 def test_a_page_is_listed_once_though_each_fact_has_its_own_time():
     result = company()
     facts = [

@@ -274,6 +274,12 @@ def test_check_prints_progress_and_the_report(check, capsys):
         position = out.index(text, position)
 
 
+def test_check_accepts_a_labelled_cui(check):
+    cli.main(["check", "CUI: RO-14.399.840"])
+
+    assert check["args"][0] == 14399840
+
+
 def test_check_in_romanian_and_forced(check, capsys):
     cli.main(["check", "14399840", "--lang", "ro", "--force"])
 
@@ -285,11 +291,13 @@ def test_check_in_romanian_and_forced(check, capsys):
 
 
 def test_check_without_flags_says_so(check, capsys):
-    check["outcome"] = REPORT.model_copy(update={"flags": []})
-
+    check["outcome"] = REPORT.model_copy(update={"flags": [], "results": [company()]})
     cli.main(["check", "14399840"])
+    assert "Flags\n- none\n" in capsys.readouterr().out
 
-    assert "Flags\n- none" in capsys.readouterr().out
+    check["outcome"] = REPORT.model_copy(update={"flags": []})
+    cli.main(["check", "14399840"])
+    assert f"Flags\n- {cli.TEXTS['en']['report.no_flags.gaps']}\n" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("reason", ["not_found", "not_legal_entity", "unavailable", "daily_limit"])

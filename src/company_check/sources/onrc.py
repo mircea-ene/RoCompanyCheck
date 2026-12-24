@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, asynccontextmanager
 from datetime import date, datetime
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo
 
 import asyncpg
@@ -227,17 +227,24 @@ def _search_text(cui: int, name: str) -> str | None:
     return f" {key} " if key else None
 
 
-def _firm_parser(forms: Counter) -> Callable[[str, str, str, str], tuple | None]:
-    def parse(cui: str, reg_no: str, form: str, name: str) -> tuple | None:
+def _firm_parser(forms: Counter) -> Callable[[str, str, str, str], tuple]:
+    def parse(cui: str, reg_no: str, form: str, name: str) -> tuple:
         form = form.strip().upper()
         forms[form] += 1
         reg_no = reg_no.strip()
         # An F registration code is a natural person's, even where the form column is blank or says otherwise.
-        if form in _NATURAL_PERSON_FORMS or reg_no.upper().startswith("F") or not cui.strip():
-            return None
-        number = _number(cui, 18)
+        natural_person = form in _NATURAL_PERSON_FORMS or reg_no.upper().startswith("F")
+        try:
+            number = _number(cui, 18) if cui.strip() else 0
+        except ValueError:
+            if not natural_person:
+                raise
+            number = 0
+        if natural_person or number <= 0:
+            # Only to see whether a company has the same registration number.
+            return number, reg_no, None, None, False
         name = name.strip()
-        return (number, reg_no, name, _search_text(number, name)) if number > 0 else None
+        return number, reg_no, name, _search_text(number, name), True
 
     return parse
 
@@ -277,16 +284,28 @@ async def _counts(connection: asyncpg.Connection, name_table: str = "onrc_name")
 
 
 # Whether a registration, or a company, is struck off, from all its rows in onrc_company. One that moved to another
-# county has both codes, as in rules.py.
-STRUCK_OFF = f"coalesce(bool_or(status_code = {DEREGISTERED}) AND NOT bool_or(status_code = {OPERATING}), false)"
+# county has both codes, as in rules.py. With a shared number it is not known: that one may be operating.
+STRUCK_OFF = f"""coalesce(
+    bool_or(status_code = {DEREGISTERED}) AND NOT bool_or(status_code = {OPERATING})
+    AND NOT coalesce(bool_or(shared), false),
+    false
+)"""
 
 _REPLACE = f"""
 ANALYZE onrc_stage_firm;
 ANALYZE onrc_stage_status;
 ANALYZE onrc_stage_representative;
+-- The files link everything to a registration number. Where one stands for several companies, nobody can tell whose
+-- the statuses and the representatives are.
+CREATE TEMPORARY TABLE onrc_stage_shared ON COMMIT DROP AS
+    SELECT reg_no FROM onrc_stage_firm GROUP BY reg_no HAVING min(cui) <> max(cui);
+ANALYZE onrc_stage_shared;
 DELETE FROM onrc_company;
-INSERT INTO onrc_company (cui, reg_no, status_code)
-    SELECT DISTINCT f.cui, f.reg_no, s.code FROM onrc_stage_firm f LEFT JOIN onrc_stage_status s USING (reg_no);
+INSERT INTO onrc_company (cui, reg_no, status_code, shared)
+    SELECT DISTINCT f.cui, f.reg_no, s.code, d.reg_no IS NOT NULL
+    FROM onrc_stage_firm f LEFT JOIN onrc_stage_shared d USING (reg_no)
+    LEFT JOIN onrc_stage_status s ON s.reg_no = f.reg_no AND d.reg_no IS NULL
+    WHERE f.kept;
 DELETE FROM onrc_status_name;
 INSERT INTO onrc_status_name (code, name) SELECT DISTINCT ON (code) code, name FROM onrc_stage_name;
 ANALYZE onrc_company;
@@ -303,10 +322,10 @@ INSERT INTO onrc_representative (cui, name, role)
     SELECT DISTINCT r.cui, p.name, p.role
     FROM (
         SELECT cui, reg_no, {STRUCK_OFF} AS struck_off,
-            bool_and({STRUCK_OFF}) OVER (PARTITION BY cui) AS all_struck_off
+            bool_and({STRUCK_OFF}) OVER (PARTITION BY cui) AS all_struck_off, bool_or(shared) AS shared
         FROM onrc_company GROUP BY cui, reg_no
     ) r JOIN onrc_stage_representative p USING (reg_no)
-    WHERE r.all_struck_off OR NOT r.struck_off;
+    WHERE NOT r.shared AND (r.all_struck_off OR NOT r.struck_off);
 ANALYZE onrc_representative;
 """
 
@@ -339,7 +358,8 @@ async def _load(
     """Replace the registry tables, through staging tables that live only as long as the transaction."""
     await connection.execute(
         """
-        CREATE TEMPORARY TABLE onrc_stage_firm (cui bigint, reg_no text, name text, search text) ON COMMIT DROP;
+        CREATE TEMPORARY TABLE onrc_stage_firm (cui bigint, reg_no text, name text, search text, kept boolean)
+            ON COMMIT DROP;
         CREATE TEMPORARY TABLE onrc_stage_status (reg_no text, code integer) ON COMMIT DROP;
         CREATE TEMPORARY TABLE onrc_stage_name (code integer, name text) ON COMMIT DROP;
         CREATE TEMPORARY TABLE onrc_stage_representative (reg_no text, name text, role text) ON COMMIT DROP;
@@ -374,6 +394,10 @@ async def _load(
     previous = await _counts(connection)
     # DELETE, not TRUNCATE: readers keep seeing the old rows until the commit.
     await connection.execute(_REPLACE)
+    shared = await connection.fetchrow(
+        "SELECT count(DISTINCT reg_no), count(DISTINCT cui) FROM onrc_company WHERE shared"
+    )
+    logger.info("%d registration numbers with more than one CUI, of %d companies: not used", *shared)
     new = await _counts(connection, "onrc_name_new")
     names = await connection.fetchval("SELECT count(*) FROM onrc_status_name")
     logger.info("%s, %d status names", ", ".join(f"{count} {what}" for what, count in new.items()), names)
@@ -391,7 +415,7 @@ async def import_latest(
 ) -> date:
     """Import the newest files, unless their date is already imported. Return the date of the data now stored.
 
-    An import from before names and representatives were kept is made again.
+    An import by an earlier version of the code, which kept less, is made again.
 
     All of it is one transaction: a failed or cancelled import leaves the old data and no staging tables.
     """
@@ -402,10 +426,22 @@ async def import_latest(
 
         file_date, firms = await _find_dataset(client, _FIRMS_QUERY, _FIRMS_TITLE, today)
         imported = await connection.fetchval("SELECT file_date FROM onrc_import")
+        # An import from an earlier version of the code lacks some of this.
         complete = await connection.fetchval(
-            "SELECT EXISTS (SELECT FROM onrc_name) AND EXISTS (SELECT FROM onrc_representative)"
+            """
+            SELECT EXISTS (SELECT FROM onrc_name) AND EXISTS (SELECT FROM onrc_representative)
+                AND EXISTS (SELECT FROM onrc_company WHERE shared IS NOT NULL)
+            """
         )
-        if imported and not force and (imported > file_date or (imported == file_date and complete)):
+        if imported and not force and imported > file_date and not complete:
+            logger.warning(
+                "the stored registry files of %s lack data that this version needs, but those offered now are older, "
+                "of %s: import them with --force, or wait for newer ones",
+                imported,
+                file_date,
+            )
+            return imported
+        if imported and not force and imported >= file_date and complete:
             logger.info("the registry files of %s are already imported", imported)
             return imported
         codes_date, codes = await _find_dataset(client, _CODES_QUERY, _CODES_TITLE, today)
@@ -427,7 +463,9 @@ async def import_latest(
 
 # One statement, so that an import finishing meanwhile cannot mix old and new rows.
 _STATUS_QUERY = """
-SELECT DISTINCT i.file_date, i.dataset_url, i.imported_at, c.cui, c.status_code, n.name
+SELECT DISTINCT i.file_date, i.dataset_url, i.imported_at, c.cui, c.status_code, n.name,
+    EXISTS (SELECT FROM onrc_company WHERE cui = $1 AND shared) AS some_shared,
+    EXISTS (SELECT FROM onrc_company WHERE cui = $1 AND shared IS NOT TRUE) AS some_own
 FROM onrc_import i
 LEFT JOIN onrc_company c ON c.cui = $1
 LEFT JOIN onrc_status_name n ON n.code = c.status_code
@@ -436,7 +474,11 @@ ORDER BY c.status_code
 
 
 async def fetch_status(pool: asyncpg.Pool, cui: int) -> SourceResult:
-    """Return the company's status codes as of the date of the imported files."""
+    """Return the company's status codes as of the date of the imported files.
+
+    A registration number that stands for several companies tells nothing about this one. The result is then partial,
+    or failed if the company has no other number.
+    """
     try:
         async with pool.acquire(timeout=10) as connection:
             rows = await connection.fetch(_STATUS_QUERY, cui, timeout=10)
@@ -449,6 +491,8 @@ async def fetch_status(pool: asyncpg.Pool, cui: int) -> SourceResult:
     checked = {"url": rows[0]["dataset_url"], "retrieved_at": rows[0]["imported_at"], "as_of": rows[0]["file_date"]}
     if rows[0]["cui"] is None:
         return SourceResult(source=_SOURCE, status="not_found", facts=[], **checked)
+    if not rows[0]["some_own"]:
+        return SourceResult(source=_SOURCE, status="failed", facts=[], **checked)
     facts: list[Fact] = []
     for index, row in enumerate((row for row in rows if row["status_code"] is not None), start=1):
         for key, value in (("status_code", row["status_code"]), ("status", row["name"] or _UNKNOWN_STATUS)):
@@ -463,7 +507,7 @@ async def fetch_status(pool: asyncpg.Pool, cui: int) -> SourceResult:
                     as_of=row["file_date"],
                 )
             )
-    return SourceResult(source=_SOURCE, status="ok", facts=facts, **checked)
+    return SourceResult(source=_SOURCE, status="ok", facts=facts, partial=rows[0]["some_shared"], **checked)
 
 
 class Representative(NamedTuple):
@@ -474,6 +518,10 @@ class Representative(NamedTuple):
 
 class Representatives(NamedTuple):
     file_date: date
+    # "ok": all that the file has, perhaps none. "partial": there may be others, because one of the company's
+    # registration numbers stands for several companies. "unavailable": nothing can be told, because all of them do or
+    # the company is not in the file.
+    status: Literal["ok", "partial", "unavailable"]
     people: list[Representative]
 
 
@@ -482,7 +530,10 @@ async def fetch_representatives(pool: asyncpg.Pool, cui: int) -> Representatives
     async with pool.acquire(timeout=10) as connection:
         rows = await connection.fetch(
             """
-            SELECT i.file_date, r.name, r.role FROM onrc_import i LEFT JOIN onrc_representative r ON r.cui = $1
+            SELECT i.file_date, r.name, r.role,
+                EXISTS (SELECT FROM onrc_company WHERE cui = $1 AND shared) AS some_shared,
+                EXISTS (SELECT FROM onrc_company WHERE cui = $1 AND shared IS NOT TRUE) AS some_own
+            FROM onrc_import i LEFT JOIN onrc_representative r ON r.cui = $1
             WHERE EXISTS (SELECT FROM onrc_representative) ORDER BY r.role, r.name
             """,
             cui,
@@ -491,4 +542,5 @@ async def fetch_representatives(pool: asyncpg.Pool, cui: int) -> Representatives
     if not rows:
         return None
     people = [Representative(row["name"], row["role"]) for row in rows if row["name"] is not None]
-    return Representatives(rows[0]["file_date"], people)
+    status = "unavailable" if not rows[0]["some_own"] else "partial" if rows[0]["some_shared"] else "ok"
+    return Representatives(rows[0]["file_date"], status, people)
