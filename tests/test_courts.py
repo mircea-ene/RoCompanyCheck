@@ -1125,6 +1125,10 @@ async def test_people_who_sue_are_listed_as_the_court_writes_them_and_never_logg
         ("„BETA” SRL - în insolvenţă", "BETA SRL"),
         ("X" * 300, "X" * 119 + "…"),
         ("PRINTEX SRL", "PRINTEX SRL"),
+        ("BETA SRL legal reprezentată de EXEMPLU VASILE", "BETA SRL"),
+        ("EXEMPLU VASILE, reprezentat prin avocat ALTUL", "EXEMPLU VASILE"),
+        ("EXEMPLU VASILE - cu domiciliul ales la ALTUL", "EXEMPLU VASILE"),
+        ("BETA SRL CU SEDIUL ÎN CLUJ", "BETA SRL"),
         ("SINDICATUL ALFA SRL", "SINDICATUL ALFA SRL"),
     ],
 )

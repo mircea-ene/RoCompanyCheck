@@ -143,7 +143,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "details.balance": "Balance sheets",
         "details.ratios": "Ratios",
         "details.overview": "Court cases in short",
-        "details.overview_note": "Beside the cases of the period, this counts the company's own insolvency cases of "
+        "details.overview_note": "Besides the cases of the period, this counts the company's own insolvency cases of "
         "any age. A case at two courts, such as after an appeal, counts twice.",
         "details.courts_partial": "The courts were checked only in part, so there may be more than these numbers show.",
         "details.suing": "Parties suing the company",
@@ -152,7 +152,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "details.people": "Legal representatives",
         "details.taxes": "Tax debts",
         "details.taxes_note": "The bot does not check tax debts. ANAF publishes a list of companies that have them, "
-        "where you can look it up:",
+        "where you can look the company up:",
         "details.not_in_report": "Not in this report. Check the company again to see it.",
         "ratio.header": "Ratio",
         "ratio.debt_to_equity": "Total debt to equity (total debt divided by total equity)",
@@ -408,7 +408,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "details.people": "Reprezentanți legali",
         "details.taxes": "Datorii la buget",
         "details.taxes_note": "Botul nu verifică datoriile la buget. ANAF publică o listă a companiilor care au astfel "
-        "de datorii, unde o puteți căuta:",
+        "de datorii, unde puteți căuta compania:",
         "details.not_in_report": "Nu apare în acest raport. Verificați din nou compania pentru a vedea.",
         "ratio.header": "Indicator",
         "ratio.debt_to_equity": "Datorii totale raportate la capitaluri proprii (datorii totale împărțite la "

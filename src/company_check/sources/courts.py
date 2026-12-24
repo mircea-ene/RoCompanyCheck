@@ -85,8 +85,11 @@ _RESPONDENT = frozenset({"INTIMAT", "INTIMATA"})
 _ACTING = frozenset({"LICHIDATOR", "ADMINISTRATOR", "REPREZENTANT", "MANDATAR", "CURATOR", "INTERVENIENT"})
 # These may stand before the company's own name.
 _TITLES = frozenset({"SOCIETATEA", "SOCIETATE", "COMERCIALA", "SC", "DEBITOAREA", "DEBITORUL"})
-# What follows a party's name after this says who acts for it.
-_ACTING_FOR = re.compile(r"(^|[\s,(\-]+)prin\b.*", re.IGNORECASE | re.DOTALL)
+# What follows a party's name after one of these says who acts for it, or where it is.
+_AFTER_NAME = re.compile(
+    r"(^|[\s,(\-]+)(prin|(legal\s+)?reprezentat[aă]?\s+(de|prin)|cu\s+(sediul|domiciliul))\b.*",
+    re.IGNORECASE | re.DOTALL,
+)
 # What XML 1.0 does not allow. The service sends such characters, and one of them makes the whole answer unreadable.
 # Those that separate something become a space, so that no two words become one.
 _SEPARATORS = b"\x0b\x0c\x1c\x1d\x1e\x1f"
@@ -263,9 +266,9 @@ def _day(text: str) -> date | None:
 
 
 def _party_name(written: str) -> str:
-    """A party's name as the court writes it, without its status, who acts for it, and invisible characters."""
+    """A party's name as the court writes it, without its status, address, who acts for it, and invisible characters."""
     # Those of the category "Cf" show nothing, but can turn the text around them. The others separate.
-    text = "".join(char for char in _ACTING_FOR.sub("", written) if unicodedata.category(char) != "Cf")
+    text = "".join(char for char in _AFTER_NAME.sub("", written) if unicodedata.category(char) != "Cf")
     return _without_status("".join(" " if unicodedata.category(char)[0] == "C" else char for char in text))
 
 

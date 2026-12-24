@@ -550,6 +550,15 @@ async def test_administrators_come_first_and_at_most_ten_are_kept(pool):
     assert found.more == 6
 
 
+async def test_those_who_run_a_company_come_before_those_who_supervise_it(pool):
+    roles = ["membru în consiliul de supraveghere", "membru în directorat", "reprezentant legal"]
+    await run(pool, Portal(people=[f"J40/1/2000^PERSOANA^{role}^^^" for role in roles]))
+
+    found = await onrc.fetch_representatives(pool, 1590082)
+
+    assert [person.role for person in found.people] == [roles[1], roles[2], roles[0]]
+
+
 async def cache(pool, *cuis):
     for cui in cuis:
         for lang in ("ro", "en"):

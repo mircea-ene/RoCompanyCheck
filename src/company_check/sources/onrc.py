@@ -515,10 +515,15 @@ async def fetch_status(pool: asyncpg.Pool, cui: int) -> SourceResult:
 
 
 def _rank(role: str) -> int:
-    """The place of a role in the list: administrators first, before those a court named or who act for a while."""
+    """The place of a role in the list: administrators first, before those a court named or who act for a while.
+
+    Supervisory boards come last: they can be large, and do not run the company.
+    """
     if role == "administrator" or role.startswith("administrator si "):
         return 0
-    return 1 if role.startswith("administrator") else 2
+    if role.startswith("administrator"):
+        return 1
+    return 3 if "supraveghere" in role else 2
 
 
 async def fetch_representatives(pool: asyncpg.Pool, cui: int) -> Representatives | None:
