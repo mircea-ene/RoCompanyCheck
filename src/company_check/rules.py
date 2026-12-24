@@ -15,6 +15,7 @@ _DISSOLUTION = frozenset({1049, 1052, 1076, 1094, 1098, 1100, 1109, 1113, 1120, 
 _RECENT_CASE_YEARS = 3
 # The figures for a year are expected from 1 October of the next year.
 _BALANCE_SHEET_MONTH = 10
+_BALANCE_YEARS = 3
 _SEVERITIES = ("serious", "warning", "info")
 
 
@@ -123,6 +124,11 @@ def _financial_flags(years: dict[int, dict[str, Fact]]) -> list[Flag]:
 def expected_balance_year(today: date) -> int:
     """The newest year whose balance sheet should be there by now."""
     return today.year - (1 if today.month >= _BALANCE_SHEET_MONTH else 2)
+
+
+def checked_balance_years(today: date) -> list[int]:
+    """The years whose balance sheets a check asks for."""
+    return list(range(today.year - _BALANCE_YEARS, today.year))
 
 
 def _missing_balance_sheet(facts: dict[str, Fact], years: dict[int, dict[str, Fact]], today: date) -> list[Flag]:

@@ -471,7 +471,7 @@ async def _tell(
                 lines = messages.change_lines(outcome, changes, lang)
             else:
                 known = watched.baseline
-                lines = messages.notice_lines(known.company.name if known else str(cui), cui, changes, lang)
+                lines = messages.notice_lines(known.company.name if known else str(cui), cui, changes, day, lang)
             stamp = messages.stamp(known) if known else 0
             keyboard = messages.alert_keyboard(cui, lang, watched=True, stamp=stamp)
             await messages.send(bot, user_id, lines, keyboard, _MAX_WAIT_SECONDS)

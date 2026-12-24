@@ -304,7 +304,8 @@ async def test_a_check_shows_progress_then_the_brief(chat, text):
     assert edits[-1].reply_markup
     *others, watch_button = chat.buttons()
     assert others == [
-        *(f"open:{CUI}:en:{section}" for section in ("finances", "courts", "suing", "people", "sources")),
+        # Nothing was found at the courts. The representatives are not imported, which their section says.
+        *(f"open:{CUI}:en:{section}" for section in ("finances", "people", "sources")),
         f"pdf:{CUI}:en",
     ]
     assert re.fullmatch(rf"watch:{CUI}:en:\d+:brief", watch_button)
@@ -653,11 +654,8 @@ def state(chat) -> tuple[str, str]:
     """The section that the message shows, by its text, and the one its buttons mark as open."""
     request = [r for r in chat.session.requests if isinstance(r, (SendMessage, EditMessageText))][-1]
     (text,) = [name for name, title in {"brief": "📝 <b>Summary</b>", **SECTIONS}.items() if title in request.text]
-    marked = [
-        section
-        for section, button in zip(SECTIONS, sum(request.reply_markup.inline_keyboard, []), strict=False)
-        if button.text.startswith("▾")
-    ]
+    labels = {f"▾ {TEXTS['en'][f'button.{section}']}": section for section in SECTIONS}
+    marked = [labels[b.text] for row in request.reply_markup.inline_keyboard for b in row if b.text in labels]
     return text, *(marked or ["brief"])
 
 
@@ -1090,8 +1088,40 @@ async def test_watching_under_an_old_alert_shows_the_current_report_in_a_new_mes
 
     report, watching = chat.session.of(SendMessage)
     assert TEXTS["en"]["report.disclaimer"] in report.text and "<b>Watching</b>" in watching.text
-    assert report.reply_markup.inline_keyboard[-1][-1].callback_data.startswith("unwatch:")
-    assert not chat.session.of(EditMessageText)
+    # The alert keeps its text, and both messages get the right button.
+    (alert,) = chat.session.of(EditMessageReplyMarkup)
+    (edit,) = chat.session.of(EditMessageText)
+    assert edit.text == report.text and edit.message_id != alert.message_id
+    for request in (alert, edit):
+        assert request.reply_markup.inline_keyboard[-1][-1].callback_data.startswith("unwatch:")
+
+
+@pytest.mark.parametrize("saved", [True, False])
+@pytest.mark.parametrize("place", ["alert", "report"])
+async def test_the_watch_button_of_a_report_that_is_sent_anew(chat, monkeypatch, place, saved):
+    """The buttons of the new message say whether the company is watched, whatever happens to the watch."""
+    await chat.say(str(CUI))
+    if not saved:
+        monkeypatch.setattr(db, "save_watch", broken)
+    uneditable = 5000
+
+    def fail(method):
+        if isinstance(method, (EditMessageText, EditMessageReplyMarkup)) and method.message_id == uneditable:
+            return TelegramBadRequest(method, "Bad Request: message can't be edited")
+
+    chat.session.fail = fail
+
+    await chat.tap(f"watch:{CUI}:en:1{':finances' if place == 'report' else ''}", message_id=uneditable)
+
+    sent = next(r for r in chat.session.of(SendMessage) if r.reply_markup)
+    number = chat.session.requests.index(sent) + 1
+    keyboards = [sent.reply_markup] + [
+        r.reply_markup for r in chat.session.of(EditMessageText) if r.message_id == number
+    ]
+    last = keyboards[-1].inline_keyboard[-1][-1].callback_data
+    assert last.startswith("unwatch:" if saved else "watch:")
+    assert last.endswith(":finances" if place == "report" else ":brief")
+    assert await db.is_watched(chat.deps.pool, USER, CUI) == saved
 
 
 async def test_watching_names_the_sources_that_are_incomplete(chat, sources):

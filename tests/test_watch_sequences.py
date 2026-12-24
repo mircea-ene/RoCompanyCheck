@@ -1,6 +1,7 @@
 """A watch followed over many days: what its user is told on each."""
 
-from datetime import timedelta
+import re
+from datetime import date, timedelta
 
 import pytest
 from facts import company, courts, creditor_case, own_case, registry
@@ -316,7 +317,7 @@ UNCHECKED = {
         "",
         "• This company could not be checked since 24 December 2026, so it is currently not monitored.",
         "",
-        "<i>Informational only. Based on public data; verify before deciding.</i>",
+        "<i>As of 30 December 2026 · Informational only. Based on public data; verify before deciding.</i>",
     ],
     "ro": [
         "🔔 <b>Despre o companie urmărită</b>",
@@ -326,7 +327,7 @@ UNCHECKED = {
         "",
         "• Această companie nu a putut fi verificată din 24.12.2026, deci momentan nu este monitorizată.",
         "",
-        f"<i>{TEXTS['ro']['report.disclaimer']}</i>",
+        f"<i>La data de 30.12.2026 · {TEXTS['ro']['report.disclaimer']}</i>",
     ],
 }
 
@@ -346,7 +347,24 @@ def test_the_messages_of_a_week_of_partial_results(lang):
 def test_the_message_about_a_company_that_cannot_be_checked(lang):
     (*_, (_, changes)) = heard(on_day(0), [(day, UNAVAILABLE) for day in range(1, 8)])
 
-    assert messages.notice_lines("EXEMPLU SRL", CUI, changes, lang) == UNCHECKED[lang]
+    assert messages.notice_lines("EXEMPLU SRL", CUI, changes, date(2026, 12, 30), lang) == UNCHECKED[lang]
+
+
+@pytest.mark.parametrize(("lang", "dated"), [("en", "Checked on 30 December 2026"), ("ro", "Verificat la 30.12.2026")])
+def test_the_message_about_a_company_that_is_gone_has_the_day_of_the_check(lang, dated):
+    lines = messages.notice_lines("X", CUI, [Change("company_gone", ())], date(2026, 12, 30), lang)
+    assert lines[-1] == f"<i>{dated} · {TEXTS[lang]['report.disclaimer']}</i>"
+
+
+@pytest.mark.parametrize("kind", ["not_monitored", "partly_monitored"])
+def test_sources_agree_with_what_is_said_of_them(kind):
+    def told(source, lang="ro"):
+        return messages.change_lines(on_day(0), [Change(kind, (source,))], lang)[5]
+
+    for source in ("anaf_financials", "courts", "registry"):
+        assert re.search("sunt monitorizate|nu sunt monitorizate", told(source))
+    assert "este monitorizată" in told("anaf_company")
+    assert told("courts", "en").endswith("monitored.")
 
 
 NEW_BULLETS = {
@@ -384,4 +402,6 @@ def test_the_words_of_the_other_changes(lang):
 
     bullets = [line.removeprefix("• ").replace("\u2060", "") for line in lines if line.startswith("•")]
     assert bullets == NEW_BULLETS[lang]
-    assert "company_gone" not in "".join(messages.notice_lines("X", CUI, [Change("company_gone", ())], lang))
+    assert "company_gone" not in "".join(
+        messages.notice_lines("X", CUI, [Change("company_gone", ())], date(2026, 12, 30), lang)
+    )

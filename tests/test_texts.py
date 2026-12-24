@@ -109,4 +109,28 @@ def test_rounded_amounts(amount, romanian, english):
     ],
 )
 def test_changes_in_percent(before, after, text):
-    assert percent_change(before, after) == text
+    assert percent_change(before, after, "en") == text
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "limit", "text"),
+    [
+        # "Down by more than 30%" must not stand beside "\u221230%".
+        (1000, 696, 30, "\u221230,4%"),
+        (10_000, 6_996, 30, "\u221230,1%"),
+        (1000, 700, 30, "\u221230%"),
+        (1000, 704, 30, "\u221230%"),
+        (1000, 694, 30, "\u221231%"),
+        (1000, 696, None, "\u221230%"),
+        (1000, 1304, 30, "+30%"),
+        # Only what is gone has fallen by all of it.
+        (1000, 4, None, "\u221299,6%"),
+        (100_000, 1, None, "\u221299,9%"),
+        (1000, -4, None, "\u2212100,4%"),
+        (100_000, -1, None, "\u2212100,1%"),
+        (1000, 0, None, "\u2212100%"),
+    ],
+)
+def test_a_rounded_change_contradicts_no_limit(before, after, limit, text):
+    assert percent_change(before, after, "ro", limit) == text
+    assert percent_change(before, after, "en", limit) == text.replace(",", ".")

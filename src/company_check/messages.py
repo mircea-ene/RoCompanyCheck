@@ -7,13 +7,13 @@ so a long message can be cut between any two lines.
 import asyncio
 import html
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, NamedTuple
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Message
 
 from company_check.court_names import court_name
 from company_check.cui import InvalidCui, parse_cui
@@ -101,9 +101,22 @@ def report_company_lines(report: Report) -> list[str]:
 
 def closing_line(report: Report, lang: Lang) -> str:
     """What stands under everything taken from a report."""
-    texts = TEXTS[lang]
-    checked_on = texts["report.checked_on"].format(date=day(report.created_at, lang))
-    return f"<i>{checked_on} · {texts['report.disclaimer']}</i>"
+    return _closing("report.checked_on", day(report.created_at, lang), lang)
+
+
+def _closing(key: str, date_text: str, lang: Lang) -> str:
+    return f"<i>{TEXTS[lang][key].format(date=date_text)} · {TEXTS[lang]['report.disclaimer']}</i>"
+
+
+def _number(source: str) -> str:
+    """Whether the name of the source is singular or plural, which decides the words about it in Romanian."""
+    return "one" if source == "anaf_company" else "many"
+
+
+def status_text(source: str, status: str, lang: Lang) -> tuple[str, str]:
+    """The name of a source and how well it was checked."""
+    name = TEXTS[lang][f"source.{source}"]
+    return f"{name[0].upper()}{name[1:]}", TEXTS[lang][f"chat.status.{_number(source)}.{status}"]
 
 
 def _change_line(change: "Change", lang: Lang) -> str:
@@ -122,7 +135,8 @@ def _change_line(change: "Change", lang: Lang) -> str:
             return texts["change.balance_year"].format(year=change.values[0])
         case "first_check" | "not_monitored" | "partly_monitored" | "fully_monitored":
             source = texts[f"source.{change.values[0]}"]
-            return texts[f"change.{change.kind}"].format(source=f"{source[0].upper()}{source[1:]}")
+            words = f".{_number(change.values[0])}" if change.kind in ("not_monitored", "partly_monitored") else ""
+            return texts[f"change.{change.kind}{words}"].format(source=f"{source[0].upper()}{source[1:]}")
         case "unchecked":
             return texts["change.unchecked"].format(date=format_date(date.fromisoformat(change.values[0]), lang))
         case "more_cases" | "older_cases":
@@ -156,9 +170,11 @@ def change_lines(report: Report, changes: Sequence["Change"], lang: Lang) -> lis
     ]
 
 
-def notice_lines(name: str, cui: int, changes: Sequence["Change"], lang: Lang) -> list[str]:
-    """What a watcher is told after a check that gave no report."""
+def notice_lines(name: str, cui: int, changes: Sequence["Change"], today: date, lang: Lang) -> list[str]:
+    """What a watcher is told on a day without a report."""
     texts = TEXTS[lang]
+    # Only an answer of ANAF makes it a check.
+    checked = any(change.kind == "company_gone" for change in changes)
     return [
         heading("🔔", texts["watch.notice"]),
         "",
@@ -166,7 +182,7 @@ def notice_lines(name: str, cui: int, changes: Sequence["Change"], lang: Lang) -
         "",
         *(f"• {_change_line(change, lang)}" for change in changes),
         "",
-        f"<i>{texts['report.disclaimer']}</i>",
+        _closing("report.checked_on" if checked else "watch.as_of", format_date(today, lang), lang),
     ]
 
 
@@ -274,11 +290,18 @@ def _watch_button(cui: int, lang: Lang, watched: bool, stamp: int, section: str 
     return button(TEXTS[lang][f"button.{action}"], action, cui, lang, stamp, section)
 
 
-def report_keyboard(cui: int, lang: Lang, watched: bool, stamp: int, opened: str = "brief") -> InlineKeyboardMarkup:
-    """The buttons under a report. Each says what a tap is to show, so a second tap changes nothing."""
+def report_keyboard(
+    cui: int, lang: Lang, watched: bool, stamp: int, opened: str = "brief", offered: Collection[str] = SECTIONS
+) -> InlineKeyboardMarkup:
+    """The buttons under a report: for the sections `offered`, and for the open one in any case.
+
+    Each says what a tap is to show, so a second tap changes nothing.
+    """
     texts = TEXTS[lang]
     sections = []
     for section in SECTIONS:
+        if section not in offered and section != opened:
+            continue
         text = texts[f"button.{section}"]
         if section == opened:
             sections.append(button(f"▾ {text}", "open", cui, lang, section="brief"))
@@ -335,14 +358,15 @@ async def send(
     lines: Sequence[str],
     keyboard: InlineKeyboardMarkup | None = None,
     max_wait: int = _MAX_WAIT_SECONDS,
-) -> None:
-    """Send the lines, as more than one message if needed. The buttons go under the last one."""
+) -> Message:
+    """Send the lines, as more than one message if needed. The buttons go under the last one, which is returned."""
     parts = split(lines)
     for number, part in enumerate(parts, 1):
         markup = keyboard if number == len(parts) else None
-        await retrying(
+        sent = await retrying(
             lambda text=part, markup=markup: bot.send_message(
                 chat_id, text, parse_mode="HTML", link_preview_options=NO_PREVIEW, reply_markup=markup
             ),
             max_wait,
         )
+    return sent

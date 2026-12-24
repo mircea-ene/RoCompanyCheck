@@ -44,7 +44,7 @@ from company_check.graph import Deps, Progress, open_deps
 from company_check.messages import Button
 from company_check.models import Report
 from company_check.pdf import render_pdf
-from company_check.presentation import BUCHAREST, source_line
+from company_check.presentation import BUCHAREST
 from company_check.report import build_report, load_latest
 from company_check.texts import TEXTS, Lang, printable
 from company_check.watch import DETAILS, watch_forever
@@ -156,7 +156,9 @@ def _start_message(lang: Lang) -> tuple[str, InlineKeyboardMarkup]:
     return TEXTS[lang]["bot.start"], keyboard
 
 
-async def _edit(bot: Bot, message: Message, text: str, keyboard: InlineKeyboardMarkup | None = None) -> None:
+async def _edit(
+    bot: Bot, message: MaybeInaccessibleMessageUnion, text: str, keyboard: InlineKeyboardMarkup | None = None
+) -> None:
     await bot.edit_message_text(
         text,
         chat_id=message.chat.id,
@@ -167,8 +169,10 @@ async def _edit(bot: Bot, message: Message, text: str, keyboard: InlineKeyboardM
     )
 
 
-async def _replace(bot: Bot, message: Message, lines: list[str], keyboard: InlineKeyboardMarkup | None = None) -> None:
-    """Put the lines where `message` is, or send them if it cannot be changed any more."""
+async def _replace(
+    bot: Bot, message: MaybeInaccessibleMessageUnion, lines: list[str], keyboard: InlineKeyboardMarkup | None = None
+) -> MaybeInaccessibleMessageUnion:
+    """Put the lines where `message` is, or send them if it cannot be changed. Return the message with the buttons."""
     first, *rest = messages.split(lines)
 
     def edit() -> Awaitable[None]:
@@ -182,10 +186,8 @@ async def _replace(bot: Bot, message: Message, lines: list[str], keyboard: Inlin
     except (TelegramBadRequest, TelegramNetworkError, TelegramServerError) as error:
         # An edit that got through without an answer is "not modified" on the second try.
         if "message is not modified" not in error.message:
-            await messages.send(bot, message.chat.id, lines, keyboard)
-            return
-    if rest:
-        await messages.send(bot, message.chat.id, rest, keyboard)
+            return await messages.send(bot, message.chat.id, lines, keyboard)
+    return await messages.send(bot, message.chat.id, rest, keyboard) if rest else message
 
 
 class _Progress:
@@ -197,7 +199,7 @@ class _Progress:
         self.paused_until = 0.0
 
     async def __call__(self, event: Progress) -> None:
-        self.lines.append(f"• {source_line(event.source, event.status, self.lang)}")
+        self.lines.append(f"• {': '.join(messages.status_text(event.source, event.status, self.lang))}")
         now = asyncio.get_running_loop().time()
         if now < self.paused_until:
             return
@@ -299,7 +301,7 @@ class _Handlers:
             if isinstance(outcome, Report):
                 lines = views.view(outcome, "brief", lang)
                 watched = await db.is_watched(self.deps.pool, user_id, cui)
-                keyboard = messages.report_keyboard(cui, lang, watched, messages.stamp(outcome))
+                keyboard = views.keyboard(outcome, lang, watched)
             else:
                 lines = [messages.notice(TEXTS[lang][f"refusal.{outcome.reason}"])]
         except asyncio.CancelledError:
@@ -389,7 +391,7 @@ class _Handlers:
 
     async def _keyboard(self, user_id: int, report: Report, lang: Lang, section: str = "brief") -> InlineKeyboardMarkup:
         watched = await db.is_watched(self.deps.pool, user_id, report.company.cui)
-        return messages.report_keyboard(report.company.cui, lang, watched, messages.stamp(report), section)
+        return views.keyboard(report, lang, watched, section)
 
     async def _open(self, query: CallbackQuery, bot: Bot, button: Button, section: str, arrival: int) -> None:
         """Show a section, or the report itself, in the message with the button."""
@@ -400,8 +402,8 @@ class _Handlers:
         opened.last_tap = max(opened.last_tap, arrival)
         async with opened.lock:
             # Only the last of several quick taps counts.
-            if arrival == opened.last_tap and await self._show(bot, query.from_user.id, query.message, button, section):
-                opened.section = section
+            if arrival == opened.last_tap:
+                await self._show(bot, query.from_user.id, query.message, button, section)
 
     async def _show(
         self,
@@ -410,31 +412,37 @@ class _Handlers:
         message: MaybeInaccessibleMessageUnion | None,
         button: Button,
         section: str,
-    ) -> bool:
-        """Put a section of the stored report where `message` is, or send it. Return whether there is a report."""
+    ) -> MaybeInaccessibleMessageUnion | None:
+        """Put a section of the stored report where `message` is, or send it. Return the message that shows it.
+
+        Whoever calls this holds the lock of `message`. None: there is no report.
+        """
         report = await load_latest(self.deps.pool, button.cui, button.lang)
         if report is None:
             await self._say_gone(bot, user_id, button)
-            return False
+            return None
         lines = views.view(report, section, button.lang)
         keyboard = await self._keyboard(user_id, report, button.lang, section)
         if message:
-            await _replace(bot, message, lines, keyboard)
+            shown = await _replace(bot, message, lines, keyboard)
         else:
-            await messages.send(bot, user_id, lines, keyboard)
-        return True
+            shown = await messages.send(bot, user_id, lines, keyboard)
+        self._opened(shown).section = section
+        return shown
 
     async def _say_gone(self, bot: Bot, user_id: int, button: Button) -> None:
         text = TEXTS[button.lang]["button.check_again"]
         keyboard = InlineKeyboardMarkup(inline_keyboard=[[messages.button(text, "check", button.cui, button.lang)]])
         await messages.send(bot, user_id, [messages.notice(TEXTS[button.lang]["bot.report_gone"], "ℹ️")], keyboard)
 
-    async def _refresh(self, query: CallbackQuery, bot: Bot, button: Button) -> None:
-        """Bring the watch button, and what is shown with it, up to date. It is not worth failing over."""
-        if query.message is None:
+    async def _refresh(
+        self, bot: Bot, user_id: int, message: MaybeInaccessibleMessageUnion | None, button: Button
+    ) -> None:
+        """Bring the watch button of a message, and what is shown with it, up to date. It is not worth failing over."""
+        if message is None:
             return
-        user_id, cui, lang = query.from_user.id, button.cui, button.lang
-        opened = self._opened(query.message)
+        cui, lang = button.cui, button.lang
+        opened = self._opened(message)
         try:
             async with opened.lock:
                 # The button may be from before the last tap on a section.
@@ -442,14 +450,14 @@ class _Handlers:
                 report = await load_latest(self.deps.pool, cui, lang) if section else None
                 if report:
                     text = "\n".join(views.view(report, section, lang))
-                    await _edit(bot, query.message, text, await self._keyboard(user_id, report, lang, section))
+                    await _edit(bot, message, text, await self._keyboard(user_id, report, lang, section))
                     return
                 watched = await db.is_watched(self.deps.pool, user_id, cui)
                 if section:
                     keyboard = messages.report_keyboard(cui, lang, watched, button.stamp, section)
                 else:
                     keyboard = messages.alert_keyboard(cui, lang, watched, button.stamp)
-                await self._set_keyboard(query, bot, keyboard)
+                await self._set_keyboard(bot, message, keyboard)
         except TelegramAPIError as error:
             # The message may be too old to change, or already as wanted.
             logger.info("a message could not be brought up to date: %s", type(error).__name__)
@@ -472,13 +480,13 @@ class _Handlers:
         if button.action == "remove":
             await self._remove_button(query, bot, button.lang)
         else:
-            await self._refresh(query, bot, button)
+            await self._refresh(bot, query.from_user.id, query.message, button)
 
     async def _with_report(self, query: CallbackQuery, bot: Bot, button: Button) -> None:
         """The buttons that use the stored report, but leave open what is."""
         user_id, cui, lang = query.from_user.id, button.cui, button.lang
         if button.action == "watch" and await db.set_watch_lang(self.deps.pool, user_id, cui, lang):
-            await self._refresh(query, bot, button)
+            await self._refresh(bot, user_id, query.message, button)
             await messages.send(bot, user_id, [TEXTS[lang]["bot.already_watching"].format(cui=f"<code>{cui}</code>")])
             return
         report = await load_latest(self.deps.pool, cui, lang)
@@ -496,13 +504,16 @@ class _Handlers:
     async def _watch(self, query: CallbackQuery, bot: Bot, report: Report, button: Button) -> None:
         """Start watching from a report that the user has seen."""
         user_id, cui, lang = query.from_user.id, button.cui, button.lang
+        shown = query.message
         if messages.stamp(report) != button.stamp:
             # The stored report is not the one the button was under, so the user sees it first.
-            await self._show_current(query, bot, report, button)
+            shown = await self._show_current(query, bot, button)
         await db.save_watch(
             self.deps.pool, user_id, cui, lang, report.model_dump_json(exclude=DETAILS), self.deps.now()
         )
-        await self._refresh(query, bot, button)
+        await self._refresh(bot, user_id, query.message, button)
+        if shown is not query.message:
+            await self._refresh(bot, user_id, shown, button)
         lines = [TEXTS[lang]["bot.watching"].format(cui=f"<code>{cui}</code>")]
         incomplete = [r.source for r in report.results if r.partial or r.status == "failed"]
         if incomplete:
@@ -510,24 +521,28 @@ class _Handlers:
             lines += ["", messages.notice(TEXTS[lang]["bot.watching_incomplete"].format(sources=sources))]
         await messages.send(bot, user_id, lines)
 
-    async def _show_current(self, query: CallbackQuery, bot: Bot, report: Report, button: Button) -> None:
-        """Show the report that is stored now: in the message with the button, unless that is an alert."""
-        user_id, cui, lang = query.from_user.id, button.cui, button.lang
-        opened = self._opened(query.message) if query.message else _Opened()
-        async with opened.lock:
-            if query.message and (section := opened.section or button.section):
-                await self._show(bot, user_id, query.message, button, section)
-                return
-        keyboard = messages.report_keyboard(cui, lang, watched=True, stamp=messages.stamp(report))
-        await messages.send(bot, user_id, views.view(report, "brief", lang), keyboard)
+    async def _show_current(
+        self, query: CallbackQuery, bot: Bot, button: Button
+    ) -> MaybeInaccessibleMessageUnion | None:
+        """Show the report that is stored now: in the message with the button, unless that is an alert.
 
-    async def _set_keyboard(self, query: CallbackQuery, bot: Bot, keyboard: InlineKeyboardMarkup | None) -> None:
-        if query.message is None:
-            return
+        Return the message that shows it.
+        """
+        user_id = query.from_user.id
+        if query.message:
+            opened = self._opened(query.message)
+            async with opened.lock:
+                if section := opened.section or button.section:
+                    return await self._show(bot, user_id, query.message, button, section)
+        return await self._show(bot, user_id, None, button, "brief")
+
+    async def _set_keyboard(
+        self, bot: Bot, message: MaybeInaccessibleMessageUnion, keyboard: InlineKeyboardMarkup
+    ) -> None:
         # The message may be too old to change, or already as wanted. The buttons are not worth failing over.
         with contextlib.suppress(TelegramAPIError):
             await bot.edit_message_reply_markup(
-                chat_id=query.message.chat.id, message_id=query.message.message_id, reply_markup=keyboard
+                chat_id=message.chat.id, message_id=message.message_id, reply_markup=keyboard
             )
 
     async def _remove_button(self, query: CallbackQuery, bot: Bot, lang: Lang) -> None:
@@ -537,7 +552,7 @@ class _Handlers:
             return
         rows = [row for row in markup.inline_keyboard if row[0].callback_data != query.data]
         if rows:
-            await self._set_keyboard(query, bot, InlineKeyboardMarkup(inline_keyboard=rows))
+            await self._set_keyboard(bot, query.message, InlineKeyboardMarkup(inline_keyboard=rows))
         else:
             with contextlib.suppress(TelegramAPIError):
                 await _edit(bot, query.message, messages.notice(TEXTS[lang]["bot.no_watches"], "🔔"))

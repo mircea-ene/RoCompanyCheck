@@ -781,6 +781,20 @@ async def test_a_send_that_hangs_does_not_hold_up_the_stop(work, monkeypatch):
     assert (await work.baseline(1)).created_at == NOW
 
 
+async def test_the_buttons_of_a_sent_alert(work):
+    await work.add(1)
+    work.lose_money()
+
+    await work.run()
+
+    (message,) = work.bot.session.of(SendMessage)
+    stamp = messages.stamp(await work.baseline(1))
+    buttons = [[button.callback_data for button in row] for row in message.reply_markup.inline_keyboard]
+    # Nothing that would replace the alert.
+    assert buttons == [[f"report:{CUI}:en"], [f"pdf:{CUI}:en", f"unwatch:{CUI}:en:{stamp}"]]
+    assert "Checked on " in message.text
+
+
 async def test_a_company_that_is_found_again_is_told_once(work):
     await work.add(1)
     found = work.sources.results["anaf_company"]

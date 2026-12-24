@@ -230,6 +230,46 @@ def test_a_very_long_summary_stays_in_one_message():
     assert "Informational only." in text
 
 
+def partly(years: dict[int, dict]) -> SourceResult:
+    return financials(years, partial=True)
+
+
+@pytest.mark.parametrize(
+    ("years", "english", "romanian"),
+    [
+        ((2023, 2024), "The balance sheet for 2025 could not be checked.", "Bilanțul din 2025 nu s-a putut verifica."),
+        (
+            (2024,),
+            "At least one of these years could not be checked: 2023, 2025.",
+            "Cel puțin unul dintre acești ani nu s-a putut verifica: 2023, 2025.",
+        ),
+    ],
+)
+def test_older_figures_do_not_pass_for_the_newest(years, english, romanian):
+    for lang, said in (("en", english), ("ro", romanian)):
+        report = make(partly(dict.fromkeys(years, YEAR)), lang=lang)
+        assert f"⚠️ {said}\n" in read(report, "finances", lang)
+        (block,) = [part for part in read(report, "brief", lang).split("\n\n") if part.startswith("📊")]
+        assert block.endswith(f"\n⚠️ {said}")
+
+
+def test_an_older_year_that_failed_is_said_only_in_the_finances():
+    report = make(partly({2024: YEAR, 2025: YEAR}))
+    said = "⚠️ The balance sheet for 2023 could not be checked."
+    assert said in read(report, "finances") and said not in read(report, "brief")
+    # With all years there, it is not known which one failed.
+    every = make(partly({2023: YEAR, 2024: YEAR, 2025: YEAR}))
+    assert "⚠️ Not every year could be checked." in read(every, "finances")
+    # A year without a balance sheet is no failure.
+    assert "⚠️" not in read(make(financials({2024: YEAR})), "finances")
+
+
+def test_the_change_of_the_revenue_does_not_contradict_its_flag():
+    falling = {2024: YEAR | {"net_revenue": 1_000_000}, 2025: YEAR | {"net_revenue": 696_000}}
+    text = read(make(financials(falling), lang="ro"), "brief", "ro")
+    assert "scăzut cu peste 30%" in text and f"696 mii lei · {MINUS}30,4%\n" in text
+
+
 # --- Finances ---
 
 
@@ -292,6 +332,15 @@ def test_decimals_go_when_they_do_not_fit():
 def test_a_missing_figure_is_a_dash():
     lines = table(make(financials({2024: {"cash": 5_000}, 2025: {"net_revenue": 5_000}})))
     assert [line.split()[1:] for line in lines[1:]] == [["–", "5.0"], ["5.0", "–"]]
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_unit_mentions_employees_only_if_they_are_in_the_table(lang):
+    word = {"ro": "salariați", "en": "employees"}[lang]
+    without = {key: value for key, value in YEAR.items() if key != "employees"}
+    assert f"; {word}: " in read(make(), "finances", lang)
+    text = read(make(financials({2025: without})), "finances", lang)
+    assert word not in text and ("Mii de lei.\n" if lang == "ro" else "Thousands of lei.\n") in text
 
 
 def test_the_ratios_and_the_tax_debts_are_part_of_the_finances():
@@ -385,7 +434,19 @@ def test_who_is_suing_and_the_creditors(lang):
 
 def test_no_creditors_without_an_own_insolvency():
     text = read(make(), "suing")
-    assert "\n\nNone\n\n" in text and "Creditors" not in text and "listed by the court" not in text
+    assert "\n\nNobody.\n\n" in text and "Creditors" not in text and "listed by the court" not in text
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_nobody_is_suing(lang):
+    said = {"en": ("Nobody", "in what could be checked"), "ro": ("Nimeni", "în ce s-a putut verifica")}[lang]
+    owed = detailed_courts(suing=[], against=0)
+    for cases, besides in ((courts(), False), (owed, True)):
+        for partial in (False, True):
+            text = read(make(cases=cases.model_copy(update={"partial": partial})), "suing", lang)
+            (line,) = [line for line in text.splitlines() if line.startswith(said[0])]
+            assert (said[1] in line) == partial
+            assert (("insolvency" in line) or ("insolvența" in line)) == besides
 
 
 def parties(count: int, name="PARTEA {n:03} SRL") -> list[CourtParty]:
@@ -450,6 +511,96 @@ def test_representatives_that_may_not_be_all_and_those_without_a_page():
     assert TEXTS["en"]["people.partial"] in read(make(people=partial), "people")
     text = read(make(people=represented(), registered=failed("registry")), "people")
     assert "From the trade registry file, data of 3 December 2026." in text
+
+
+def test_representatives_of_a_registry_that_failed_altogether():
+    report = make(registered=failed("registry"))
+    results = [result.model_copy(update={"representatives": None}) for result in report.results]
+    text = read(report.model_copy(update={"results": results}), "people")
+    assert "Could not be checked." in text and TEXTS["en"]["details.not_in_report"] not in text
+
+
+@pytest.mark.parametrize("section", ["people", "sources"])
+def test_the_registry_file_is_dated_even_on_the_day_it_was_imported(section):
+    registered = registry((1048, "funcțiune"))
+    facts = [f.model_copy(update={"as_of": TODAY}) for f in registered.facts]
+    text = read(make(registered=registered.model_copy(update={"facts": facts})), section)
+    assert text.count("retrieved 23 December 2026 · data of 23 December 2026") == 1
+
+
+def test_romanian_words_agree_with_their_source():
+    everything = make(failed("anaf_financials"), failed("courts"), registered=failed("registry"))
+    text = read(everything, "sources", "ro")
+    assert "Starea companiei la ANAF: verificată\n" in text
+    assert text.count(": nu s-au putut verifica") == 3 and "s-a putut" not in text
+    text = read(make(partly({2025: YEAR}), courts(partial=True)), "sources", "ro")
+    assert text.count(": verificate doar parțial") == 2 and "comerțului: verificate\n" in text
+    assert "Dosarele din instanțe: nu s-au putut verifica" in read(make(cases=failed("courts")), "courts", "ro")
+
+
+# --- Which sections have a button ---
+
+
+def offered(section="brief", **values) -> list[str]:
+    rows = views.keyboard(make(**values), "en", watched=False, opened=section).inline_keyboard
+    # Never a row that is longer, and never one in the middle that is shorter.
+    assert all(len(row) == 2 for row in rows[:-2]) and len(rows[-2]) in (1, 2)
+    return [messages.parse_callback(b.callback_data).section for row in rows[:-1] for b in row]
+
+
+NONE = represented(people=[])
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ({"cases": detailed_courts()}, ["finances", "courts", "suing", "people", "sources"]),
+        # Nothing found.
+        ({}, ["finances", "people", "sources"]),
+        ({"people": NONE}, ["finances", "sources"]),
+        ({"balance": financials({}), "people": NONE}, ["finances", "sources"]),
+        # Cases, but nobody who sues.
+        ({"cases": detailed_courts(suing=[], creditors=[])}, ["finances", "courts", "people", "sources"]),
+        # Somebody who is not named.
+        *(
+            (
+                {"cases": detailed_courts(**{"suing": [], "creditors": []} | missing)},
+                ["finances", "courts", "suing", "people", "sources"],
+            )
+            for missing in (
+                {"suing_unnamed": 1},
+                {"suing_left_out": 1},
+                {"creditors_unnamed": 1},
+                {"creditors_left_out": 1},
+                {"creditors": None},
+            )
+        ),
+        # What was not checked is explained in the section.
+        ({"cases": failed("courts")}, ["finances", "courts", "suing", "people", "sources"]),
+        ({"cases": courts(partial=True)}, ["finances", "courts", "suing", "people", "sources"]),
+        (
+            {"cases": courts().model_copy(update={"overview": None})},
+            ["finances", "courts", "suing", "people", "sources"],
+        ),
+        *(
+            ({"people": represented(status, people=[])}, ["finances", "people", "sources"])
+            for status in ("partial", "unavailable", "failed", "not_imported")
+        ),
+        ({"people": NONE, "registered": failed("registry")}, ["finances", "people", "sources"]),
+    ],
+)
+def test_there_is_a_button_for_each_section_with_something_in_it(values, expected):
+    assert offered(**values) == expected
+
+
+def test_an_old_button_opens_a_section_that_has_none_now():
+    """It is then there, marked as open, until it is closed."""
+    values = {"people": NONE}
+    assert offered("suing", **values) == ["finances", "brief", "sources", "brief"]
+    assert "Nobody." in read(make(**values), "suing")
+    assert offered("people", **values) == ["finances", "brief", "sources", "brief"]
+    assert TEXTS["en"]["people.none"] in read(make(**values), "people")
+    assert "Cases found: 0" in read(make(**values), "courts")
 
 
 @pytest.mark.parametrize("status", ["unavailable", "failed", "not_imported"])

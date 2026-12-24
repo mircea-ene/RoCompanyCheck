@@ -213,6 +213,22 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "key.started": "Started by it",
         "gaps.failed": "Could not be checked: {sources}",
         "gaps.partial": "Checked only in part: {sources}",
+        "years.one": "The balance sheet for {years} could not be checked.",
+        "years.many": "At least one of these years could not be checked: {years}.",
+        "years.some": "Not every year could be checked.",
+        "chat.nobody": "Nobody.",
+        "chat.nobody.gaps": "Nobody, in what could be checked.",
+        "chat.nobody_else": "Nobody, besides those in the company's own insolvency, listed below.",
+        "chat.nobody_else.gaps": "Nobody in what could be checked, besides those in the company's own insolvency, "
+        "listed below.",
+        "chat.status.one.ok": "checked",
+        "chat.status.one.partial": "checked only in part",
+        "chat.status.one.not_found": "no data found",
+        "chat.status.one.failed": "could not be checked",
+        "chat.status.many.ok": "checked",
+        "chat.status.many.partial": "checked only in part",
+        "chat.status.many.not_found": "no data found",
+        "chat.status.many.failed": "could not be checked",
         "gaps.people": "legal representatives",
         "chat.partial": "Checked only in part: there may be more.",
         "chat.no_proof": "A lawsuit does not prove a debt.",
@@ -224,8 +240,9 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "section.finances": "Finances",
         "section.courts": "Court cases",
         "section.suing": "Who is suing the company",
-        "table.thousand": "Thousands of lei; employees: average number.",
-        "table.million": "Millions of lei; employees: average number.",
+        "table.thousand": "Thousands of lei{employees}.",
+        "table.million": "Millions of lei{employees}.",
+        "table.of_employees": "; employees: average number",
         "table.net_revenue": "Revenue",
         "table.total_income": "All income",
         "table.total_expenses": "Expenses",
@@ -291,6 +308,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "button.watch": "🔔 Watch",
         "button.unwatch": "🔕 Stop watching",
         "watch.changes": "Changes since the last check",
+        "watch.as_of": "As of {date}",
         "watch.notice": "About a company you watch",
         "change.company_gone": "ANAF no longer knows a company with this CUI.",
         "change.flag_raised": "New flag: {title}",
@@ -316,9 +334,11 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "change.found_again": "ANAF knows the company again.",
         "change.checked_again": "This company can be checked again.",
         "change.fully_monitored": "{source}: checked in full again.",
-        "change.partly_monitored": "{source}: not checked in full for 7 days, so currently only partly monitored.",
+        "change.partly_monitored.one": "{source}: not checked in full for 7 days, so currently only partly monitored.",
+        "change.partly_monitored.many": "{source}: not checked in full for 7 days, so currently only partly monitored.",
         "change.unchecked": "This company could not be checked since {date}, so it is currently not monitored.",
-        "change.not_monitored": "{source}: not checked in full for 7 days, so currently not monitored.",
+        "change.not_monitored.one": "{source}: not checked in full for 7 days, so currently not monitored.",
+        "change.not_monitored.many": "{source}: not checked in full for 7 days, so currently not monitored.",
         "status.ok": "checked",
         "status.partial": "checked only in part",
         "status.not_found": "no data found",
@@ -538,6 +558,22 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "key.started": "Pornite de companie",
         "gaps.failed": "Nu s-au putut verifica: {sources}",
         "gaps.partial": "Verificate doar parțial: {sources}",
+        "years.one": "Bilanțul din {years} nu s-a putut verifica.",
+        "years.many": "Cel puțin unul dintre acești ani nu s-a putut verifica: {years}.",
+        "years.some": "Nu toți anii s-au putut verifica.",
+        "chat.nobody": "Nimeni.",
+        "chat.nobody.gaps": "Nimeni, în ce s-a putut verifica.",
+        "chat.nobody_else": "Nimeni, în afară de cei din insolvența companiei, de mai jos.",
+        "chat.nobody_else.gaps": "Nimeni în ce s-a putut verifica, în afară de cei din insolvența companiei, "
+        "de mai jos.",
+        "chat.status.one.ok": "verificată",
+        "chat.status.one.partial": "verificată doar parțial",
+        "chat.status.one.not_found": "nu s-au găsit date",
+        "chat.status.one.failed": "nu s-a putut verifica",
+        "chat.status.many.ok": "verificate",
+        "chat.status.many.partial": "verificate doar parțial",
+        "chat.status.many.not_found": "nu s-au găsit date",
+        "chat.status.many.failed": "nu s-au putut verifica",
         "gaps.people": "reprezentanții legali",
         "chat.partial": "Verificate doar parțial: pot fi mai multe.",
         "chat.no_proof": "Un proces nu dovedește o datorie.",
@@ -549,8 +585,9 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "section.finances": "Finanțe",
         "section.courts": "Dosare în instanță",
         "section.suing": "Cine a acționat compania în instanță",
-        "table.thousand": "Mii de lei; salariați: număr mediu.",
-        "table.million": "Milioane de lei; salariați: număr mediu.",
+        "table.thousand": "Mii de lei{employees}.",
+        "table.million": "Milioane de lei{employees}.",
+        "table.of_employees": "; salariați: număr mediu",
         "table.net_revenue": "Cifra af.",
         "table.total_income": "Venituri",
         "table.total_expenses": "Cheltuieli",
@@ -619,6 +656,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "button.watch": "🔔 Urmărește",
         "button.unwatch": "🔕 Nu mai urmări",
         "watch.changes": "Schimbări de la ultima verificare",
+        "watch.as_of": "La data de {date}",
         "watch.notice": "Despre o companie urmărită",
         "change.company_gone": "ANAF nu mai cunoaște nicio companie cu acest CUI.",
         "change.flag_raised": "Semnal nou: {title}",
@@ -644,11 +682,14 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "change.found_again": "ANAF recunoaște din nou compania.",
         "change.checked_again": "Această companie poate fi verificată din nou.",
         "change.fully_monitored": "{source}: din nou cu verificare completă.",
-        "change.partly_monitored": (
-            "{source}: fără verificare completă de 7 zile, deci momentan sunt monitorizate doar parțial."
-        ),
+        "change.partly_monitored.one": "{source}: fără verificare completă de 7 zile, deci momentan este monitorizată "
+        "doar parțial.",
+        "change.partly_monitored.many": "{source}: fără verificare completă de 7 zile, deci momentan sunt monitorizate "
+        "doar parțial.",
         "change.unchecked": "Această companie nu a putut fi verificată din {date}, deci momentan nu este monitorizată.",
-        "change.not_monitored": "{source}: fără verificare completă de 7 zile, deci momentan nu este monitorizată.",
+        "change.not_monitored.one": "{source}: fără verificare completă de 7 zile, deci momentan nu este monitorizată.",
+        "change.not_monitored.many": "{source}: fără verificare completă de 7 zile, deci momentan nu sunt "
+        "monitorizate.",
         "status.ok": "verificat",
         "status.partial": "verificat doar parțial",
         "status.not_found": "nu s-au găsit date",
@@ -766,18 +807,25 @@ def short_amount(amount: int, lang: Lang) -> str:
     return f"{sign}{localized(text, lang)} {unit}lei"
 
 
-def percent_change(before: int | None, after: int | None) -> str | None:
+def percent_change(before: int | None, after: int | None, lang: Lang, limit: int | None = None) -> str | None:
     """The change in whole percent. None: it cannot be said, because a figure is missing or the first is not positive.
 
-    A change that rounds to nothing has no sign.
+    A change that rounds to nothing has no sign. It has a decimal where whole percents would mislead: a fall by
+    more than `limit` percent that rounds to `limit`, and a fall that rounds to all of it but is not.
     """
     if before is None or after is None or before <= 0:
         return None
-    percent = int((Decimal(after - before) * 100 / before).quantize(Decimal(1), ROUND_HALF_UP))
+    change = Decimal(after - before) * 100 / before
+    percent = change.quantize(Decimal(1), ROUND_HALF_UP)
     if abs(percent) > 999:
         return ">999%" if percent > 0 else "<\u2212999%"
+    if (percent == -100 and after != 0) or (limit and percent == -limit and change < percent):
+        tenth, whole = Decimal("0.1"), percent
+        percent = change.quantize(tenth, ROUND_HALF_UP)
+        if percent == whole:
+            percent += tenth if change > whole else -tenth
     sign = "+" if percent > 0 else "\u2212" if percent < 0 else ""
-    return f"{sign}{abs(percent)}%"
+    return f"{sign}{localized(str(abs(percent)), lang)}%"
 
 
 def format_date(day: date, lang: Lang) -> str:

@@ -19,7 +19,7 @@ from langgraph.graph.state import CompiledStateGraph
 from company_check.config import Settings
 from company_check.db import create_pool, init_schema
 from company_check.models import Company, Flag, Representatives, Sentence, SourceResult
-from company_check.rules import evaluate, facts_by_id
+from company_check.rules import checked_balance_years, evaluate, facts_by_id
 from company_check.sources import anaf, courts, onrc
 from company_check.summary import SummaryUnavailable, TooFewFigures, summarize, template_summary, verify
 from company_check.texts import Lang
@@ -27,7 +27,6 @@ from company_check.texts import Lang
 SOURCES = ("anaf_company", "anaf_financials", "courts", "registry")
 # The first summary and one repair.
 _ATTEMPTS = 2
-_FINANCIAL_YEARS = 3
 
 logger = logging.getLogger(__name__)
 
@@ -126,8 +125,7 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
         return _finished(await _checked(name, fetch, lambda failed: failed))
 
     async def financials(state: CheckState) -> dict:
-        year = deps.today().year
-        years = list(range(year - _FINANCIAL_YEARS, year))
+        years = checked_balance_years(deps.today())
         return await source("anaf_financials", anaf.fetch_financials(deps.http, state["cui"], years))
 
     async def court_cases(state: CheckState) -> dict:
