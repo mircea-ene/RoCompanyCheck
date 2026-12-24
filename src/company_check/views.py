@@ -20,6 +20,7 @@ from company_check.details import (
     creditors_section,
     figures_by_year,
     people_section,
+    projects_section,
     suing_section,
     tax_section,
 )
@@ -44,6 +45,8 @@ from company_check.presentation import (
     missing_quarters,
     not_in_report,
     pages,
+    project_dates,
+    project_gaps,
     result_notes,
     source_line,
     source_notes,
@@ -55,9 +58,11 @@ from company_check.texts import TEXTS, Lang, format_date, format_quarter, lei, p
 
 _MARKS = {"serious": "🔴", "warning": "🟠", "info": "🔵"}
 # How many parties, and how many categories of cases, a section lists. Fewer if they would not fit.
-_LISTED = (10, 5, 2)
+_LISTED = (10, 5, 2, 1)
 # The most of a name, a role or a category in a list.
 _ENTRY_LIMIT = 170
+# The same for a name where three lists share a message and only one entry of each fits.
+_SHORT_LIMIT = 100
 # The rows of the finances that are there even if they are zero in every year.
 _ALWAYS_SHOWN = ("net_revenue", "net_result")
 # The percentage in the title of the flag for a fall of the revenue.
@@ -118,8 +123,8 @@ def _offered(report: Report) -> list[str]:
         ):
             empty.add("suing")
     # A report from before one of these says that it lacks it.
-    awards = [report.result(source) for source in AWARD_TITLES]
-    if all(result and result.status == "not_found" and not result.partial for result in awards):
+    won = [report.result(source) for source in (*AWARD_TITLES, "eu_funds")]
+    if all(result and result.status == "not_found" and not result.partial for result in won):
         empty.add("contracts")
     if people and people.status == "ok" and not people.people and results["registry"].status != "failed":
         empty.add("people")
@@ -451,7 +456,7 @@ def _courts(result: SourceResult, lang: Lang, most: int) -> list[str]:
     return [*lines, "", texts["details.overview_note"], "", *_court_origin(result, lang)]
 
 
-def _entries(lines: Sequence[Line]) -> list[str]:
+def _entries(lines: Sequence[Line], limit: int = _ENTRY_LIMIT) -> list[str]:
     """The lines of a section with names, and those about what is missing."""
 
     def entry(line: Line) -> str:
@@ -459,7 +464,7 @@ def _entries(lines: Sequence[Line]) -> list[str]:
             return f"{'⚠️ ' if line.warning else ''}{safe(f'{line.text[0].upper()}{line.text[1:]}')}"
         text = safe(line.text, _ENTRY_LIMIT)
         text = f'<a href="{html.escape(line.url)}">{text}</a>' if line.url else text
-        return f"• {code(line.name, _ENTRY_LIMIT)}\n  {text}"
+        return f"• {code(line.name, limit)}\n  {text}"
 
     return [entry(line) for line in lines]
 
@@ -503,21 +508,34 @@ def _suing(result: SourceResult, lang: Lang, most: int) -> list[str]:
 
 
 def _contracts(report: Report, lang: Lang, most: int) -> list[str]:
-    """The public contracts and the EU tenders, one after the other: a contract can be in both."""
-    texts, lines = TEXTS[lang], []
+    """The public contracts, the EU tenders and the EU-funded projects. A contract can be in the first two."""
+
+    def in_pdf(listed: int, everything: bool) -> list[str]:
+        if listed <= most:
+            return []
+        return [TEXTS[lang]["chat.pdf_all"] if everything else TEXTS[lang]["chat.pdf_newest"].format(count=listed)]
+
+    parts = []
     for icon, source in zip(("🏗", "🇪🇺"), AWARD_TITLES, strict=True):
-        section, result = awards_section(report, source, lang, most), report.result(source)
-        listed = len(result.awards.newest) if result and result.awards else 0
-        in_pdf = []
-        if listed > most:
-            everything = result.awards.total == listed and not result.awards.more
-            in_pdf = [texts["chat.pdf_all"] if everything else texts["chat.pdf_newest"].format(count=listed)]
+        result = report.result(source)
+        awards = result.awards if result else None
+        listed = len(awards.newest) if awards else 0
+        rest = in_pdf(listed, bool(awards) and awards.total == listed and not awards.more)
+        parts.append((icon, awards_section(report, source, lang, most), rest))
+    result = report.result("eu_funds")
+    projects = result.projects if result else None
+    listed = len(projects.newest) if projects else 0
+    rest = in_pdf(listed, bool(projects) and projects.total == listed)
+    parts.append(("💶", projects_section(report, lang, most), rest))
+
+    lines = []
+    for icon, section, rest in parts:
         origin = _origin(section.pages, lang)
         lines += [
             *([""] if lines else []),
             heading(icon, section.title),
-            *_entries(section.lines),
-            *in_pdf,
+            *_entries(section.lines, _ENTRY_LIMIT if most > 1 else _SHORT_LIMIT),
+            *rest,
             *(["", " ".join(section.notes)] if section.notes else []),
             *(["", *origin] if origin else []),
         ]
@@ -549,7 +567,8 @@ def _sources(report: Report, lang: Lang) -> list[str]:
             lines += [f"⚠️ {note}" for note in result_notes(report, result, lang)]
         elif result.status != "failed" and (notes := result_notes(report, result, lang)):
             lines.append(" ".join(notes))
-        lines += [f"⚠️ {text}" for text in missing_quarters(result, lang)]
+        lines += project_dates(result, lang)
+        lines += [f"⚠️ {text}" for text in [*missing_quarters(result, lang), *project_gaps(result, lang)]]
         lines += _origin(pages(result), lang, dated=result.source == "registry")
     for name, text in not_in_report(report, lang):
         lines += ["", f"<b>{name}:</b> {text}"]

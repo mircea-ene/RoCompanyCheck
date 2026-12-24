@@ -19,7 +19,7 @@ from test_onrc import STATUS_HEADER, STATUSES, Portal, csv, stored
 from company_check import bot as app
 from company_check import db, updates
 from company_check.presentation import BUCHAREST
-from company_check.sources import onrc, seap
+from company_check.sources import funds, onrc, seap
 
 NEW, OLDER = date(2026, 12, 3), date(2026, 11, 5)
 
@@ -343,7 +343,7 @@ async def test_updates_start_only_once_polling_works(bot, monkeypatch):
 @pytest.fixture
 def imports(monkeypatch):
     """Imports that only record that they ran, or fail with the error given for them."""
-    monkeypatch.setattr(updates, "DATASETS", (updates.REGISTRY, updates.CONTRACTS))
+    monkeypatch.setattr(updates, "DATASETS", (updates.REGISTRY, updates.CONTRACTS, updates.FUNDS))
     ran, errors = [], {}
 
     def importer(name, result):
@@ -357,6 +357,7 @@ def imports(monkeypatch):
 
     monkeypatch.setattr(updates, "import_latest", importer("registry", NEW))
     monkeypatch.setattr(seap, "import_latest", importer("contracts", "2026-Q3"))
+    monkeypatch.setattr(funds, "import_latest", importer("eu_funds", NEW))
     return ran, errors
 
 
@@ -370,8 +371,8 @@ async def one_tick(monkeypatch, deps) -> None:
 
 
 def test_the_bot_updates_every_dataset_and_each_has_its_own_look():
-    assert updates.DATASETS == (updates.REGISTRY, updates.CONTRACTS)
-    assert [dataset.look_id for dataset in updates.DATASETS] == [1, 2]
+    assert updates.DATASETS == (updates.REGISTRY, updates.CONTRACTS, updates.FUNDS)
+    assert [dataset.look_id for dataset in updates.DATASETS] == [1, 2, 3]
 
 
 @pytest.mark.parametrize(
@@ -379,15 +380,16 @@ def test_the_bot_updates_every_dataset_and_each_has_its_own_look():
     [OSError("SECRET"), onrc.ImportFailedError("too small"), ValueError("SECRET")],
     ids=lambda e: type(e).__name__,
 )
-@pytest.mark.parametrize("failing", ["registry", "contracts"])
+@pytest.mark.parametrize("failing", ["registry", "contracts", "eu_funds"])
 async def test_a_dataset_that_fails_does_not_stop_the_others(bot, imports, monkeypatch, caplog, failing, error):
     ran, errors = imports
     errors[failing] = error
 
     await one_tick(monkeypatch, bot)
 
-    assert ran == ["registry", "contracts"]
-    assert ("the registry" if failing == "registry" else "the public contracts") in caplog.text
+    assert ran == ["registry", "contracts", "eu_funds"]
+    names = {"registry": "the registry", "contracts": "the public contracts", "eu_funds": "the EU-funded projects"}
+    assert [source for source, name in names.items() if name in caplog.text] == [failing]
     assert "SECRET" not in caplog.text
 
 
@@ -403,7 +405,7 @@ async def test_a_look_that_cannot_be_planned_does_not_stop_the_others(bot, impor
 
     await one_tick(monkeypatch, bot)
 
-    assert imports[0] == ["contracts"]
+    assert imports[0] == ["contracts", "eu_funds"]
     assert "the registry update could not be planned: OSError" in caplog.text
 
 
@@ -414,11 +416,24 @@ async def test_each_dataset_has_its_own_schedule(bot, imports, clock, monkeypatc
     errors["contracts"] = OSError()
 
     await one_tick(monkeypatch, bot)
-    assert ran == ["contracts"]
+    assert ran == ["contracts", "eu_funds"]
 
     looks = {row["id"]: row["next_at"] for row in await bot.pool.fetch("SELECT id, next_at FROM onrc_look")}
+    assert looks.pop(3) > clock.now + timedelta(hours=3)
     assert looks == {1: clock.now + timedelta(days=1), 2: clock.now + timedelta(minutes=30)}
     clock.now += timedelta(minutes=30)
     for dataset in updates.DATASETS:
         await updates.look_if_due(bot, dataset)
-    assert ran == ["contracts"] * 2
+    assert ran == ["contracts", "eu_funds", "contracts"]
+
+
+async def test_the_eu_projects_wait_for_the_registry_without_an_error(bot, clock, caplog):
+    """On a new installation. Nothing is asked of data.gov.ro, and the next look tries again."""
+    caplog.set_level(logging.INFO)
+
+    await updates.look_if_due(bot, updates.FUNDS)
+
+    assert "the trade registry must be imported first" in caplog.text
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+    assert await bot.pool.fetchval("SELECT count(*) FROM eu_project_import") == 0
+    assert (await db.fetch_look(bot.pool, 3))["next_at"].astimezone(BUCHAREST).date() == date(2026, 12, 24)

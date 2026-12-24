@@ -12,15 +12,12 @@ from facts import (
     TODAY,
     all_facts,
     company,
-    contracts,
     courts,
     creditor_case,
     financials,
     healthy,
     own_case,
     registry,
-    tenders,
-    vies,
 )
 
 from company_check.models import Fact, FlagCode, Sentence, SourceResult
@@ -679,7 +676,8 @@ def test_verified_financial_sentences_come_last():
 
 
 def test_code_writes_the_financial_sentences_without_claude():
-    results = [company(), financials(YEARS), courts(), registry((1048, "funcțiune")), vies(), contracts(), tenders()]
+    results = healthy()
+    results[1] = financials(YEARS)
     assert [s.text for s in template_summary(results, [], "en")][1:] == [
         "Net revenue was 900,000 lei (2024).",
         "Net profit was 50,000 lei (2024).",

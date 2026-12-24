@@ -21,7 +21,9 @@ from facts import (
     courts,
     detailed_courts,
     eu_award,
+    eu_funds,
     financials,
+    project,
     registry,
     represented,
     tenders,
@@ -37,7 +39,7 @@ from company_check import graph, report
 from company_check.models import Company, Refusal, Report, SourceResult
 from company_check.summary import SummaryUnavailable
 
-SOURCES = ["anaf_company", "anaf_financials", "courts", "registry", "vies", "contracts", "tenders"]
+SOURCES = ["anaf_company", "anaf_financials", "courts", "registry", "vies", "contracts", "tenders", "eu_funds"]
 EQUITY = "Total equity was {anaf_financials.total_equity.2025}."
 DEBT = "Total debt was {anaf_financials.total_debt.2025}."
 BAD = "The company is excellent."
@@ -58,6 +60,7 @@ class FakeSources:
             "vies": vies(),
             "contracts": contracts(),
             "tenders": tenders(),
+            "eu_funds": eu_funds(),
         }
         self.behaviour = {}
         self.calls = []
@@ -89,6 +92,9 @@ class FakeSources:
 
     async def fetch_tenders(self, client, cui):
         return await self._fetch("tenders", cui)
+
+    async def fetch_projects(self, pool, cui, name):
+        return await self._fetch("eu_funds", cui, name)
 
     async def fetch_representatives(self, pool, cui):
         return represented()
@@ -123,6 +129,7 @@ def sources(monkeypatch):
     monkeypatch.setattr(graph.vies, "fetch_vat", sources.fetch_vat)
     monkeypatch.setattr(graph.seap, "fetch_contracts", sources.fetch_contracts)
     monkeypatch.setattr(graph.ted, "fetch_tenders", sources.fetch_tenders)
+    monkeypatch.setattr(graph.funds, "fetch_projects", sources.fetch_projects)
     monkeypatch.setattr(graph.onrc, "fetch_representatives", sources.fetch_representatives)
     return sources
 
@@ -349,6 +356,7 @@ async def test_progress_arrives_once_per_source_as_each_finishes(deps, sources):
     assert sorted(events[1:-1]) == [
         ("anaf_financials", "ok"),
         ("contracts", "not_found"),
+        ("eu_funds", "not_found"),
         ("registry", "not_found"),
         ("tenders", "not_found"),
         ("vies", "ok"),
@@ -669,6 +677,8 @@ async def test_the_factory_cleans_up_when_the_tables_cannot_be_created(monkeypat
         (courts(), failed("contracts"), 6 * 60 - 1, True),
         (courts(), contracts(("2026-Q3",)), 6 * 60, False),
         (courts(), failed("tenders"), 6 * 60 - 1, True),
+        (courts(), failed("eu_funds"), 6 * 60 - 1, True),
+        (courts(), eu_funds(missing=["POR"]), 6 * 60, False),
         (courts(partial=True), financials({2025: HEALTHY_YEAR}, partial=True), 15, False),
     ],
 )
@@ -882,6 +892,42 @@ async def test_the_contracts_are_in_the_report_but_never_reach_claude(deps, sour
         for part in ("SECRETA", "987", "contracts", "tender", "SEAP", "TED", "55-2026"):
             assert part not in str(request), part
     assert "SECRETA" not in caplog.text
+
+
+async def test_the_eu_projects_are_in_the_report_but_never_reach_claude(deps, sources, claude, caplog):
+    caplog.set_level("DEBUG")
+    sources.results["eu_funds"] = eu_funds(project(title="TITLU SECRET", value=987_654, stage="terminated"))
+    claude.answers = [[RISE, BAD], [RISE]]
+
+    built = await build(deps)
+
+    assert built.result("eu_funds").projects.newest[0].value == 987_654
+    assert Report.model_validate_json(built.model_dump_json()) == built
+    # By the name that ANAF has.
+    assert ("eu_funds", CUI, "EXEMPLU SRL") in sources.calls
+    assert built.flags == [] and "project" not in " ".join(s.text for s in built.sentences)
+    assert len(claude.requests) == 2
+    for request in claude.requests:
+        for part in ("SECRET", "987", "eu_funds", "project", "POR", "terminated"):
+            assert part not in str(request), part
+    assert "SECRET" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("result", "said"),
+    [
+        (failed("eu_funds"), "These sources could not be checked: EU-funded projects."),
+        (eu_funds(missing=["POR"]), "These sources were checked only in part: EU-funded projects."),
+        (eu_funds(total=2, unclear="shared"), "These sources were checked only in part: EU-funded projects."),
+    ],
+    ids=["failed", "missing", "unclear"],
+)
+async def test_eu_projects_that_could_not_be_checked_are_named_in_the_summary(deps, sources, result, said):
+    sources.results["eu_funds"] = result
+
+    sentences = [sentence.text for sentence in (await build(deps)).sentences]
+
+    assert said in sentences and "None of the automatic checks raised a flag." not in sentences
 
 
 async def test_contracts_that_could_not_be_checked_are_named_in_the_summary(deps, sources):

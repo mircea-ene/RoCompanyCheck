@@ -17,7 +17,9 @@ from facts import (
     courts,
     detailed_courts,
     eu_award,
+    eu_funds,
     financials,
+    project,
     registry,
     represented,
     tenders,
@@ -439,6 +441,58 @@ def test_contracts_that_were_not_checked_or_are_not_in_the_report(lang):
     assert texts["report.file_date"].format(date="23.12.2026" if lang == "ro" else "23 December 2026") in (
         cli._report_text(partly, lang, details=False)
     )
+
+
+# --- EU-funded projects ---
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_eu_projects_in_the_command_line_and_in_the_pdf(lang):
+    texts, old = TEXTS[lang], make()
+    listed = [project(title="W" * 300, value=1_000_003), project(title="Altul", value=2_000_005, stage="terminated")]
+    report = old.model_copy(update={"results": [*old.results, eu_funds(*listed, total=12, missing=["POC"])]})
+
+    printed, pdf = cli._report_text(report, lang, details=True), pdf_text(report, lang)
+
+    for text in (squashed(printed), pdf):
+        for part in (
+            texts["details.eu_funds"],
+            texts["funds.total"].format(count=12),
+            texts["funds.missing"].format(programmes="POC"),
+            texts["awards.more"].format(count=10),
+            f"Altul: POR (regional) · {texts['stage.terminated']} · ",
+            "1.000.003 lei" if lang == "ro" else "1,000,003 lei",
+            "16.09.2024 (POCA, POAD)" if lang == "ro" else "16 September 2024 (POCA, POAD)",
+            texts["funds.values_note"],
+            texts["funds.match_note"],
+        ):
+            assert squashed(part) in text, part
+        # No total of the values.
+        assert "3.000.008" not in text and "3,000,008" not in text
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_eu_projects_that_were_not_checked_or_are_not_in_the_report(lang):
+    texts, old = TEXTS[lang], make()
+    lost, unclear = (
+        old.model_copy(update={"results": [*old.results, result]})
+        for result in (failed("eu_funds"), eu_funds(total=3, unclear="shared"))
+    )
+    name = f"{texts['source.eu_funds'][0].upper()}{texts['source.eu_funds'][1:]}"
+    said = texts["funds.shared"].format(count=3)
+
+    assert section(old, "details.eu_funds", lang) == [texts["details.not_in_report"]]
+    assert section(lost, "details.eu_funds", lang) == [f"{name}: {texts['status.many.failed']}"]
+    assert said in section(unclear, "details.eu_funds", lang)
+    for report, status in (
+        (old, texts["details.not_in_report"]),
+        (lost, texts["status.many.failed"]),
+        (unclear, texts["status.many.partial"]),
+    ):
+        assert squashed(f"{name}: {status}") in pdf_text(report, lang)
+        assert f"- {name}: {status}\n" in cli._report_text(report, lang, details=False)
+    assert f"\n  {said}\n" in cli._report_text(unclear, lang, details=False)
+    assert pdf_text(unclear, lang).count(squashed(said)) == 1
 
 
 def test_an_amount_in_another_currency_is_never_shown_as_lei():

@@ -10,6 +10,8 @@ from company_check.models import (
     CourtOverview,
     CourtParty,
     Fact,
+    Project,
+    Projects,
     Representative,
     Representatives,
     SourceResult,
@@ -116,6 +118,36 @@ def contracts(missing: tuple[str, ...] = (), **values) -> SourceResult:
 
 def tenders(partial: bool = False, **values) -> SourceResult:
     return _awards("tenders", partial, {"since": ""} | values)
+
+
+def project(**values) -> Project:
+    values = {
+        "title": "Proiect de test",
+        "programme": "POR",
+        "value": 2_345_678,
+        "stage": "finished",
+        "started": date(2019, 2, 3),
+    } | values
+    return Project(**values)
+
+
+CUT_OFF, EARLIER_CUT_OFF = date(2025, 8, 31), date(2024, 9, 16)
+
+
+def eu_funds(*newest: Project, **values) -> SourceResult:
+    """The EU-funded projects, only these unless `values` say otherwise."""
+    dates = dict.fromkeys(("POIM", "POR", "POCU", "POC"), CUT_OFF) | {"POCA": EARLIER_CUT_OFF, "POAT": CUT_OFF}
+    values = {"total": len(newest), "programmes": dates | {"POAD": EARLIER_CUT_OFF}} | values
+    projects = Projects(newest=list(newest), **values)
+    return SourceResult(
+        source="eu_funds",
+        status="ok" if projects.total and not projects.unclear else "not_found",
+        facts=[],
+        partial=bool(projects.missing or projects.unclear),
+        url="https://source.example/page",
+        retrieved_at=datetime(2026, 12, 23, 10, tzinfo=UTC),
+        projects=projects,
+    )
 
 
 def won(**values) -> SourceResult:
@@ -255,6 +287,7 @@ def healthy() -> list[SourceResult]:
         vies(),
         contracts(),
         tenders(),
+        eu_funds(),
     ]
 
 

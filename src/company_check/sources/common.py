@@ -1,10 +1,16 @@
-"""What the sources share: requests with one retry, checked downloads of files to import, and failure logging."""
+"""What the sources share: requests with one retry, checked files to import and their cells, and failure logging."""
 
+import io
 import logging
+import math
+import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 
 import httpx
+from pydantic import BaseModel
 
 from company_check.logs import kind_of
 
@@ -14,11 +20,17 @@ _MAX_REDIRECTS = 5
 # Where the files to import are published.
 DATA_GOV_RO = "data.gov.ro"
 DATASET_URL = f"https://{DATA_GOV_RO}/dataset/"
+DATASET_API_URL = f"https://{DATA_GOV_RO}/api/3/action/package_show"
 FILE_TIMEOUT_SECONDS = 60
+
+_CHUNK_BYTES = 2**20
+_MAX_BIGINT = 2**63 - 1
 
 # How many of the contracts that a company won are kept in a report, and the most of the name of a buyer.
 NEWEST_AWARDS = 10
 BUYER_LIMIT = 300
+
+logger = logging.getLogger(__name__)
 
 
 class ImportFailedError(Exception):
@@ -27,6 +39,32 @@ class ImportFailedError(Exception):
 
 class ImportRunningError(ImportFailedError):
     """There is another import of the same dataset, in this process or another."""
+
+
+class Resource(BaseModel):
+    id: str
+    name: str
+    url: str
+    created: str
+    last_modified: str | None = None
+
+    @property
+    def modified(self) -> str:
+        """When the file was last changed, in a form that sorts by time."""
+        return self.last_modified or self.created
+
+
+class Organization(BaseModel):
+    id: str
+
+
+class _Dataset(BaseModel):
+    resources: list[Resource]
+    organization: Organization | None = None
+
+
+class _Answer(BaseModel):
+    result: _Dataset
 
 
 async def request(
@@ -50,6 +88,28 @@ async def request(
         except (httpx.TransportError, httpx.HTTPStatusError) as error:
             if attempt == _ATTEMPTS or not may_be_temporary(error) or (give_up and give_up(error)):
                 raise
+
+
+async def fetch_resources(client: httpx.AsyncClient, dataset: str, publisher_id: str) -> list[Resource]:
+    """The files of a dataset on data.gov.ro, or none if there is no such dataset of this publisher."""
+    try:
+        body = await request(
+            client,
+            "GET",
+            DATASET_API_URL,
+            request_timeout=FILE_TIMEOUT_SECONDS,
+            params={"id": dataset},
+            follow_redirects=False,
+        )
+    except httpx.HTTPStatusError as error:
+        if error.response.status_code == httpx.codes.NOT_FOUND:
+            return []
+        raise
+    found = _Answer.model_validate_json(body).result
+    if not found.organization or found.organization.id != publisher_id:
+        logger.warning("the dataset %s is of another publisher and is not used", dataset)
+        return []
+    return found.resources
 
 
 def _checked(url: httpx.URL, host: str) -> httpx.URL:
@@ -87,6 +147,57 @@ async def download(
         size = response.headers.get("content-range", "").rpartition("/")[2]
         if size.isdecimal() and received < int(size):
             raise httpx.RemoteProtocolError(f"{url.rpartition('/')[2]}: {received} bytes of {size}")
+
+
+def check_unpacked_size(content: bytes, what: str, max_bytes: int, max_members: int) -> None:
+    """Refuse a file that is far larger than any so far, before the library unpacks it.
+
+    The bytes are counted, because the sizes that a file states about itself can be false.
+    """
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        members = archive.infolist()
+        if len(members) > max_members:
+            raise ImportFailedError(f"{what}: the file is too large: {len(members)} files in it")
+        size = 0
+        for member in members:
+            # Python unpacks other kinds without a limit for each chunk, and no spreadsheet uses them.
+            if member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise ImportFailedError(f"{what}: the file is packed in an unknown way")
+            # Python stops at the stated size, so state more than is allowed.
+            member.file_size = max_bytes + _CHUNK_BYTES
+            with archive.open(member) as unpacked:
+                while chunk := unpacked.read(_CHUNK_BYTES):
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise ImportFailedError(f"{what}: the file is too large: more than {max_bytes} bytes unpacked")
+
+
+def cell_text(value: object) -> str:
+    """The text of a cell. Where the sheet made a number or a date of it, as near as possible to what was written."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, date):
+        value = f"{value:%d.%m.%Y}"
+    text = str(value).strip()
+    # Postgres text cannot hold a NUL character.
+    if "\x00" in text:
+        raise ValueError
+    return text
+
+
+def bigint(number: int) -> int:
+    if not 0 <= number <= _MAX_BIGINT:
+        raise ValueError
+    return number
+
+
+def whole_lei(value: object) -> int | None:
+    """An amount in whole lei. None: the file does not give it."""
+    if value == "":
+        return None
+    if not isinstance(value, int | float) or not math.isfinite(value):
+        raise ValueError
+    return bigint(int(Decimal(str(value)).to_integral_value(ROUND_HALF_UP)))
 
 
 def may_be_temporary(error: httpx.HTTPError) -> bool:

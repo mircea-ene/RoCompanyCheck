@@ -20,7 +20,7 @@ from company_check.db import create_pool
 from company_check.graph import Deps
 from company_check.logs import kind_of
 from company_check.presentation import BUCHAREST, is_old
-from company_check.sources import seap
+from company_check.sources import funds, seap
 from company_check.sources.common import ImportFailedError, ImportRunningError, may_be_temporary
 from company_check.sources.onrc import import_latest
 
@@ -55,9 +55,19 @@ async def _update_contracts(pool: asyncpg.Pool, deps: Deps) -> None:
     await seap.import_latest(pool, deps.http, today=deps.today())
 
 
+async def _update_funds(pool: asyncpg.Pool, deps: Deps) -> None:
+    try:
+        await funds.import_latest(pool, deps.http)
+    except funds.RegistryMissingError as error:
+        # As on a new installation. The next look tries again.
+        logger.info("%s", error)
+
+
 REGISTRY = Dataset(db.REGISTRY_LOOK, "registry", _update_registry)
 CONTRACTS = Dataset(db.CONTRACTS_LOOK, "public contracts", _update_contracts)
-DATASETS = (REGISTRY, CONTRACTS)
+FUNDS = Dataset(db.FUNDS_LOOK, "EU-funded projects", _update_funds)
+# The projects come after the registry, whose names they need.
+DATASETS = (REGISTRY, CONTRACTS, FUNDS)
 
 
 def _tomorrow(now: datetime) -> datetime:

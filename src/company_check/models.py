@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict
 
 # The sources that watches follow, and all that a report has, in its order. A stored report can lack the later ones.
 WATCHED_SOURCES = ("anaf_company", "anaf_financials", "courts", "registry")
-SOURCES = (*WATCHED_SOURCES, "vies", "contracts", "tenders")
+SOURCES = (*WATCHED_SOURCES, "vies", "contracts", "tenders", "eu_funds")
 
 
 class _Frozen(BaseModel):
@@ -147,6 +147,35 @@ class Awards(_Frozen):
         return self.contracts + self.frameworks + self.call_offs
 
 
+class Project(NamedTuple):
+    """An EU-funded project of the company."""
+
+    # As the source writes it.
+    title: str = ""
+    # Such as "POR".
+    programme: str = ""
+    # The total value of the whole project, in lei. None: the source does not give it.
+    value: int | None = None
+    # "finished", "running", "unfinished", "phased", "terminated", "terminating", "nonfunctional" or "unknown".
+    stage: str = "unknown"
+    started: date | None = None
+
+
+class Projects(_Frozen):
+    """What the lists of EU-funded projects have under the company's name."""
+
+    total: int = 0
+    # The first few, by the day they started. None if it is not clear whose they are.
+    newest: list[Project] = []
+    # The programmes that were checked, and the day that the data of each is not newer than.
+    programmes: dict[str, date] = {}
+    # Those whose list could not be read.
+    missing: list[str] = []
+    # "shared": there are projects under the name, but other companies have it too, so they can be anyone's.
+    # "unlisted": the registry does not have the company under this name, so its projects would not have been kept.
+    unclear: Literal["", "shared", "unlisted"] = ""
+
+
 class SourceResult(_Frozen):
     source: str
     status: Literal["ok", "not_found", "failed"]
@@ -166,6 +195,8 @@ class SourceResult(_Frozen):
     representatives: Representatives | None = None
     # Public contracts and EU tenders only, unless the check failed. For the user, not for rules, summary or watches.
     awards: Awards | None = None
+    # EU-funded projects only, likewise.
+    projects: Projects | None = None
 
 
 class Company(_Frozen):

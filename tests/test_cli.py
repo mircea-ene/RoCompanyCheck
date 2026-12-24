@@ -29,7 +29,7 @@ from company_check.db import SchemaError
 from company_check.find import Found, InvalidName, Match
 from company_check.graph import Progress, mermaid_document
 from company_check.models import Company, Flag, Refusal, Report, Sentence, SourceResult
-from company_check.sources import onrc
+from company_check.sources import funds, onrc
 
 
 class FakePool:
@@ -103,6 +103,34 @@ def test_import_contracts(fakes, monkeypatch, force):
     assert (fakes["schema"], fakes["contracts"], fakes["pool"].closed) == (True, force, True)
     # Not the registry.
     assert "force" not in fakes
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_import_eu_funds(fakes, monkeypatch, force):
+    async def import_latest(pool, client, force=False):
+        fakes["funds"] = force
+        return date(2025, 8, 31)
+
+    monkeypatch.setattr(funds, "import_latest", import_latest)
+
+    cli.main(["import-eu-funds", *(["--force"] if force else [])])
+
+    assert (fakes["schema"], fakes["funds"], fakes["pool"].closed) == (True, force, True)
+    assert "force" not in fakes
+
+
+async def test_import_eu_funds_says_that_the_registry_must_be_imported_first(
+    pool, database_arguments, monkeypatch, caplog
+):
+    async def create_pool(settings):
+        return await asyncpg.create_pool(**database_arguments, min_size=1, max_size=2)
+
+    monkeypatch.setattr(cli, "Settings", lambda: None)
+    monkeypatch.setattr(cli, "create_pool", create_pool)
+
+    assert await asyncio.to_thread(exit_code, ["import-eu-funds"]) == 1
+
+    assert "the trade registry must be imported first, with company-check import-onrc" in caplog.text
 
 
 def test_the_reason_the_tables_cannot_be_created_is_shown(fakes, monkeypatch, caplog):

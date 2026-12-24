@@ -25,12 +25,14 @@ from company_check.presentation import (
     not_in_report,
     old_registry,
     pages,
+    project_dates,
+    project_gaps,
     result_notes,
     source_line,
     status_of,
 )
 from company_check.report import build_report
-from company_check.sources import seap
+from company_check.sources import funds, seap
 from company_check.sources.common import ImportFailedError
 from company_check.sources.onrc import import_latest
 from company_check.texts import TEXTS, Lang, format_date, printable
@@ -83,7 +85,8 @@ def _source_lines(report: Report, result: SourceResult, lang: Lang) -> list[str]
         links.append(f"  {page.url} ({dates(page.retrieved_at, as_of, lang)})")
     noted = result.source in ("registry", "vies")
     notes = [f"  {note}" for note in result_notes(report, result, lang)] if noted else []
-    notes += [f"  {text}" for text in missing_quarters(result, lang)]
+    about = [*missing_quarters(result, lang), *project_dates(result, lang), *project_gaps(result, lang)]
+    notes += [f"  {text}" for text in about]
     return [f"- {source_line(result.source, status_of(result), lang)}", *links, *notes]
 
 
@@ -147,6 +150,10 @@ def main(argv: list[str] | None = None) -> None:
     import_onrc.add_argument("--force", action="store_true", help="import even if this file date is already there")
     import_contracts = commands.add_parser("import-contracts", help="import the public contracts from data.gov.ro")
     import_contracts.add_argument("--force", action="store_true", help="import even if these files are already there")
+    import_funds = commands.add_parser(
+        "import-eu-funds", help="import the EU-funded projects from data.gov.ro, after the trade registry"
+    )
+    import_funds.add_argument("--force", action="store_true", help="import even if these files are already there")
     check = commands.add_parser("check", help="check one company and print the report")
     check.add_argument("cui", help="the company's CUI, with or without RO")
     check.add_argument("--lang", choices=("ro", "en"), default="en")
@@ -183,6 +190,8 @@ def main(argv: list[str] | None = None) -> None:
         action, run = "find", _find(" ".join(args.name), args.lang)
     elif args.command == "import-contracts":
         action, run = "import", _import(seap.import_latest, args.force)
+    elif args.command == "import-eu-funds":
+        action, run = "import", _import(funds.import_latest, args.force)
     else:
         action, run = "import", _import(import_latest, args.force)
     try:

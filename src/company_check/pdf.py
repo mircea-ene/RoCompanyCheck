@@ -17,6 +17,7 @@ from company_check.details import (
     creditors_section,
     overview_section,
     people_section,
+    projects_section,
     suing_section,
 )
 from company_check.models import CourtParty, Fact, Report, SourceResult
@@ -282,6 +283,8 @@ def _write_source(document: _Document, report: Report, result: SourceResult, lan
             _write_section(document, creditors, result.overview.creditors or ())
     if result.awards:
         _write_section(document, awards_section(report, result.source, lang))
+    if result.projects:
+        _write_section(document, projects_section(report, lang))
     if result.source == "registry":
         _write_section(document, people_section(result, lang))
 

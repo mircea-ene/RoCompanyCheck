@@ -20,9 +20,11 @@ from facts import (
     courts,
     detailed_courts,
     eu_award,
+    eu_funds,
     fact,
     financials,
     own_case,
+    project,
     registry,
     registry_of,
     represented,
@@ -58,6 +60,7 @@ def make(
     tax=None,
     seap=None,
     ted=None,
+    funds=None,
     **values,
 ) -> Report:
     registered = registered or registry((1048, "funcțiune"))
@@ -69,6 +72,7 @@ def make(
         vat or vies(),
         seap or contracts(),
         ted or tenders(),
+        funds or eu_funds(),
     ]
     flags = evaluate(results, TODAY)
     values = {
@@ -738,6 +742,11 @@ NONE = represented(people=[])
                 {"ted": failed("tenders")},
                 {"seap": contracts(("2026-Q3",))},
                 {"ted": tenders(partial=True, more=True)},
+                {"funds": eu_funds(project())},
+                {"funds": failed("eu_funds")},
+                {"funds": eu_funds(missing=["POR"])},
+                {"funds": eu_funds(total=2, unclear="shared")},
+                {"funds": eu_funds(unclear="unlisted")},
             )
         ),
     ],
@@ -776,7 +785,7 @@ def test_the_sources():
     assert "Matched by name. Fetched over an unencrypted connection." in text
     page = '<a href="https://source.example/page">source.example</a>'
     # The date of the data only where it is another one.
-    assert text.count(f"🔗 {page} · retrieved 23 December 2026\n") == 5
+    assert text.count(f"🔗 {page} · retrieved 23 December 2026\n") == 6
     assert f"🔗 {page} · retrieved 23 December 2026 · data of 3 December 2026" in text
 
 
@@ -805,7 +814,7 @@ def test_a_page_is_given_once_though_each_fact_has_its_own_time():
     ]
     report = make()
     results = [result.model_copy(update={"facts": facts}), *report.results[1:]]
-    assert raw(report.model_copy(update={"results": results}), "sources").count("<a href=") == 7
+    assert raw(report.model_copy(update={"results": results}), "sources").count("<a href=") == 8
 
 
 # --- The tax status ---
@@ -1002,7 +1011,8 @@ def test_notices_that_could_not_be_matched_are_told(lang):
 def test_the_sources_name_the_quarters_that_are_missing(lang):
     said = TEXTS[lang]["contracts.missing"].format(quarters="Q1 2025" if lang == "en" else "trim. I 2025")
     assert f"\n⚠️ {said}\n" in read(make(seap=contracts(("2025-Q1",)), lang=lang), "sources", lang)
-    assert "2025" not in read(make(seap=contracts(), lang=lang), "sources", lang)
+    missing = TEXTS[lang]["contracts.missing"].partition(":")[0]
+    assert missing not in read(make(seap=contracts(), lang=lang), "sources", lang)
 
 
 def test_the_chat_lists_fewer_contracts_when_they_do_not_fit():
@@ -1047,10 +1057,108 @@ def test_the_report_has_the_number_of_contracts_if_there_are_any(seap, line):
     assert (line in text) if line else "🏗" not in text
 
 
+# --- EU-funded projects ---
+
+
+def projects_part(lang="en", **found) -> str:
+    """The last part of the section, without the company and the closing line."""
+    text = read(make(**found, lang=lang), "contracts", lang)
+    return text[text.index("💶") :].rpartition("\n\n")[0]
+
+
+def test_the_eu_projects_in_romanian():
+    funds = eu_funds(
+        project(title="Extinderea atelierului"),
+        project(title="", programme="POCU", value=None, stage="terminated", started=None),
+        total=12,
+    )
+    assert projects_part("ro", funds=funds) == (
+        "💶 Proiecte cu fonduri europene\n"
+        "Programe verificate, cu date nu mai noi de: 31.08.2025 (POIM, POR, POCU, POC, POAT), "
+        "16.09.2024 (POCA, POAD)\n"
+        "Proiecte găsite: 12\n"
+        "Cele mai noi întâi:\n"
+        "• Extinderea atelierului\n"
+        "  POR (regional) · finalizat · început la 03.02.2019 · 2.345.678 lei\n"
+        "• fără titlu publicat\n"
+        "  POCU (capital uman) · contract reziliat · fără valoare publicată\n"
+        "Altele, care nu apar aici: 10\n"
+        "\n"
+        "Valoarea este a întregului proiect, așa cum a fost publicată, nu suma primită de companie. Sunt acoperite "
+        "doar programele europene din 2014-2020, nu și cele din 2021-2027 sau PNRR. Proiectele sunt identificate după "
+        "numele exact al companiei și doar dacă ea este beneficiarul principal. Cele pe un nume mai vechi nu sunt "
+        "găsite.\n"
+        "\n"
+        "🔗 source.example · preluat la 23.12.2026"
+    )
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_no_eu_projects_are_only_none_in_the_programmes_covered(lang):
+    texts = TEXTS[lang]
+    none, some = projects_part(lang), projects_part(lang, funds=eu_funds(project()))
+    assert texts["funds.none"] in none and "⚠️" not in none
+    assert texts["funds.match_note"] in none and texts["funds.match_note"] in some
+    assert texts["funds.values_note"] not in none and texts["funds.values_note"] in some
+
+    partly = projects_part(lang, funds=eu_funds(missing=["POR", "POAD"], programmes={}))
+    assert f"⚠️ {texts['funds.missing'].format(programmes='POR, POAD')}\n{texts['funds.none.gaps']}\n" in partly
+    assert texts["funds.none"] not in partly
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+@pytest.mark.parametrize(("why", "total"), [("shared", 3), ("unlisted", 0)])
+def test_eu_projects_that_cannot_be_attributed_are_never_none(lang, why, total):
+    texts, funds = TEXTS[lang], eu_funds(total=total, unclear=why)
+    said = f"⚠️ {texts[f'funds.{why}'].format(count=total)}"
+    text = projects_part(lang, funds=funds)
+    assert said in text
+    assert not any(texts[key].partition("{")[0] in text for key in ("funds.none", "funds.none.gaps", "funds.total"))
+    report = make(funds=funds, lang=lang)
+    assert said in read(report, "sources", lang)
+    assert texts["gaps.partial"].format(sources=texts["source.eu_funds"]) in read(report, "brief", lang)
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_sources_have_the_dates_of_the_programmes(lang):
+    text = read(make(funds=eu_funds(missing=["POC"]), lang=lang), "sources", lang)
+    assert ("31.08.2025 (POIM, POR" if lang == "ro" else "31 August 2025 (POIM, POR") in text
+    assert f"⚠️ {TEXTS[lang]['funds.missing'].format(programmes='POC')}" in text
+
+
+@pytest.mark.parametrize("lost", ["contracts", "tenders", "eu_funds"])
+def test_a_source_that_failed_leaves_the_other_parts_of_the_section(lost):
+    found = {"seap": won(), "ted": tenders(contracts=1, newest=[eu_award(7)]), "funds": eu_funds(project())}
+    name = {"contracts": "seap", "tenders": "ted", "eu_funds": "funds"}[lost]
+    text = read(make(**found | {name: failed(lost)}), "contracts")
+    there = {"contracts": "Contracts found: 14", "tenders": "7-2026", "eu_funds": "Projects found: 1"}
+    assert {source for source, said in there.items() if said in text} == there.keys() - {lost}
+    assert "could not be checked" in text
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_long_names_in_all_three_parts_fit_in_one_message(lang):
+    long = "INSTITUȚIA EXEMPLU PENTRU PROIECTE " * 9
+    seap = won(contracts=300, newest=[award("call_off", buyer=long)] * 10, missing=["2025-Q1"])
+    ted = tenders(contracts=10, unmatched=3, more=True, newest=[eu_award(n, buyer=long) for n in range(10)])
+    funds = eu_funds(*[project(title=long)] * 10, total=18, missing=["POC"])
+    text = read(make(seap=seap, ted=ted, funds=funds, lang=lang), "contracts", lang)
+
+    # As many of each.
+    counts = [part.count("• ") for part in re.split("🇪🇺|💶", text)]
+    assert len(set(counts)) == 1 and counts[0] >= 1
+    assert text.count(TEXTS[lang]["chat.pdf_newest"].format(count=10)) == 3
+
+
 # --- Every section ---
 
 REPORTS = {
-    "full": {"cases": detailed_courts(), "seap": won(), "ted": tenders(contracts=2, newest=[eu_award(), eu_award(2)])},
+    "full": {
+        "cases": detailed_courts(),
+        "seap": won(),
+        "ted": tenders(contracts=2, newest=[eu_award(), eu_award(2)]),
+        "funds": eu_funds(project()),
+    },
     "failed": {
         "balance": failed("anaf_financials"),
         "cases": failed("courts"),
@@ -1059,6 +1167,7 @@ REPORTS = {
         "vat": failed("vies"),
         "seap": failed("contracts"),
         "ted": failed("tenders"),
+        "funds": failed("eu_funds"),
     },
     "empty": {"balance": financials({}), "people": represented(people=[])},
 }
@@ -1093,7 +1202,10 @@ def test_text_from_a_source_is_escaped_and_links_nothing(section):
     tax = company(registration_status=HOSTILE, vat_since=HOSTILE)
     seap = won(newest=[award(buyer=HOSTILE)])
     ted = tenders(contracts=1, newest=[eu_award(buyer=HOSTILE)])
-    report = make(cases=cases, people=people, registered=registered, tax=tax, seap=seap, ted=ted, name=HOSTILE)
+    funds = eu_funds(project(title=HOSTILE, programme=HOSTILE, stage=HOSTILE))
+    report = make(
+        cases=cases, people=people, registered=registered, tax=tax, seap=seap, ted=ted, funds=funds, name=HOSTILE
+    )
     text = raw(report, section)
 
     assert "\x1b" not in text and "\u202e" not in text and '<a href="x">' not in text
@@ -1114,8 +1226,11 @@ def test_the_longest_texts_still_make_one_message(section):
     tax = company(registration_status=long, vat_since=long, reactivated_on=long)
     seap = won(contracts=700, newest=[award("call_off", buyer=long, value=10**18)] * 10, missing=["2025-Q1"] * 9)
     ted = tenders(partial=True, more=True, contracts=250, newest=[eu_award(buyer=long)] * 10)
-    text = raw(make(cases=cases, people=people, tax=tax, seap=seap, ted=ted, name=long), section)
-    assert len(shown(text).encode("utf-16-le")) // 2 <= 4096
+    listed = [project(title=long, value=10**18, programme="POAD", stage="terminating")] * 10
+    funds = eu_funds(*listed, total=40, missing=["POIM", "POR", "POCU"])
+    for lang in ("ro", "en"):
+        report = make(cases=cases, people=people, tax=tax, seap=seap, ted=ted, funds=funds, name=long, lang=lang)
+        assert len(shown(raw(report, section, lang)).encode("utf-16-le")) // 2 <= 4096
 
 
 def test_the_date_of_retrieval_is_that_in_romania():

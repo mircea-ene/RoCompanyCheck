@@ -8,12 +8,14 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal, NamedTuple
 
-from company_check.models import Award, Awards, CourtOverview, Report, SourceResult
+from company_check.models import Award, Awards, CourtOverview, Project, Report, SourceResult
 from company_check.presentation import (
     Page,
     missing_quarters,
     not_in_report,
     pages,
+    project_dates,
+    project_gaps,
     result_notes,
     source_line,
     source_notes,
@@ -62,7 +64,7 @@ _TAX_FACTS = (
     "reactivated_on",
     "deregistered_on",
 )
-# The sources of the section about public contracts, and the title of each part.
+# The sources of the section about public contracts, and the title of each part. The EU-funded projects come after.
 AWARD_TITLES = {"contracts": "section.contracts", "tenders": "details.tenders"}
 COURT_GROUPS = ("started", "against", "own_insolvency", "creditor", "criminal", "other")
 # How many of the suing parties, and of the creditors, the command line lists. The PDF lists all that the report has.
@@ -360,6 +362,40 @@ def awards_section(report: Report, source: str, lang: Lang, most: int | None = N
     return Section(title, lines, [texts[note] for note in notes], pages(result))
 
 
+def _project_line(project: Project, lang: Lang) -> Line:
+    texts = TEXTS[lang]
+    parts = [
+        texts.get(f"programme.{project.programme}", project.programme),
+        texts.get(f"stage.{project.stage}", texts["stage.unknown"]),
+        texts["funds.started"].format(date=format_date(project.started, lang)) if project.started else "",
+        texts["awards.no_value"] if project.value is None else lei(project.value, lang),
+    ]
+    return Line(" · ".join(filter(None, parts)), project.title or texts["funds.no_title"])
+
+
+def projects_section(report: Report, lang: Lang, most: int | None = None) -> Section:
+    """The EU-funded projects under the company's name, with at most so many of the newest."""
+    texts = TEXTS[lang]
+    title, result = texts["details.eu_funds"], report.result("eu_funds")
+    if result is None:
+        return Section(title, [Line(texts["details.not_in_report"])], [], [])
+    if (projects := result.projects) is None:
+        return Section(title, [Line(source_line(result.source, status_of(result), lang))], [], pages(result))
+    lines = [Line(text) for text in project_dates(result, lang)]
+    lines += [Line(text, warning=True) for text in project_gaps(result, lang)]
+    notes = [texts["funds.match_note"]]
+    if projects.total and not projects.unclear:
+        newest = projects.newest[:most]
+        lines += [Line(texts["funds.total"].format(count=projects.total)), Line(texts["awards.newest"])]
+        lines += [_project_line(project, lang) for project in newest]
+        if projects.total > len(newest):
+            lines.append(Line(texts["awards.more"].format(count=projects.total - len(newest))))
+        notes.insert(0, texts["funds.values_note"])
+    elif not projects.unclear:
+        lines.append(Line(texts["funds.none.gaps" if result.partial else "funds.none"]))
+    return Section(title, lines, notes, pages(result))
+
+
 def sections(report: Report, lang: Lang) -> list[Section]:
     """The details for the command line, but for the link to the list of tax debts."""
     texts = TEXTS[lang]
@@ -400,5 +436,6 @@ def sections(report: Report, lang: Lang) -> list[Section]:
         line = texts["details.not_in_report"] if cases.status == "ok" else source_line("courts", cases.status, lang)
         found += [without(title, cases, line) for title in ("details.overview", "details.suing")]
     found += [awards_section(report, source, lang) for source in AWARD_TITLES]
+    found.append(projects_section(report, lang))
     found.append(people_section(results["registry"], lang))
     return found

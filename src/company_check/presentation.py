@@ -142,6 +142,29 @@ def result_notes(report: Report, result: SourceResult, lang: Lang) -> list[str]:
     return source_notes(result.source, lang)
 
 
+def project_dates(result: SourceResult, lang: Lang) -> list[str]:
+    """The programmes whose lists of EU-funded projects were checked, by the date of the list, the newest first."""
+    if not result.projects or not result.projects.programmes:
+        return []
+    by_date: dict[date, list[str]] = {}
+    for programme, as_of in result.projects.programmes.items():
+        by_date.setdefault(as_of, []).append(programme)
+    lists = [f"{format_date(as_of, lang)} ({', '.join(by_date[as_of])})" for as_of in sorted(by_date, reverse=True)]
+    return [TEXTS[lang]["funds.covered"].format(lists=", ".join(lists))]
+
+
+def project_gaps(result: SourceResult, lang: Lang) -> list[str]:
+    """What could not be told about EU-funded projects, and why."""
+    if not (projects := result.projects):
+        return []
+    gaps = []
+    if projects.missing:
+        gaps.append(TEXTS[lang]["funds.missing"].format(programmes=", ".join(projects.missing)))
+    if projects.unclear:
+        gaps.append(TEXTS[lang][f"funds.{projects.unclear}"].format(count=projects.total))
+    return gaps
+
+
 def missing_quarters(result: SourceResult, lang: Lang) -> list[str]:
     """That quarters of public contracts are missing, if they are, and which."""
     if not result.awards or not result.awards.missing:

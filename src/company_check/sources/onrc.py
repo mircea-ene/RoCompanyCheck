@@ -26,6 +26,7 @@ from company_check.sources.common import (
     FILE_TIMEOUT_SECONDS,
     ImportFailedError,
     ImportRunningError,
+    Organization,
     download,
     log_failure,
     request,
@@ -77,15 +78,11 @@ class _Resource(BaseModel):
     url: str
 
 
-class _Organization(BaseModel):
-    id: str
-
-
 class _Dataset(BaseModel):
     name: str
     title: str
     resources: list[_Resource]
-    organization: _Organization | None = None
+    organization: Organization | None = None
 
 
 class _SearchResult(BaseModel):

@@ -310,7 +310,7 @@ async def test_a_check_shows_progress_then_the_brief(chat, text):
     progress, *edits = chat.session.requests
     assert isinstance(progress, SendMessage) and "two minutes" in progress.text
     assert all(isinstance(edit, EditMessageText) for edit in edits)
-    assert len(edits) == 8  # one for each source, then the brief
+    assert len(edits) == 9  # one for each source, then the brief
     assert "ANAF company status: checked" in edits[0].text
     assert "EXEMPLU SRL" in edits[-1].text and TEXTS["en"]["report.disclaimer"] in edits[-1].text
     assert edits[-1].reply_markup
@@ -387,8 +387,8 @@ async def test_one_check_at_a_time_for_each_user(chat, sources):
     try:
         # A user who is not turned away waits for the first check, and this one for `release`.
         async with asyncio.timeout(5):
-            # The six other sources each show their progress, which must not come later, among the answers below.
-            await until(lambda: len(chat.texts()) == 7)
+            # The seven other sources each show their progress, which must not come later, among the answers below.
+            await until(lambda: len(chat.texts()) == 8)
 
             await chat.say(str(CUI))
             assert chat.texts() == [said("bot.busy", icon="⏳")]

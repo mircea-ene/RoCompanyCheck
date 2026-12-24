@@ -39,6 +39,7 @@ docker compose up -d --wait     # Postgres
 pip install -e .
 company-check import-onrc       # trade registry, about 6 minutes and 1.1 GB
 company-check import-contracts  # public contracts, about 130 MB
+company-check import-eu-funds   # EU-funded projects, after the registry, about 12 MB
 company-check bot
 ```
 

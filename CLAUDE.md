@@ -21,6 +21,7 @@ company-check find "NAME"                # name search in the imported registry
 company-check check CUI --details        # one report in the terminal; --lang ro|en, --force skips the cache
 company-check import-onrc                # trade registry, about 6 minutes and 1.1 GB
 company-check import-contracts           # public contracts (SEAP) since Q4 2024, about 130 MB
+company-check import-eu-funds            # EU-funded projects of 2014-2020, about 12 MB; needs the registry
 company-check graph > docs/graph.md      # after any change to the workflow in graph.py
 ```
 
@@ -36,7 +37,7 @@ One check is a LangGraph workflow (`graph.py`, drawn in `docs/graph.md`): `compa
 - **Always run it through `report.build_report`**, which handles the cache, the daily limit and saving, and keeps LangSmith tracing off. Invoking the graph directly could send report data to a third party.
 - `Deps` (`graph.py`) carries the HTTP client, pool, Claude client, settings and clock. Tests replace them there.
 - Sources (`sources/`) return a `SourceResult` made of `Fact`s with stable IDs, a URL and dates. They report failure as `status="failed"` or `partial=True` rather than raising. `rules.py` turns facts into flags.
-- `sources/onrc.py` and `sources/seap.py` are different: they import published files into Postgres, each in one transaction that replaces the old data at the end. `updates.py` does this in the background of the running bot, on a schedule for each dataset, and an advisory lock for each keeps two imports apart.
+- `sources/onrc.py`, `sources/seap.py` and `sources/funds.py` are different: they import published files into Postgres, each in one transaction that replaces the old data at the end. `updates.py` does this in the background of the running bot, on a schedule for each dataset, and an advisory lock for each keeps two imports apart.
 - The value of a public contract must never be added up: each partner has the full value, and a framework states a maximum that its later contracts repeat.
 - `watch.py` rechecks watched companies daily. It compares with its own stored baseline and its memory of court cases, not with the report cache.
 - Presentation is shared by three outputs: `presentation.py` and `details.py` feed the command line, the PDF (`pdf.py`) and the chat (`views.py` for reports, `messages.py` for everything else and for sending). All user-facing text is in `texts.py`, in Romanian and English.

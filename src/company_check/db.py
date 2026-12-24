@@ -10,7 +10,7 @@ from company_check.config import Settings
 _SCHEMA_LOCK = 7_301_001
 
 # Which row of onrc_look is whose.
-REGISTRY_LOOK, CONTRACTS_LOOK = 1, 2
+REGISTRY_LOOK, CONTRACTS_LOOK, FUNDS_LOOK = 1, 2, 3
 
 # What finds companies by name. An import builds them on a new table, which then takes the place of the old one.
 NAME_INDEXES = {
@@ -80,8 +80,21 @@ CREATE TABLE IF NOT EXISTS seap_import (
     first_quarter text NOT NULL, last_quarter text NOT NULL, dataset_url text NOT NULL,
     imported_at timestamptz NOT NULL, missing text[] NOT NULL, resources text[] NOT NULL
 );
--- One row for each dataset, 1 the registry and 2 the public contracts: when the bot last looked for a new file, which
--- attempt of that day it was, and when it looks next.
+-- EU-funded projects, one row for each project and beneficiary, and only of beneficiaries whose name is that of a legal
+-- entity in onrc_name, so that no names of people are here. `search` is the name as in onrc_name. `value` is in lei.
+CREATE TABLE IF NOT EXISTS eu_project (
+    search text COLLATE "C" NOT NULL, programme text NOT NULL, title text NOT NULL, value bigint, stage text NOT NULL,
+    started date
+);
+{_create_index("eu_project_search_idx", "eu_project", "btree (search)")}
+-- One row for each programme with a list: its file, with the time of its last change, and the day that the data is not
+-- newer than, null if the file could not be read. `registry_date` is that of the names used.
+CREATE TABLE IF NOT EXISTS eu_project_import (
+    programme text NOT NULL, file_date date, resource text NOT NULL, dataset_url text NOT NULL,
+    imported_at timestamptz NOT NULL, registry_date date NOT NULL
+);
+-- One row for each dataset, 1 the registry, 2 the public contracts and 3 the EU-funded projects: when the bot last
+-- looked for a new file, which attempt of that day it was, and when it looks next.
 CREATE TABLE IF NOT EXISTS onrc_look (
     id integer PRIMARY KEY, looked_at timestamptz NOT NULL, attempt integer NOT NULL, next_at timestamptz NOT NULL
 );

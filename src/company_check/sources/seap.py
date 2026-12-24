@@ -6,18 +6,14 @@ There is one spreadsheet for each quarter. The names of the winners are neither 
 import asyncio
 import io
 import logging
-import math
 import re
-import zipfile
 from collections.abc import Iterator
 from contextlib import aclosing
 from datetime import date, datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
 import asyncpg
 import httpx
-from pydantic import BaseModel
 from python_calamine import CalamineWorkbook
 
 from company_check.cui import InvalidCui, parse_cui
@@ -26,17 +22,20 @@ from company_check.sources.common import (
     BUYER_LIMIT,
     DATA_GOV_RO,
     DATASET_URL,
-    FILE_TIMEOUT_SECONDS,
     NEWEST_AWARDS,
     ImportFailedError,
     ImportRunningError,
+    Resource,
+    bigint,
+    cell_text,
+    check_unpacked_size,
     download,
+    fetch_resources,
     log_failure,
-    request,
+    whole_lei,
 )
 
 _SOURCE = "contracts"
-DATASET_API_URL = "https://data.gov.ro/api/3/action/package_show"
 _DATASET = "achizitii-publice-{year}"
 # Anyone who publishes on data.gov.ro can choose a name, so only this publisher's datasets count.
 _PUBLISHER_ID = "beacf546-61b3-4211-a447-0d20ec8e01f4"
@@ -58,7 +57,6 @@ _PUBLISHED_AFTER = timedelta(days=45)
 MAX_FILE_BYTES = 100 * 10**6
 MAX_UNPACKED_BYTES = 1_500 * 10**6
 MAX_MEMBERS = 100
-_CHUNK_BYTES = 2**20
 
 COLUMNS = (
     "CUI ofertant castigator",
@@ -74,7 +72,6 @@ COLUMNS = (
 _KINDS = {"Fara acord cadru": "contract", "Cu acord cadru": "framework", "Cu acord cadru subsecvent": "call_off"}
 # Numbers of other countries have other letters before them, or some after them.
 _CUI = re.compile(r"\s*(?:RO?)?[\s.:-]*([0-9]+)[\s.,;]*", re.IGNORECASE)
-_MAX_BIGINT = 2**63 - 1
 
 # An import fails above this share of unreadable rows in a file,
 MAX_BAD_FRACTION = 0.01
@@ -89,32 +86,6 @@ MIN_FRACTION_OF_PREVIOUS = 0.8
 _IMPORT_LOCK = 7_301_003
 
 logger = logging.getLogger(__name__)
-
-
-class _Resource(BaseModel):
-    id: str
-    name: str
-    url: str
-    created: str
-    last_modified: str | None = None
-
-    @property
-    def modified(self) -> str:
-        """When the file was last changed, in a form that sorts by time."""
-        return self.last_modified or self.created
-
-
-class _Organization(BaseModel):
-    id: str
-
-
-class _Dataset(BaseModel):
-    resources: list[_Resource]
-    organization: _Organization | None = None
-
-
-class _Answer(BaseModel):
-    result: _Dataset
 
 
 def _plain(name: str) -> str:
@@ -138,38 +109,15 @@ def _mentioned_quarters(name: str, year: int) -> set[str]:
     return {f"{year}-Q{_QUARTERS.get(number) or number}" for number in _MENTIONED_QUARTER.findall(plain)}
 
 
-async def _resources(client: httpx.AsyncClient, year: int) -> list[_Resource]:
-    """The files published for a year, or none if there is no such dataset."""
-    name = _DATASET.format(year=year)
-    try:
-        body = await request(
-            client,
-            "GET",
-            DATASET_API_URL,
-            request_timeout=FILE_TIMEOUT_SECONDS,
-            params={"id": name},
-            follow_redirects=False,
-        )
-    except httpx.HTTPStatusError as error:
-        if error.response.status_code == httpx.codes.NOT_FOUND:
-            return []
-        raise
-    dataset = _Answer.model_validate_json(body).result
-    if not dataset.organization or dataset.organization.id != _PUBLISHER_ID:
-        logger.warning("the dataset %s is of another publisher and is not used", name)
-        return []
-    return dataset.resources
-
-
-async def _find_files(client: httpx.AsyncClient, today: date) -> tuple[dict[str, _Resource], set[str]]:
+async def _find_files(client: httpx.AsyncClient, today: date) -> tuple[dict[str, Resource], set[str]]:
     """The newest file of contracts for each quarter, in the order of the quarters, and the quarters that seem to have
     another file, such as a second part, whose name cannot be read."""
-    found: dict[str, _Resource] = {}
+    found: dict[str, Resource] = {}
     incomplete: set[str] = set()
     unreadable = 0
     current = _quarter_of(today)
     for year in range(FIRST_YEAR, today.year + 1):
-        for resource in await _resources(client, year):
+        for resource in await fetch_resources(client, _DATASET.format(year=year), _PUBLISHER_ID):
             quarter = _quarter(resource.name, year)
             if quarter and quarter <= current:
                 if quarter >= FIRST_QUARTER and (quarter not in found or resource.modified > found[quarter].modified):
@@ -199,26 +147,13 @@ def _expected(newest: str, today: date) -> set[str]:
     return {quarter for quarter in quarters if FIRST_QUARTER <= quarter < max(unsettled, newest)}
 
 
-def _missing(found: dict[str, _Resource], incomplete: set[str], today: date) -> list[str]:
+def _missing(found: dict[str, Resource], incomplete: set[str], today: date) -> list[str]:
     """The quarters that were not imported, or not completely, although their files should be there by now."""
     return sorted((_expected(max(found), today) - found.keys()) | incomplete)
 
 
-def _text(value: object) -> str:
-    """The text of a cell. Where the sheet made a number or a date of it, as near as possible to what was written."""
-    if isinstance(value, float) and value.is_integer():
-        value = int(value)
-    if isinstance(value, date):
-        value = f"{value:%d.%m.%Y}"
-    text = str(value).strip()
-    # Postgres text cannot hold a NUL character.
-    if "\x00" in text:
-        raise ValueError
-    return text
-
-
 def _cui_digits(value: object) -> str | None:
-    match = _CUI.fullmatch(_text(value))
+    match = _CUI.fullmatch(cell_text(value))
     return match[1] if match else None
 
 
@@ -230,58 +165,18 @@ def winner_cui(value: object) -> int | None:
         return None
 
 
-def _bigint(number: int) -> int:
-    if not 0 <= number <= _MAX_BIGINT:
-        raise ValueError
-    return number
-
-
-def _value(value: object) -> int | None:
-    """An amount in whole lei. None: the file does not give it."""
-    if value == "":
-        return None
-    if not isinstance(value, int | float) or not math.isfinite(value):
-        raise ValueError
-    return _bigint(int(Decimal(str(value)).to_integral_value(ROUND_HALF_UP)))
-
-
 def _record(winner, buyer_cui, buyer, number, signed, kind, value, notice, subject) -> tuple | None:
     """A row for the staging table, or None without a Romanian winner. ValueError: the row is unreadable."""
     if kind not in _KINDS or not isinstance(signed, date):
         raise ValueError
     signed = signed.date() if isinstance(signed, datetime) else signed
-    buyer_number = _bigint(int(_cui_digits(buyer_cui) or -1))
-    amount = _value(value)
-    texts = _text(buyer), _text(number), _text(notice), _text(subject)
+    buyer_number = bigint(int(_cui_digits(buyer_cui) or -1))
+    amount = whole_lei(value)
+    texts = cell_text(buyer), cell_text(number), cell_text(notice), cell_text(subject)
     cui = winner_cui(winner)
     if cui is None:
         return None
     return cui, buyer_number, texts[0], texts[1], signed, _KINDS[kind], amount, texts[2], texts[3]
-
-
-def _check_unpacked_size(content: bytes, quarter: str) -> None:
-    """Refuse a file that is far larger than any so far, before the library unpacks it.
-
-    The bytes are counted, because the sizes that a file states about itself can be false.
-    """
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
-        members = archive.infolist()
-        if len(members) > MAX_MEMBERS:
-            raise ImportFailedError(f"{quarter}: the file is too large: {len(members)} files in it")
-        size = 0
-        for member in members:
-            # Python unpacks other kinds without a limit for each chunk, and no spreadsheet uses them.
-            if member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-                raise ImportFailedError(f"{quarter}: the file is packed in an unknown way")
-            # Python stops at the stated size, so state more than is allowed.
-            member.file_size = MAX_UNPACKED_BYTES + _CHUNK_BYTES
-            with archive.open(member) as unpacked:
-                while chunk := unpacked.read(_CHUNK_BYTES):
-                    size += len(chunk)
-                    if size > MAX_UNPACKED_BYTES:
-                        raise ImportFailedError(
-                            f"{quarter}: the file is too large: more than {MAX_UNPACKED_BYTES} bytes unpacked"
-                        )
 
 
 def _contract_rows(content: bytes, quarter: str) -> Iterator[list]:
@@ -306,7 +201,7 @@ def _read(content: bytes, quarter: str) -> list[tuple]:
     records: list[tuple] = []
     total = bad = foreign = 0
     try:
-        _check_unpacked_size(content, quarter)
+        check_unpacked_size(content, quarter, MAX_UNPACKED_BYTES, MAX_MEMBERS)
         for cells in _contract_rows(content, quarter):
             total += 1
             try:
