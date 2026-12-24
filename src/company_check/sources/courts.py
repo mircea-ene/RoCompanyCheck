@@ -15,6 +15,7 @@ import httpx
 from defusedxml import ElementTree
 
 from company_check.models import CaseKey, Fact, SourceResult
+from company_check.names import NAME_FORM, fold_upper, normalize_name
 from company_check.sources.common import log_failure, request
 
 # Plain HTTP, because the service does not work over HTTPS (it answers 525).
@@ -39,7 +40,6 @@ _CAP = 1000
 # How many of the cases become facts. The others only have a key.
 LISTED_CASES = 20
 
-_NAME_FORM = re.compile(r" (SRL D|SRL|SA|SNC|SCS|SCA|RA)$")
 # What courts write after a party's name: its status, or who acts for it. Matched against normalized names.
 _PARTY_SUFFIX = re.compile(
     r"((SOCIETATE )?IN (JUDICIAL )?(INSOLVENTA|FALIMENT|REORGANIZARE|LICHIDARE|PROCEDURA)|PRIN)\b"
@@ -102,7 +102,7 @@ class _Case:
 
 def _is_debtor(role: str) -> bool:
     # What follows "prin" says who acts for the party.
-    words = set(re.findall(r"\w+", _fold(role).partition(" PRIN ")[0]))
+    words = set(re.findall(r"\w+", fold_upper(role).partition(" PRIN ")[0]))
     return bool(words & _DEBTOR) and words <= _DEBTOR | _PROCEDURAL
 
 
@@ -110,26 +110,11 @@ def _today() -> date:
     return datetime.now(ZoneInfo("Europe/Bucharest")).date()
 
 
-def _fold(text: str) -> str:
-    """Uppercase without diacritics, whether written with a cedilla or a comma."""
-    return "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char)).upper()
-
-
-def normalize_name(name: str) -> str:
-    """Reduce the spellings of one company's name to the same text."""
-    text = " ".join(re.findall(r"[^\W_]+", _fold(name)))
-    # First, so that "S.C. A.B." is not read as the legal form "S.C.A.".
-    text = re.sub(r"^(S C|SC)\b ?", "", text)
-    text = re.sub(r"\bSOCIETATEA? CU RASPUNDERE LIMITATA\b|\bS R L\b", "SRL", text)
-    text = re.sub(r"\bSOCIETATEA? PE ACTIUNI\b|\bS A\b", "SA", text)
-    return re.sub(r"\b(S N C|S C S|S C A|R A)\b", lambda form: form[0].replace(" ", ""), text)
-
-
 def _without_status(company_name: str) -> str:
     """The name as written, without quotes and without a status such as "- in insolventa" at its end."""
     name = " ".join(_QUOTES.sub(" ", unicodedata.normalize("NFC", company_name)).split())
     # One character for one, so that a position in the folded name is the same position in the name.
-    plain = "".join(_fold(char)[:1] or char for char in name)
+    plain = "".join(fold_upper(char)[:1] or char for char in name)
     status = _OWN_STATUS.search(plain)
     return name[: status.start()] if status else name
 
@@ -162,7 +147,7 @@ def _is_unclear(party: str, company: str) -> bool:
     """
     if _is_company(party, company):
         return False
-    bare = _NAME_FORM.sub("", company)
+    bare = NAME_FORM.sub("", company)
     if bare != company and _is_company(party, bare):
         return True
     # "SRL D" is another legal form, not "SRL" followed by a word.
@@ -214,7 +199,7 @@ def _record(dossier: Element) -> _Record:
         raise ValueError("a case has no parties")
     category = _text(dossier, "categorieCazNume")
     # The subject is free text that can name people, so it is only searched, never kept.
-    about = _fold(f"{category} {_text(dossier, 'obiect')}")
+    about = fold_upper(f"{category} {_text(dossier, 'obiect')}")
     return _Record(
         number=number,
         court=court,

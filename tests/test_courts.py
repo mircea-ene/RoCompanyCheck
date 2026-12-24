@@ -11,8 +11,9 @@ import pytest
 from defusedxml import ElementTree
 
 from company_check.models import SourceResult
+from company_check.names import normalize_name
 from company_check.sources import courts
-from company_check.sources.courts import fetch_cases, normalize_name
+from company_check.sources.courts import fetch_cases
 
 FIXTURE = (Path(__file__).parent / "fixtures" / "courts_cases.xml").read_text(encoding="utf-8")
 TODAY = date(2026, 12, 23)
