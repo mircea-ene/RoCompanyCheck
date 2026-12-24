@@ -2,8 +2,10 @@ from datetime import date
 from string import Formatter
 from typing import get_args
 
+import pytest
+
 from company_check.models import FlagCode
-from company_check.texts import TEXTS, VOCABULARY, fold, format_amount, format_date
+from company_check.texts import TEXTS, VOCABULARY, fold, format_amount, format_date, percent_change, short_amount
 
 
 def test_both_languages_have_the_same_texts_and_placeholders():
@@ -49,3 +51,62 @@ def test_formats():
 
 def test_a_bad_cui_is_told_that_a_name_works_too():
     assert "name" in TEXTS["en"]["cui.format"] and "nume" in TEXTS["ro"]["cui.format"]
+
+
+@pytest.mark.parametrize(
+    ("amount", "romanian", "english"),
+    [
+        (0, "0 lei", "0 lei"),
+        (950, "950 lei", "950 lei"),
+        (9_999, "9.999 lei", "9,999 lei"),
+        (10_000, "10 mii lei", "10 thousand lei"),
+        (90_550, "90,6 mii lei", "90.6 thousand lei"),
+        (999_949, "999,9 mii lei", "999.9 thousand lei"),
+        # Never "1.000 mii".
+        (999_950, "1 mil. lei", "1 mn lei"),
+        (2_500_000, "2,5 mil. lei", "2.5 mn lei"),
+        (9_994_999, "9,99 mil. lei", "9.99 mn lei"),
+        (9_995_000, "10 mil. lei", "10 mn lei"),
+        (370_653_210, "370,7 mil. lei", "370.7 mn lei"),
+        (999_950_000, "1 mld. lei", "1 bn lei"),
+        (8_705_000_000, "8,71 mld. lei", "8.71 bn lei"),
+        (1_234_500_000_000, "1.234,5 mld. lei", "1,234.5 bn lei"),
+        (-12_340_000, "\u221212,3 mil. lei", "\u221212.3 mn lei"),
+        (-5, "\u22125 lei", "\u22125 lei"),
+        # A float would make 1 of it.
+        (1_005_000_000, "1,01 mld. lei", "1.01 bn lei"),
+    ],
+)
+def test_rounded_amounts(amount, romanian, english):
+    assert short_amount(amount, "ro") == romanian
+    assert short_amount(amount, "en") == english
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "text"),
+    [
+        (100, 97, "\u22123%"),
+        (100, 194, "+94%"),
+        (100, 100, "0%"),
+        (1000, 1004, "0%"),
+        (1000, 996, "0%"),
+        (1000, 1005, "+1%"),
+        (1000, 995, "\u22121%"),
+        (100, 0, "\u2212100%"),
+        # Equity can fall below zero.
+        (100, -50, "\u2212150%"),
+        (100, 1099, "+999%"),
+        (1000, 10_994, "+999%"),
+        (1000, 10_995, ">999%"),
+        (1, 10**15, ">999%"),
+        (1, -(10**15), "<\u2212999%"),
+        # Nothing can be compared with these.
+        (0, 100, None),
+        (-100, 100, None),
+        (-100, -50, None),
+        (None, 100, None),
+        (100, None, None),
+    ],
+)
+def test_changes_in_percent(before, after, text):
+    assert percent_change(before, after) == text

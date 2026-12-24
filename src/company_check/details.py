@@ -10,7 +10,7 @@ from typing import Literal, NamedTuple
 
 from company_check.models import CourtOverview, Report, SourceResult
 from company_check.presentation import Page, pages, source_line, source_notes, status_of
-from company_check.texts import TEXTS, Lang, fold, format_amount, format_date
+from company_check.texts import TEXTS, Lang, fold, format_amount, format_date, localized
 
 # ANAF's list of companies with tax debts. A CAPTCHA protects it, so it can only be linked.
 TAX_DEBTS_URL = "https://www.anaf.ro/restante/"
@@ -85,7 +85,7 @@ def _ratio(part: int, whole: int, lang: Lang) -> str:
         text = "<0.01x"
     else:
         text = f"{value.quantize(Decimal('0.01'), ROUND_HALF_UP):,}x"
-    return text.translate(str.maketrans(",.", ".,")) if lang == "ro" else text
+    return localized(text, lang)
 
 
 def balance(result: SourceResult, lang: Lang) -> Balance:

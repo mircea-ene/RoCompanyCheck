@@ -2,6 +2,7 @@
 
 import unicodedata
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal, NamedTuple
 
 Lang = Literal["ro", "en"]
@@ -97,6 +98,9 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "severity.serious": "serious",
         "severity.warning": "warning",
         "severity.info": "note",
+        "amount.thousand": "thousand",
+        "amount.million": "mn",
+        "amount.billion": "bn",
         "yes": "yes",
         "no": "no",
         "fact.name": "Name",
@@ -366,6 +370,9 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "severity.serious": "grav",
         "severity.warning": "atenție",
         "severity.info": "notă",
+        "amount.thousand": "mii",
+        "amount.million": "mil.",
+        "amount.billion": "mld.",
         "yes": "da",
         "no": "nu",
         "fact.name": "Denumire",
@@ -629,9 +636,46 @@ def fold(text: str) -> str:
     return "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char)).casefold()
 
 
+def localized(number: str, lang: Lang) -> str:
+    """A number written the English way, with the separators of the language."""
+    return number.translate(str.maketrans(",.", ".,")) if lang == "ro" else number
+
+
 def format_amount(amount: int, lang: Lang) -> str:
-    text = f"{amount:,}"
-    return text.replace(",", ".") if lang == "ro" else text
+    return localized(f"{amount:,}", lang)
+
+
+def short_amount(amount: int, lang: Lang) -> str:
+    """An amount in lei, rounded so that it can be read at a glance. Below ten thousand it is exact."""
+    sign, size = "\u2212" if amount < 0 else "", Decimal(abs(amount))
+    unit = ""
+    if size >= 10_000:
+        for exponent, word in ((3, "thousand"), (6, "million"), (9, "billion")):
+            scaled = size.scaleb(-exponent)
+            digits = scaled.quantize(Decimal("0.01") if scaled < Decimal("9.995") else Decimal("0.1"), ROUND_HALF_UP)
+            unit = f"{TEXTS[lang][f'amount.{word}']} "
+            # What rounds up to a thousand is one of the next unit.
+            if digits < 1000:
+                break
+        size = digits
+    text = f"{size:,f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return f"{sign}{localized(text, lang)} {unit}lei"
+
+
+def percent_change(before: int | None, after: int | None) -> str | None:
+    """The change in whole percent. None: it cannot be said, because a figure is missing or the first is not positive.
+
+    A change that rounds to nothing has no sign.
+    """
+    if before is None or after is None or before <= 0:
+        return None
+    percent = int((Decimal(after - before) * 100 / before).quantize(Decimal(1), ROUND_HALF_UP))
+    if abs(percent) > 999:
+        return ">999%" if percent > 0 else "<\u2212999%"
+    sign = "+" if percent > 0 else "\u2212" if percent < 0 else ""
+    return f"{sign}{abs(percent)}%"
 
 
 def format_date(day: date, lang: Lang) -> str:
