@@ -10,10 +10,10 @@ from test_watch import healthy_results, make, numbered
 from company_check import messages
 from company_check.models import Refusal, Report, SourceResult
 from company_check.texts import TEXTS
-from company_check.watch import follow
+from company_check.watch import Change, Memory, Watched, begin, follow
 
 
-def on_day(day: int, **changed) -> Report:
+def on_day(day: int, name: str = "EXEMPLU SRL", **changed) -> Report:
     """The report made `day` days after the watch began, its court data dated then."""
     moment = NOW + timedelta(days=day)
     results = [
@@ -22,7 +22,7 @@ def on_day(day: int, **changed) -> Report:
         else r
         for r in healthy_results(**changed)
     ]
-    return make(results, created_at=moment)
+    return make(results, name=name, created_at=moment)
 
 
 def heard(baseline: Report, days: list) -> list[tuple]:
@@ -30,12 +30,13 @@ def heard(baseline: Report, days: list) -> list[tuple]:
 
     What was found is the changes to a healthy report, a refusal, or None for a check that raised.
     """
-    gone, gaps, told_on = False, {}, []
+    watched, told_on = Watched(baseline, begin(baseline, NOW.date())), []
     for day, found in days:
         outcome = found if found is None or isinstance(found, Refusal) else on_day(day, **found)
-        news = follow(baseline, outcome, gone, gaps, (NOW + timedelta(days=day)).date())
-        baseline, gone, gaps = news.baseline or baseline, news.gone, news.gaps
-        told_on.append((outcome, news.changes))
+        changes, after = follow(watched, outcome, (NOW + timedelta(days=day)).date())
+        # As it is stored between two checks.
+        watched = after._replace(memory=Memory.model_validate_json(after.memory.model_dump_json()))
+        told_on.append((outcome, changes))
     return told_on
 
 
@@ -50,17 +51,6 @@ def cases(*listed, partial=False, **counts) -> dict:
 
 def partial(*listed) -> dict:
     return cases(*listed, partial=True)
-
-
-def counted(result: SourceResult, total: int) -> SourceResult:
-    """A list of cases cut short: it counts more than it gives."""
-    facts = [f.model_copy(update={"value": total}) if f.key == "case_count" else f for f in result.facts]
-    return result.model_copy(update={"facts": facts})
-
-
-def owned(numbers: range) -> dict:
-    listed = [own_case("2025-05-05", f"{n}/3/2025") for n in numbers]
-    return {"courts": counted(courts(*listed), 25)}
 
 
 OLD = creditor_case("2025-05-05")
@@ -93,9 +83,16 @@ def since(day: int) -> tuple:
 
 RAISED = ("flag_raised", "insolvency_case")
 PARTLY = ("partly_monitored", "courts")
+FULLY = ("fully_monitored", "courts")
+FAILED = ("not_monitored", "courts")
+FIRST_CHECK = ("first_check", "courts")
 NOT_OWN = INSOLVENT | {"insolvency": "other"}
 BACKLOG = numbered("5/1/2024", "2024-05-05")
-CUT = {"courts": counted(courts(OLD), 25)}
+MANY_OWN = [own_case("2025-05-05", f"{n}/3/2025") for n in range(1, 27)]
+SIX = [numbered(f"{month}/2/2026", f"2026-0{month}-10") for month in range(1, 7)]
+TWELVE = [numbered(f"{n}/5/2026", "2026-12-24") for n in range(1, 13)]
+RENAMED = {"name": "ALT NUME SRL"}
+RENAMING = [("name", "EXEMPLU SRL", "ALT NUME SRL"), ("courts_renamed",)]
 
 
 def quiet(days: int) -> list:
@@ -106,12 +103,12 @@ SEQUENCES = {
     "ok, partial with a case, partial with an older case, ok": (
         cases(OLD),
         [(10, partial(FIRST)), (20, partial(LATE)), (30, cases(OLD, FIRST, LATE))],
-        [[new(FIRST)], [new(LATE), PARTLY], []],
+        [[new(FIRST)], [new(LATE), PARTLY], [FULLY]],
     ),
     "the older case appears only when the check is complete again": (
         cases(OLD),
         [(10, partial(FIRST)), (20, partial(FIRST)), (30, cases(OLD, FIRST, LATE))],
-        [[new(FIRST)], [PARTLY], [new(LATE)]],
+        [[new(FIRST)], [PARTLY], [new(LATE), FULLY]],
     ),
     "a late case shown first by a partial result, then a complete one": (
         cases(OLD),
@@ -123,10 +120,87 @@ SEQUENCES = {
         [(day, partial(LATE)) for day in range(10, 19)],
         [[new(LATE)], *quiet(5), [PARTLY], *quiet(2)],
     ),
-    "a late case and a list cut short, then only partial results": (
-        CUT,
+    "a late case and old ones beyond the end of the list": (
+        cases(*MANY_OWN, BACKLOG),
         [(10, partial(LATE, BACKLOG)), (11, partial(LATE, BACKLOG))],
         [[new(LATE)], []],
+    ),
+    "only own insolvency cases are listed, then a partial result shows ordinary ones that were there": (
+        cases(*MANY_OWN, *SIX),
+        [(1, partial(*SIX)), (2, partial(*MANY_OWN[20:], *SIX)), (3, cases(*MANY_OWN, *SIX))],
+        quiet(3),
+    ),
+    "ordinary cases that a full check did not have are found, not new": (
+        cases(*MANY_OWN),
+        [(1, partial(*SIX)), (2, partial(*SIX))],
+        [[found(case) for case in SIX], []],
+    ),
+    "a case filed before a later full check is found, not new": (
+        cases(OLD),
+        [(10, cases(OLD)), (11, cases(OLD, LATE)), (12, cases(OLD, LATE, FIRST))],
+        [[], [found(LATE)], [found(FIRST)]],
+    ),
+    "a source that goes from partial to failed is told again": (
+        cases(OLD),
+        [*((day, partial()) for day in range(1, 10)), *((day, BROKEN) for day in range(10, 20)), (20, partial())],
+        [*quiet(6), [PARTLY], *quiet(2), *quiet(6), [FAILED], *quiet(3), []],
+    ),
+    "a source that goes back and forth between partial and failed is told once": (
+        cases(OLD),
+        [(day, partial() if day % 2 else BROKEN) for day in range(1, 20)],
+        [*quiet(6), [PARTLY], *quiet(12)],
+    ),
+    "partial from the start, then failed, then full": (
+        partial(OLD),
+        [*((day, BROKEN) for day in range(1, 10)), (10, cases(OLD)), (11, cases(OLD))],
+        [*quiet(6), [FAILED], *quiet(2), [FIRST_CHECK], []],
+    ),
+    "failed from the start, told nothing more until it is full": (
+        BROKEN,
+        [*((day, BROKEN) for day in range(1, 10)), (10, partial()), (11, cases())],
+        [*quiet(9), [], [FIRST_CHECK]],
+    ),
+    "failed at the start: a partial answer tells what was filed since, a full one counts the rest": (
+        BROKEN,
+        [(10, partial(LATE, OLD)), (11, cases(LATE, OLD, *SIX)), (12, cases(LATE, OLD, *SIX, BACKLOG))],
+        [[new(LATE)], [FIRST_CHECK, ("older_cases", 6)], [found(BACKLOG)]],
+    ),
+    "failed at the start, then an own insolvency case from before": (
+        BROKEN,
+        [(1, partial(INSOLVENT)), (2, cases(INSOLVENT, OLD))],
+        [[RAISED, found(INSOLVENT)], [FIRST_CHECK, ("older_cases", 1)]],
+    ),
+    "failed again after a full check": (
+        cases(OLD),
+        [*((day, BROKEN) for day in range(1, 8)), (8, cases(OLD)), (9, cases(OLD))],
+        [*quiet(6), [FAILED], [FULLY], []],
+    ),
+    "one message lists ten cases": (
+        cases(),
+        [(1, cases(INSOLVENT, *TWELVE)), (2, cases(INSOLVENT, *TWELVE))],
+        [[RAISED, found(INSOLVENT), *map(new, TWELVE[:9]), ("more_cases", 3)], []],
+    ),
+    "a known case becomes an insolvency of the company": (
+        cases(INSOLVENT, NOT_OWN | {"number": "6/1/2025"}),
+        [(1, cases(INSOLVENT, INSOLVENT | {"number": "6/1/2025"})), (2, cases(NOT_OWN | {"number": "6/1/2025"}))],
+        [[("own_case", "6/1/2025", *found(INSOLVENT)[2:])], []],
+    ),
+    "a new name starts the cases again": (
+        cases(OLD),
+        [
+            (10, RENAMED | cases(LATE, INSOLVENT)),
+            (11, RENAMED | cases(LATE, INSOLVENT, OLD)),
+        ],
+        [[*RENAMING, ("flag_present", "insolvency_case")], [found(OLD)]],
+    ),
+    "a new name on a day without court data": (
+        cases(OLD),
+        [
+            (10, RENAMED | BROKEN),
+            (11, RENAMED | partial(OLD, FIRST)),
+            (30, RENAMED | cases(OLD, LATE, FIRST, numbered("7/1/2027", "2027-01-08"))),
+        ],
+        [RENAMING, [], [new(numbered("7/1/2027", "2027-01-08")), ("older_cases", 1)]],
     ),
     "an own insolvency case that comes late is new, not found": (
         cases(OLD),
@@ -147,11 +221,6 @@ SEQUENCES = {
         cases(OLD),
         [(1, cases()), (2, cases(OLD, FIRST))],
         [[], [new(FIRST)]],
-    ),
-    "more than twenty own insolvency cases take turns in the list": (
-        owned(range(1, 21)),
-        [(1, owned(range(6, 26))), (2, owned(range(1, 21))), (3, owned(range(6, 26)))],
-        [[found(own_case("2025-05-05", f"{n}/3/2025")) for n in range(21, 26)], [], []],
     ),
     "the registration status is blank for a day": (
         DEREGISTERED,
@@ -176,7 +245,7 @@ SEQUENCES = {
     "unavailable for ten days, ok, and unavailable again": (
         {},
         [*((day, UNAVAILABLE) for day in range(1, 11)), (11, {}), *((day, UNAVAILABLE) for day in range(12, 19))],
-        [*quiet(6), [since(1)], *quiet(3), [], *quiet(6), [since(12)]],
+        [*quiet(6), [since(1)], *quiet(3), [("checked_again",)], *quiet(6), [since(12)]],
     ),
     "the check raises for eight days": (
         {},
@@ -193,42 +262,22 @@ SEQUENCES = {
         [(1, UNAVAILABLE), (6, NOT_FOUND), (7, UNAVAILABLE), (8, UNAVAILABLE)],
         [[], [("company_gone",)], [], []],
     ),
+    "unavailable for a week while the company is known to be gone": (
+        {},
+        [(1, NOT_FOUND), *((day, UNAVAILABLE) for day in range(2, 9)), (9, NOT_FOUND), (10, NOT_FOUND)],
+        [[("company_gone",)], *quiet(6), [since(2)], [("checked_again",), ("company_gone",)], []],
+    ),
+    "a source that is incomplete when the company becomes unavailable is still told in time": (
+        cases(OLD),
+        [*((day, BROKEN) for day in range(1, 4)), *((day, UNAVAILABLE) for day in range(4, 12)), (12, cases(OLD))],
+        [*quiet(6), [FAILED], *quiet(2), [since(4)], [], [("checked_again",), FULLY]],
+    ),
 }
 
 
 @pytest.mark.parametrize(("start", "days", "expected"), SEQUENCES.values(), ids=SEQUENCES)
 def test_what_is_told_day_by_day(start, days, expected):
     assert told(on_day(0, **start), days) == expected
-
-
-@pytest.mark.parametrize("partial_from_the_start", [True, False])
-def test_the_date_of_the_last_complete_check_stays_in_the_baseline(partial_from_the_start):
-    start = on_day(0, **cases(OLD, partial=partial_from_the_start))
-
-    news = follow(start, on_day(10, **partial(FIRST)), False, {}, NOW.date())
-
-    result = next(r for r in news.baseline.results if r.source == "courts")
-    assert {f.as_of for f in result.facts if f.key == "case_count"} == {NOW.date()}
-
-
-def test_a_case_that_is_not_told_stays_out_of_the_baseline():
-    start = on_day(0, **CUT)
-
-    news = follow(start, on_day(1, **partial(BACKLOG)), False, {}, NOW.date())
-
-    result = next(r for r in news.baseline.results if r.source == "courts")
-    assert [f.value for f in result.facts if f.key == "case_number"] == [OLD["number"]]
-
-
-def test_old_ordinary_cases_that_are_no_longer_listed_are_forgotten():
-    ancient, ancient_own = numbered("8/1/2020", "2020-01-01"), own_case("2020-01-01", "9/1/2020")
-    start = on_day(0, **cases(OLD, ancient, ancient_own))
-
-    news = follow(start, on_day(1, **cases()), False, {}, NOW.date())
-
-    result = next(r for r in news.baseline.results if r.source == "courts")
-    listed = sorted(f.value for f in result.facts if f.key == "case_number")
-    assert listed == sorted([OLD["number"], ancient_own["number"]])
 
 
 BULLETS = {
@@ -274,5 +323,39 @@ def test_the_messages_of_a_week_of_partial_results(lang):
 def test_the_message_about_a_company_that_cannot_be_checked(lang):
     (*_, (_, changes)) = heard(on_day(0), [(day, UNAVAILABLE) for day in range(1, 8)])
 
-    (change,) = changes
-    assert messages.unchecked_lines("EXEMPLU SRL", CUI, change.values[0], lang) == UNCHECKED[lang]
+    assert messages.notice_lines("EXEMPLU SRL", CUI, changes, lang) == UNCHECKED[lang]
+
+
+NEW_BULLETS = {
+    "en": [
+        "Court case now listed as an insolvency of the company itself: 4/1/2025 · Tribunalul București · Faliment",
+        "More court cases, not listed here: 3",
+        "Older court cases that were not known before, not listed here: 6",
+        "This company can be checked again.",
+        "Court cases: checked in full again.",
+    ],
+    "ro": [
+        "Dosar care apare acum ca insolvență a companiei înseși: 4/1/2025 · Tribunalul București · Faliment",
+        "Alte dosare din instanțe, neenumerate aici: 3",
+        "Dosare mai vechi, necunoscute până acum și neenumerate aici: 6",
+        "Această companie poate fi verificată din nou.",
+        "Dosarele din instanțe: din nou cu verificare completă.",
+    ],
+}
+
+
+@pytest.mark.parametrize("lang", ["en", "ro"])
+def test_the_words_of_the_other_changes(lang):
+    changes = [
+        Change("own_case", ("4/1/2025", "TribunalulBUCURESTI", "Faliment", "")),
+        Change("more_cases", (3,)),
+        Change("older_cases", (6,)),
+        Change("checked_again", ()),
+        Change("fully_monitored", ("courts",)),
+    ]
+
+    lines = messages.change_lines(on_day(0), changes, lang)
+
+    bullets = [line.removeprefix("• ").replace("\u2060", "") for line in lines if line.startswith("•")]
+    assert bullets == NEW_BULLETS[lang]
+    assert "company_gone" not in "".join(messages.notice_lines("X", CUI, [Change("company_gone", ())], lang))

@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS daily_checks (day date PRIMARY KEY, used integer NOT 
 CREATE TABLE IF NOT EXISTS user_lang (user_id bigint PRIMARY KEY, lang text NOT NULL);
 -- Who is told about changes at which company. `baseline` is the watch's own copy of the report the user knows:
 -- the cache is overwritten by ordinary checks. `gone`: the user was told that ANAF no longer knows the company.
--- `gaps`: the sources, or the company, not checked in full, since when, and whether the user was told.
+-- `memory`: every court case the watch has seen, and how well each source is checked, as watch.py keeps them. Null
+-- until the first check, and in rows from before the column: it is then worked out from the baseline.
 CREATE TABLE IF NOT EXISTS watch (
     user_id bigint NOT NULL, cui bigint NOT NULL, lang text NOT NULL, baseline jsonb NOT NULL,
     created_at timestamptz NOT NULL, checked_at timestamptz NOT NULL, gone boolean NOT NULL DEFAULT false,
@@ -47,9 +48,9 @@ CREATE TABLE IF NOT EXISTS watch (
 DO $$
 BEGIN
     IF NOT EXISTS (
-        SELECT FROM pg_attribute WHERE attrelid = to_regclass('watch') AND attname = 'gaps' AND NOT attisdropped
+        SELECT FROM pg_attribute WHERE attrelid = to_regclass('watch') AND attname = 'memory' AND NOT attisdropped
     ) THEN
-        ALTER TABLE watch ADD COLUMN gaps jsonb;
+        ALTER TABLE watch ADD COLUMN memory jsonb;
     END IF;
 END
 $$;
@@ -172,7 +173,7 @@ async def fetch_due_watchers(
 ) -> list[asyncpg.Record]:
     return await pool.fetch(
         """
-        SELECT user_id, baseline, created_at, gone, gaps FROM watch
+        SELECT user_id, baseline, created_at, gone, memory FROM watch
         WHERE cui = $1 AND lang = $2 AND checked_at < $3 AND user_id = ANY($4::bigint[]) ORDER BY user_id
         """,
         cui,
@@ -190,7 +191,7 @@ async def mark_checked(
     now: datetime | None,
     baseline: str | None = None,
     gone: bool | None = None,
-    gaps: str | None = None,
+    memory: str | None = None,
 ) -> None:
     """Record a check of a watch, and what changed with it. A watch removed and started meanwhile is left as it is.
 
@@ -199,7 +200,7 @@ async def mark_checked(
     await pool.execute(
         """
         UPDATE watch SET checked_at = coalesce($4, checked_at), baseline = coalesce($5::jsonb, baseline),
-            gone = coalesce($6, gone), gaps = coalesce($7::jsonb, gaps)
+            gone = coalesce($6, gone), memory = coalesce($7::jsonb, memory)
         WHERE user_id = $1 AND cui = $2 AND created_at = $3
         """,
         user_id,
@@ -208,5 +209,5 @@ async def mark_checked(
         now,
         baseline,
         gone,
-        gaps,
+        memory,
     )

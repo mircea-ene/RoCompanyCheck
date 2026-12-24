@@ -1,4 +1,6 @@
 import asyncio
+import io
+import json
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
@@ -7,12 +9,14 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.methods import SendMessage
 from facts import HEALTHY_YEAR, TODAY, company, courts, creditor_case, financials, own_case, registry
 from fakes import CUI, NOW, RISE, fake_bot, settings
+from pypdf import PdfReader
 
-from company_check import db, messages, report, watch
+from company_check import cli, db, messages, report, watch
 from company_check.models import Company, Refusal, Report, SourceResult
-from company_check.rules import evaluate
+from company_check.pdf import render_pdf
+from company_check.rules import evaluate, facts_by_id
 from company_check.texts import TEXTS
-from company_check.watch import Change, diff_reports, run_watch_cycle
+from company_check.watch import Change, Watched, begin, follow, run_watch_cycle
 
 NEXT_SLOT = datetime(2026, 12, 24, 7, tzinfo=UTC)  # 09:00 in Romania
 
@@ -36,6 +40,14 @@ def make(results=None, name="EXEMPLU SRL", created_at=NOW) -> Report:
         sentences=[],
         created_at=created_at,
     )
+
+
+def diff_reports(old: Report, *later: Report) -> list[Change]:
+    """What a watch that began with `old` is told of the last of the later reports."""
+    watched = Watched(old, begin(old, old.created_at.date()))
+    for new in later:
+        changes, watched = follow(watched, new, new.created_at.date())
+    return changes
 
 
 def failed(source) -> SourceResult:
@@ -66,12 +78,11 @@ def test_a_source_that_failed_keeps_the_old_data_until_it_can_be_checked():
     gapped = make(healthy_results(courts=failed("courts")))
 
     assert diff_reports(old, gapped) == []
-    baseline = watch.merge(old, gapped)[1]
     again = make(healthy_results(courts=courts(creditor_case(), own_case("2025-05-05"))))
-    changes = kinds(diff_reports(baseline, again))
+    changes = kinds(diff_reports(old, gapped, again))
     assert ("flag_raised", "insolvency_case") in changes
     assert ("found_case", "1234/3/2025", "TribunalulBUCURESTI", "Faliment", "2025-05-05") in changes
-    assert diff_reports(watch.merge(baseline, again)[1], again) == []
+    assert diff_reports(old, gapped, again, again) == []
 
 
 @pytest.mark.parametrize(
@@ -90,17 +101,22 @@ def test_a_first_full_check_is_told_with_its_flags(result, source):
     changes = kinds(diff_reports(old, new))
 
     assert changes[0] == ("first_check", source)
-    assert {kind for kind, *_ in changes[1:]} == {"flag_present"}
-    assert [("flag_present", flag.code) for flag in new.flags] == changes[1:]
-    assert diff_reports(watch.merge(old, new)[1], new) == []
+    cases = [("found_case", "1234/3/2025", "TribunalulBUCURESTI", "Faliment", "2025-05-05")] * (source == "courts")
+    assert changes[1:] == [("flag_present", flag.code) for flag in new.flags] + cases
+    assert diff_reports(old, new, new) == []
 
 
-def test_a_first_full_check_without_flags_is_taken_over_silently():
+def test_a_first_full_check_counts_the_older_cases_it_adds():
     old = make(healthy_results(registry=failed("registry"), courts=failed("courts")))
-    new = make(healthy_results(courts=courts(creditor_case("2026-12-23"))))
+    new = make(healthy_results(courts=courts(creditor_case("2026-12-23"), numbered("8/1/2024", "2024-01-01"))))
 
-    assert diff_reports(old, new) == []
-    assert diff_reports(watch.merge(old, new)[1], new) == []
+    assert kinds(diff_reports(old, new)) == [
+        ("first_check", "courts"),
+        ("first_check", "registry"),
+        ("new_case", "77/3/2025", "TribunalulCLUJ", "Faliment", "2026-12-23"),
+        ("older_cases", 1),
+    ]
+    assert diff_reports(old, new, new) == []
 
 
 # --- Court results that are always partial ---
@@ -131,9 +147,9 @@ def test_partial_court_results_report_what_was_filed_since(baseline_partial):
     old = make(healthy_results(courts=courts(numbered("1/1/2026", "2026-12-01"), partial=baseline_partial)))
     new = partial_courts(numbered("2/1/2027", "2027-01-10"), numbered("3/1/2026", "2026-11-01"))
 
-    # After a complete check with its list not cut short, any case not known then is news, however old.
-    expected = ["2/1/2027"] if baseline_partial else ["2/1/2027", "3/1/2026"]
-    assert [(c.kind, c.values[0]) for c in diff_reports(old, new)] == [("new_case", n) for n in expected]
+    # After a complete check any case not known then is told, however old.
+    older = [] if baseline_partial else [("found_case", "3/1/2026")]
+    assert [(c.kind, c.values[0]) for c in diff_reports(old, new)] == [("new_case", "2/1/2027"), *older]
 
 
 def test_partial_court_results_report_an_unknown_insolvency_case_of_any_age_once():
@@ -145,7 +161,7 @@ def test_partial_court_results_report_an_unknown_insolvency_case_of_any_age_once
     assert ("flag_raised", "insolvency_case") in changes
     assert ("found_case", "5/1/2024", "TribunalulBUCURESTI", "Faliment", "2024-05-05") in changes
     assert not [c for c in changes if c[0] == "new_case"]
-    assert diff_reports(watch.merge(old, older)[1], older) == []
+    assert diff_reports(old, older, older) == []
 
 
 def test_a_partial_result_neither_forgets_cases_nor_clears_flags():
@@ -154,18 +170,16 @@ def test_a_partial_result_neither_forgets_cases_nor_clears_flags():
     empty = partial_courts(days=30)
 
     assert diff_reports(old, empty) == []
-    baseline = watch.merge(old, empty)[1]
-    again = partial_courts(insolvent, numbered("1/1/2026", "2026-12-01"), days=60)
-    assert diff_reports(baseline, again) == []
+    again = partial_courts(insolvent, numbered("1/1/2026", "2026-12-01"), days=32)
+    assert diff_reports(old, empty, again) == []
 
 
 def test_cases_are_dated_from_the_last_complete_check_however_many_partial_ones_followed():
     old = make(healthy_results(courts=courts(partial=True)))
-    baseline = watch.merge(old, partial_courts(days=30))[1]
     # Filed before the partial check, in a month that it could not search.
     found = partial_courts(numbered("7/1/2027", "2027-01-05"), days=60)
 
-    assert [c.values[0] for c in diff_reports(baseline, found)] == ["7/1/2027"]
+    assert [c.values[0] for c in diff_reports(old, partial_courts(days=30), found)] == ["7/1/2027"]
 
 
 def test_a_complete_check_after_partial_ones_reports_cases_filed_since_and_flags():
@@ -186,7 +200,7 @@ def test_after_a_rename_the_courts_are_not_compared():
     new = make(healthy_results(courts=courts(numbered("9/9/2026", "2026-12-20"))), name="ALT NUME SRL")
 
     assert kinds(diff_reports(old, new)) == [("name", "EXEMPLU SRL", "ALT NUME SRL"), ("courts_renamed",)]
-    assert diff_reports(watch.merge(old, new)[1], new) == []
+    assert diff_reports(old, new, new) == []
 
 
 @pytest.mark.parametrize("partial", [False, True])
@@ -224,7 +238,7 @@ def test_a_year_that_is_no_longer_asked_for_clears_nothing(years, flag):
     new = make(healthy_results(anaf_financials=financials(kept)), created_at=datetime(2027, 1, 2, 7, tzinfo=UTC))
 
     assert diff_reports(old, new) == []
-    assert diff_reports(watch.merge(old, new)[1], new) == []
+    assert diff_reports(old, new, new) == []
 
 
 def test_a_flag_is_cleared_only_by_data_that_contradicts_it():
@@ -248,7 +262,7 @@ def test_statuses_that_are_no_longer_there_clear_nothing(gone):
     new = make(healthy_results(registry=gone))
 
     assert diff_reports(old, new) == []
-    assert diff_reports(watch.merge(old, new)[1], old) == []
+    assert diff_reports(old, new, old) == []
 
 
 def test_flags_raised_and_cleared():
@@ -264,23 +278,7 @@ def test_a_new_case_is_known_by_its_number_and_court():
     elsewhere = creditor_case() | {"court": "TribunalulIASI"}
     new = make(healthy_results(courts=courts(elsewhere, creditor_case())))
 
-    assert kinds(diff_reports(old, new)) == [("new_case", "77/3/2025", "TribunalulIASI", "Faliment", "2025-05-05")]
-
-
-def test_an_old_case_that_enters_a_cut_list_is_not_new():
-    listed = [creditor_case("2025-05-05") | {"number": f"{n}/3/2025"} for n in range(3)]
-    cut = courts(*listed)
-    cut = cut.model_copy(
-        update={"facts": [f.model_copy(update={"value": 30}) if f.key == "case_count" else f for f in cut.facts]}
-    )
-    old = make(healthy_results(courts=cut))
-    entering = creditor_case("2024-01-01") | {"number": "8/3/2024"}
-    filed = creditor_case("2026-12-23") | {"number": "9/3/2026"}
-    # The service may give cases of the same day in another order, so one of those at the cut can change places.
-    tied = creditor_case("2025-05-05") | {"number": "10/3/2025"}
-    new = make(healthy_results(courts=courts(filed, *listed[:2], entering, tied)))
-
-    assert [c.values[0] for c in diff_reports(old, new)] == ["9/3/2026"]
+    assert kinds(diff_reports(old, new)) == [("found_case", "77/3/2025", "TribunalulIASI", "Faliment", "2025-05-05")]
 
 
 def test_registry_statuses():
@@ -602,7 +600,7 @@ def test_a_partial_result_after_a_failed_one_tells_only_of_own_insolvency_cases(
 
     assert [c[0] for c in changes] == ["flag_raised", "found_case"]
     assert changes[0] == ("flag_raised", "insolvency_case")
-    assert diff_reports(watch.merge(old, new)[1], new) == []
+    assert diff_reports(old, new, new) == []
 
 
 @pytest.mark.parametrize(("asked", "told_again"), [(300, False), (301, True)])
@@ -698,12 +696,12 @@ async def test_a_source_that_is_not_monitored_is_told_after_a_week(work):
 
 
 async def test_a_watch_table_from_before_gets_the_new_column(pool):
-    await pool.execute("ALTER TABLE watch DROP COLUMN gaps")
+    await pool.execute("ALTER TABLE watch DROP COLUMN memory")
 
     await db.init_schema(pool)
     await db.init_schema(pool)
 
-    assert await pool.fetchval("SELECT gaps FROM watch") is None
+    assert await pool.fetchval("SELECT memory FROM watch") is None
 
 
 @pytest.mark.parametrize("outage", ["unavailable", "raises", "daily_limit"])
@@ -735,5 +733,97 @@ async def test_the_daily_limit_leaves_every_waiting_watch_followed(work):
 
     await work.run()
 
-    gaps = await work.deps.pool.fetch("SELECT gaps FROM watch")
-    assert [row["gaps"] is not None and "company" in row["gaps"] for row in gaps] == [True, True]
+    rows = await work.deps.pool.fetch("SELECT memory FROM watch")
+    memories = [watch.Memory.model_validate_json(row["memory"]) for row in rows]
+    assert [memory.company.worse_since for memory in memories] == [date(2026, 12, 24)] * 2
+
+
+# --- The memory of a watch ---
+
+
+def as_stored_before(built: Report, count: int | None = None) -> str:
+    """The report as an earlier version stored it: without keys, and perhaps with more cases than it lists."""
+    data = built.model_dump(mode="json")
+    for result in data["results"]:
+        del result["case_keys"]
+        for stored in result["facts"]:
+            if stored["key"] == "case_count" and count:
+                stored["value"] = count
+    return json.dumps(data)
+
+
+def lots(count: int) -> list[dict]:
+    return [numbered(f"{n}/7/2025", "2025-07-07") for n in range(1, count + 1)]
+
+
+@pytest.mark.parametrize("earlier_version", [True, False])
+async def test_a_watch_without_a_memory_takes_it_from_its_baseline(work, earlier_version):
+    work.sources.results["courts"] = courts(*lots(3))
+    await work.add(1)
+    if earlier_version:
+        built = await work.baseline(1)
+        await work.deps.pool.execute("UPDATE watch SET baseline = $1", as_stored_before(built))
+    work.sources.results["courts"] = courts(numbered("9/9/2026", "2026-12-23"), *lots(3))
+
+    await work.run()
+
+    (message,) = work.bot.session.of(SendMessage)
+    text = message.text.replace("\u2060", "")
+    assert "New court case: 9/9/2026" in text and "7/2025" not in text
+    await work.run(NEXT_SLOT + timedelta(days=1))
+    assert work.told() == []
+
+
+async def test_old_cases_beyond_the_list_of_an_earlier_version_are_counted_not_told(work):
+    work.sources.results["courts"] = courts(*lots(20))
+    await work.add(1)
+    await work.deps.pool.execute("UPDATE watch SET baseline = $1", as_stored_before(await work.baseline(1), count=30))
+    work.sources.results["courts"] = courts(*lots(30))
+
+    await work.run()
+
+    (message,) = work.bot.session.of(SendMessage)
+    text = message.text.replace("\u2060", "")
+    assert TEXTS["en"]["change.older_cases"].format(count=10) in text
+    assert "7/2025" not in text and "first time" not in text
+    await work.run(NEXT_SLOT + timedelta(days=1))
+    assert work.told() == []
+
+
+async def test_a_stored_memory_that_no_longer_parses_is_taken_from_the_baseline_again(work):
+    work.sources.results["courts"] = courts(own_case("2025-05-05"), *lots(3))
+    await work.add(1)
+    await work.run()
+    await work.deps.pool.execute("""UPDATE watch SET memory = '{"old": "shape"}'""")
+
+    await work.run(NEXT_SLOT + timedelta(days=1))
+
+    assert work.told() == []
+
+
+async def test_a_watch_of_thousands_of_cases_stays_small(work):
+    work.sources.results["courts"] = courts(*lots(5000))
+    await work.add(1)
+
+    await work.run()
+
+    row = await work.deps.pool.fetchrow("SELECT baseline, memory FROM watch")
+    assert '"4999/7/2025"' in row["memory"] and '"4999/7/2025"' not in row["baseline"]
+    assert len(row["memory"]) < 100_000
+
+
+def test_the_keys_of_cases_are_shown_nowhere():
+    built = make(healthy_results(courts=courts(*lots(30))))
+
+    pages = PdfReader(io.BytesIO(render_pdf(built, "en"))).pages
+    views = [
+        "\n".join(messages.brief(built, "en")),
+        "\n".join(messages.sources_view(built, "en")),
+        cli._report_text(built, "en"),
+        "".join(page.extract_text() for page in pages),
+        # What the prompt and the summary are made from.
+        str(facts_by_id(built.results)),
+    ]
+
+    assert "20/7/2025" in views[-1]
+    assert not any("21/7/2025" in view.replace("\u2060", "") for view in views)

@@ -121,12 +121,16 @@ def _change_line(change: "Change", lang: Lang) -> str:
             return texts["change.name"].format(old=code(old), new=code(new))
         case "balance_year":
             return texts["change.balance_year"].format(year=change.values[0])
-        case "first_check" | "not_monitored" | "partly_monitored":
+        case "first_check" | "not_monitored" | "partly_monitored" | "fully_monitored":
             source = texts[f"source.{change.values[0]}"]
             return texts[f"change.{change.kind}"].format(source=f"{source[0].upper()}{source[1:]}")
-        case "courts_renamed" | "found_again":
+        case "unchecked":
+            return texts["change.unchecked"].format(date=format_date(date.fromisoformat(change.values[0]), lang))
+        case "more_cases" | "older_cases":
+            return texts[f"change.{change.kind}"].format(count=change.values[0])
+        case "courts_renamed" | "found_again" | "company_gone" | "checked_again":
             return texts[f"change.{change.kind}"]
-        case "new_case" | "found_case":
+        case "new_case" | "found_case" | "own_case":
             number, court, category, filed = change.values
             day_filed = format_date(date.fromisoformat(filed), lang) if filed else None
             details = [safe(value) for value in (number, court_name(court), category, day_filed) if value]
@@ -137,10 +141,8 @@ def _change_line(change: "Change", lang: Lang) -> str:
 def change_lines(report: Report, changes: Sequence["Change"], lang: Lang) -> list[str]:
     """What a watcher is told. `report` is the company's new report."""
     texts = TEXTS[lang]
-    about_courts = any(
-        change.kind in ("new_case", "found_case", "courts_renamed") or "insolvency_case" in change.values
-        for change in changes
-    )
+    kinds = {"new_case", "found_case", "own_case", "older_cases", "courts_renamed"}
+    about_courts = any(change.kind in kinds or "insolvency_case" in change.values for change in changes)
     court_notes = source_notes("courts", lang) if about_courts else []
     return [
         _heading(texts["watch.changes"]),
@@ -154,14 +156,10 @@ def change_lines(report: Report, changes: Sequence["Change"], lang: Lang) -> lis
     ]
 
 
-def gone_lines(name: str, cui: int, lang: Lang) -> list[str]:
-    return [code(name), f"CUI {code(cui)}", TEXTS[lang]["watch.gone"], "", TEXTS[lang]["report.disclaimer"]]
-
-
-def unchecked_lines(name: str, cui: int, since: str, lang: Lang) -> list[str]:
-    """What a watcher is told when the company could not be checked for a week."""
-    text = TEXTS[lang]["watch.unchecked"].format(date=format_date(date.fromisoformat(since), lang))
-    return [code(name), f"CUI {code(cui)}", text, "", TEXTS[lang]["report.disclaimer"]]
+def notice_lines(name: str, cui: int, changes: Sequence["Change"], lang: Lang) -> list[str]:
+    """What a watcher is told after a check that gave no report."""
+    lines = [_change_line(change, lang) for change in changes]
+    return [code(name), f"CUI {code(cui)}", *lines, "", TEXTS[lang]["report.disclaimer"]]
 
 
 def _visible_length(line: str) -> int:

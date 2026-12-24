@@ -1,21 +1,20 @@
 """Watches: the daily check of watched companies, and what counts as a change.
 
 A watch keeps its own copy of the report its user knows, the baseline. What a source cannot say now contradicts
-nothing: the baseline keeps the old data. A court case that is no longer listed is such absent data, and is
-remembered, so that it is not told again when it returns.
+nothing: the baseline keeps the old data. Beside it the watch keeps a memory: every court case it has seen, and how
+well each source is checked. Court cases are compared with the memory, never with the few that a report lists.
 """
 
 import asyncio
-import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Iterable
 from datetime import date, datetime, timedelta
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import asyncpg
 from aiogram import Bot
 from aiogram.exceptions import TelegramForbiddenError
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from company_check import db, messages
 from company_check.graph import SOURCES, Deps, Progress
@@ -23,7 +22,7 @@ from company_check.models import Fact, Flag, Refusal, Report, SourceResult
 from company_check.presentation import BUCHAREST
 from company_check.report import build_report
 from company_check.rules import evaluate, expected_balance_year
-from company_check.sources.courts import name_searched
+from company_check.sources.courts import LISTED_CASES, name_searched
 from company_check.texts import Lang
 
 # Every watch is checked once a day, from this hour in Romania.
@@ -38,12 +37,16 @@ _SEND_ON_STOP_SECONDS = 10
 _FLAGS_OF_FACTS = frozenset({"inactive_anaf", "not_vat_payer"})
 # Flags that rest on court cases. One that is no longer listed is not gone, so these are never reported as cleared.
 _FLAGS_OF_CASES = frozenset({"insolvency_case", "similar_name_insolvency"})
-# Marks the number of a case that the baseline remembers and the last answer did not list.
-_REMEMBERED = "kept"
-# The days in a row a source, or the whole company, may go unchecked before the watcher is told.
-_UNMONITORED_DAYS = 7
-# The key in `gaps` for a company that could not be checked at all. The other keys are sources.
-_COMPANY = "company"
+# The days in a row a source, or the whole company, may be checked worse than its watcher knows.
+_UNTOLD_DAYS = 7
+# The most cases listed in one message.
+_TOLD_CASES = 10
+# From the best to the worst.
+_STATES = ("full", "partial", "failed")
+# The comparison data in a report. The memory holds it in a smaller form, so the baseline goes without.
+_CASE_KEYS = {"results": {"__all__": {"case_keys"}}}
+
+type State = Literal["full", "partial", "failed"]
 
 logger = logging.getLogger(__name__)
 
@@ -53,15 +56,47 @@ class Change(NamedTuple):
     values: tuple
 
 
-class News(NamedTuple):
-    """What one day's check means for one watch."""
+class _Stored(BaseModel):
+    model_config = ConfigDict(frozen=True)
 
-    changes: list[Change]
-    # None: the baseline stays.
+
+class Monitoring(_Stored):
+    """How well a source, or the company as a whole, is checked, and what the watcher knows of that."""
+
+    state: State = "full"
+    told: State = "full"
+    # Since which day it has been worse than what was told.
+    worse_since: date | None = None
+
+
+class Courts(_Stored):
+    """The court cases seen under the company's current name, as numbers by court."""
+
+    # The last full check, or the day the watch began if there was none: what was filed since then is new.
+    since: date
+    fully_checked: bool = False
+    seen: dict[str, frozenset[str]] = {}
+    # Those of them seen as an insolvency of the company itself.
+    own: dict[str, frozenset[str]] = {}
+    # The flags that rest on cases and were raised. A case that is no longer listed is not gone, so they stay.
+    flags: frozenset[str] = frozenset()
+
+
+class Memory(_Stored):
+    """What a watch keeps beside its baseline."""
+
+    courts: Courts
+    sources: dict[str, Monitoring]
+    company: Monitoring = Monitoring()
+
+
+class Watched(NamedTuple):
+    """A watch between two checks."""
+
+    # None: the stored one cannot be read any more. The next report takes its place.
     baseline: Report | None
-    gone: bool
-    # What is not checked in full, a source or the company: since which day, and whether the watcher was told.
-    gaps: dict[str, dict]
+    memory: Memory
+    gone: bool = False
 
 
 # --- The difference ---
@@ -76,130 +111,12 @@ def _number(fact: Fact) -> str:
     return fact.id.rpartition(".")[2]
 
 
-def _is_case_fact(fact: Fact) -> bool:
-    return fact.key.startswith("case_") and fact.key != "case_count"
-
-
-def _cases(result: SourceResult) -> dict[tuple, dict[str, Fact]]:
-    """The listed court cases by number and court, each as its facts by key."""
-    listed: dict[str, dict[str, Fact]] = {}
-    for fact in result.facts:
-        if _is_case_fact(fact):
-            listed.setdefault(_number(fact), {})[fact.key] = fact
-    return {(case["case_number"].value, case["case_court"].value): case for case in listed.values()}
-
-
-def _is_own(case: dict[str, Fact]) -> bool:
-    fact = case.get("case_insolvency")
-    return fact is not None and fact.value == "own"
-
-
-def _is_listed(case: dict[str, Fact]) -> bool:
-    """Whether the answer that was kept last listed the case."""
-    return not _number(case["case_number"]).startswith(_REMEMBERED)
-
-
-def _with_cases(result: SourceResult, cases: dict[tuple, dict[str, Fact]], counts: dict[str, int]) -> SourceResult:
-    """The court result with these cases in place of its own, and these counts."""
-    facts = [
-        fact.model_copy(update={"value": counts[fact.key]}) if fact.key in counts else fact
-        for fact in result.facts
-        if not _is_case_fact(fact)
-    ]
-    for position, case in enumerate(cases.values(), 1):
-        number = f"{position}" if _is_listed(case) else f"{_REMEMBERED}{position}"
-        facts += [fact.model_copy(update={"id": f"courts.{fact.key}.{number}"}) for fact in case.values()]
-    return result.model_copy(update={"facts": facts})
-
-
-def _counts(result: SourceResult) -> dict[str, int]:
-    return {fact.key: fact.value for fact in result.facts if not _is_case_fact(fact) and isinstance(fact.value, int)}
-
-
-def _filed(case: dict[str, Fact]) -> str:
-    return str(case["case_date"].value) if "case_date" in case else ""
-
-
-def _searched(result: SourceResult) -> str:
-    """The day of the last complete check. A case fact may carry the day of a later, partial one."""
-    return max((f.as_of.isoformat() for f in result.facts if f.as_of and not _is_case_fact(f)), default="")
-
-
-def _news_test(was: SourceResult) -> Callable[[dict[str, Fact]], bool]:
-    """Whether a case that `was` does not know is one to tell the watcher about."""
-    if _comparable(was):
-        # Every case was known then, but for those beyond the end of a list cut short, which are older.
-        oldest = _oldest_of_cut_list(was)
-        return lambda case: _is_own(case) or not oldest or _filed(case) > oldest
-    # Without a complete check, only the date shows that a case was not there before.
-    searched = _searched(was)
-    return lambda case: _is_own(case) or (bool(searched) and _filed(case) >= searched)
-
-
-def _still_own(was: dict[str, Fact], now: dict[str, Fact]) -> dict[str, Fact]:
-    """A case once listed as the company's own insolvency stays so, or its flag would come and go."""
-    return now | {"case_insolvency": was["case_insolvency"]} if _is_own(was) else now
-
-
-def _with_partial_cases(was: SourceResult, now: SourceResult) -> SourceResult:
-    """What was known about the cases, with what a partial search found added. Nothing is taken away.
-
-    The counts keep the date of `was`: the months that could not be searched may hold cases filed since.
-    """
-    news = _news_test(was)
-    cases = _cases(was)
-    listed = sum(map(_is_listed, cases.values()))
-    for key, case in _cases(now).items():
-        if key in cases:
-            if not _is_listed(cases[key]) or _is_own(case):
-                cases[key] = _still_own(cases[key], case)
-        # A case that is not told stays unknown, for the next complete check to judge.
-        elif news(case):
-            cases[key] = case
-    before, found = _counts(was), _counts(now)
-    unclear = "unclear_insolvency_count"
-    counts = {
-        # Only what was added counts: a list cut short must stay recognisable as one.
-        "case_count": before.get("case_count", 0) + sum(map(_is_listed, cases.values())) - listed,
-        "own_insolvency_count": max(before.get("own_insolvency_count", 0), sum(map(_is_own, cases.values()))),
-        unclear: max(before.get(unclear, 0), found.get(unclear, 0)),
-    }
-    return _with_cases(was, cases, counts)
-
-
-def _with_known_cases(was: SourceResult, now: SourceResult) -> SourceResult:
-    """A complete answer, which also remembers the cases that were known and that it does not list."""
-    cases = _cases(now)
-    # Where the period that was searched starts. An older case cannot be listed again, unless it is an own
-    # insolvency case.
-    since = next((str(fact.value) for fact in now.facts if fact.key == "searched_from"), "")
-    for key, case in _cases(was).items():
-        if key in cases:
-            cases[key] = _still_own(case, cases[key])
-        elif _is_own(case) or not _filed(case) or _filed(case) >= since:
-            cases[key] = {
-                name: fact.model_copy(update={"id": f"courts.{name}.{_REMEMBERED}"}) for name, fact in case.items()
-            }
-    before, found = _counts(was), _counts(now)
-    unclear = "unclear_insolvency_count"
-    counts = {
-        "own_insolvency_count": max(found.get("own_insolvency_count", 0), sum(map(_is_own, cases.values()))),
-        unclear: max(before.get(unclear, 0), found.get(unclear, 0)),
-    }
-    return _with_cases(now, cases, counts)
-
-
 def _kept(was: SourceResult, now: SourceResult) -> SourceResult:
     """What is known of a source from now on. Data that is not there any more contradicts nothing, so it is kept."""
-    if now.status == "failed":
+    if not _comparable(now):
         return was
-    if was.status == "failed":
-        # Of a partial result only the courts are worth keeping: an own insolvency case must not wait.
-        return now if _comparable(now) or now.source == "courts" else was
-    if now.partial:
-        return _with_partial_cases(was, now) if now.source == "courts" else was
     if now.source == "courts":
-        return _with_known_cases(was, now)
+        return now
     if now.source == "registry":
         return was if was.facts and not now.facts else now
     # ANAF leaves out blank values, and the years asked for move on each January.
@@ -217,7 +134,7 @@ def merge(old: Report, new: Report) -> tuple[Report, Report]:
     """The two reports made comparable: what was known, and what is known now, which is the next baseline.
 
     What cannot be checked now keeps its old data. A source that is checked in full for the first time is taken
-    over on both sides, because there is nothing to compare it with, and so are the courts after a change of name.
+    over on both sides, because there is nothing to compare it with.
     The flags of both are judged on the same day, so that time passing is not a change at the company.
     """
     known = {result.source: result for result in old.results}
@@ -225,8 +142,6 @@ def merge(old: Report, new: Report) -> tuple[Report, Report]:
     before, after = [], []
     for source in SOURCES:
         was, now = known[source], found[source]
-        if source == "courts" and _renamed(old, new):
-            was = now
         kept = _kept(was, now)
         after.append(kept)
         before.append(kept if _comparable(now) and not _comparable(was) else was)
@@ -262,8 +177,6 @@ def _years(report: Report) -> dict[int, set[str]]:
 
 def _contradicted(flag: Flag, after: Report) -> bool:
     """Whether what is known now speaks against a flag that is no longer raised, rather than just lacking."""
-    if flag.code in _FLAGS_OF_CASES:
-        return False
     years = _years(after)
     newest = max(years, default=0)
     match flag.code:
@@ -278,37 +191,79 @@ def _contradicted(flag: Flag, after: Report) -> bool:
     return True
 
 
-def _oldest_of_cut_list(result: SourceResult) -> str:
-    """The date before which a case that was not listed may just have been beyond the end of the list."""
-    cases = [case for case in _cases(result).values() if _is_listed(case)]
-    total = next((fact.value for fact in result.facts if fact.key == "case_count"), 0)
-    # A list cut short shows the own insolvency cases and then the newest.
-    dated = [str(case["case_date"].value) for case in cases if not _is_own(case) and "case_date" in case]
-    return min(dated, default="") if total > len(cases) else ""
+def _listed_cases(report: Report) -> dict[tuple, dict[str, object]]:
+    """The cases that the report lists by number and court, each with its other values by key."""
+    listed: dict[str, dict[str, object]] = {}
+    for fact in _result(report, "courts").facts:
+        if fact.key.startswith("case_") and fact.key != "case_count":
+            listed.setdefault(_number(fact), {})[fact.key] = fact.value
+    return {(case["case_number"], case["case_court"]): case for case in listed.values()}
 
 
-def _case_changes(was: SourceResult, now: SourceResult, after: SourceResult) -> list[Change]:
-    """The cases to tell about, given what was known, what was just found and what is known now."""
-    # Taken over silently: there was nothing before.
-    if now.status == "failed" or (was.status == "failed" and _comparable(now)):
-        return []
-    known = _cases(was)
-    news = _news_test(was)
-    searched = _searched(was)
-    changes = []
-    for (number, court), case in _cases(after).items():
-        if (number, court) in known or not news(case):
+def _with(seen: dict[str, frozenset[str]], cases: Iterable[tuple[str, str]]) -> dict[str, frozenset[str]]:
+    """The numbers by court with these cases, given as number and court, added."""
+    added: dict[str, set[str]] = {}
+    for number, court in cases:
+        added.setdefault(court, set()).add(number)
+    return seen | {court: seen.get(court, frozenset()) | numbers for court, numbers in added.items()}
+
+
+def _searched_on(result: SourceResult) -> date | None:
+    return next((fact.as_of for fact in result.facts if fact.key == "case_count"), None)
+
+
+def _seen_from(courts: Courts, report: Report) -> Courts:
+    """What is known of the cases once the watcher was told about this report."""
+    result = _result(report, "courts")
+    if result.status == "failed":
+        return courts
+    full = _comparable(result)
+    if result.case_keys is None:
+        # A baseline from an earlier version of the code. Beyond its list there may be cases it does not name.
+        listed = _listed_cases(report)
+        cases, own = list(listed), [key for key, case in listed.items() if case.get("case_insolvency") == "own"]
+        full &= _values(report, "courts", "case_count")["case_count"] <= LISTED_CASES
+    else:
+        cases = [(key.number, key.court) for key in result.case_keys]
+        own = [(key.number, key.court) for key in result.case_keys if key.own]
+    return Courts(
+        since=_searched_on(result) or courts.since if full else courts.since,
+        fully_checked=courts.fully_checked or full,
+        seen=_with(courts.seen, cases),
+        own=_with(courts.own, own),
+        flags=courts.flags | {flag.code for flag in report.flags if flag.code in _FLAGS_OF_CASES},
+    )
+
+
+def _case_changes(courts: Courts, new: Report) -> list[Change]:
+    """The cases to tell about: every one not seen before, but for old ordinary ones until the first full check."""
+    result, listed = _result(new, "courts"), _listed_cases(new)
+    changes, untold = [], 0
+    # The company's own insolvency cases come first, then the newest.
+    for number, court, own, filed in result.case_keys or ():
+        if number in courts.seen.get(court, ()):
+            if not own or number in courts.own.get(court, ()):
+                continue
+            kind = "own_case"
+        elif own or courts.fully_checked or filed >= courts.since:
+            kind = "new_case" if filed >= courts.since else "found_case"
+        else:
+            untold += 1
             continue
-        filed = _filed(case)
-        category = case["case_category"].value if "case_category" in case else None
-        older = bool(searched) and filed < searched
-        kind = "found_case" if _is_own(case) and (older or was.status == "failed") else "new_case"
-        changes.append(Change(kind, (number, court, category, filed)))
+        category = listed.get((number, court), {}).get("case_category")
+        changes.append(Change(kind, (number, court, category, filed.isoformat())))
+    if len(changes) > _TOLD_CASES:
+        changes[_TOLD_CASES:] = [Change("more_cases", (len(changes) - _TOLD_CASES,))]
+    if untold and _comparable(result):
+        changes.append(Change("older_cases", (untold,)))
     return changes
 
 
-def diff_reports(old: Report, new: Report) -> list[Change]:
-    """What changed at the company. Retrieval dates, wording and order are not changes."""
+def diff_reports(old: Report, new: Report, courts: Courts) -> list[Change]:
+    """What changed at the company. Retrieval dates, wording and order are not changes.
+
+    The court cases of `new` are compared with those in `courts`.
+    """
     before, after = merge(old, new)
     renamed = _renamed(old, new)
     changes = []
@@ -320,28 +275,31 @@ def diff_reports(old: Report, new: Report) -> list[Change]:
         if was is not None and now is not None and was != now:
             changes.append(Change(kind, (now,)))
 
-    # What the user has not seen, from the sources that are checked in full for the first time.
-    seen = {flag.code for flag in old.flags} | _FLAGS_OF_FACTS
-    for source in SOURCES:
-        if source == "courts" and renamed:
-            continue
-        if not _comparable(_result(old, source)) and _comparable(_result(new, source)):
-            unseen = [f.code for f in after.flags if source in _sources_of(f) and f.code not in seen]
-            if unseen:
-                changes.append(Change("first_check", (source,)))
-                changes += [Change("flag_present", (code,)) for code in unseen]
-                seen |= set(unseen)
+    # The flags on cases come from the new report itself, and are compared with those raised at any time.
+    flags = [f for f in after.flags if f.code not in _FLAGS_OF_CASES]
+    flags += [f for f in new.flags if f.code in _FLAGS_OF_CASES]
+    of_cases = courts.flags
     if renamed:
         changes.append(Change("courts_renamed", ()))
-        changes += [Change("flag_present", (f.code,)) for f in after.flags if f.code == "insolvency_case"]
+        changes += [Change("flag_present", (f.code,)) for f in flags if f.code == "insolvency_case"]
+        of_cases = _FLAGS_OF_CASES
+    known = {flag.code for flag in before.flags} - _FLAGS_OF_CASES | of_cases
+    # The sources that are checked in full for the first time, with what the user has not seen.
+    seen = {flag.code for flag in old.flags} - _FLAGS_OF_CASES | of_cases | _FLAGS_OF_FACTS
+    for source in SOURCES:
+        if not _comparable(_result(old, source)) and _comparable(_result(new, source)):
+            unseen = [f.code for f in flags if source in _sources_of(f) and f.code not in seen]
+            changes.append(Change("first_check", (source,)))
+            changes += [Change("flag_present", (code,)) for code in unseen]
+            seen |= set(unseen)
+            known |= set(unseen)
 
-    raised = {flag.code for flag in after.flags}
-    known = {flag.code for flag in before.flags}
-    changes += [Change("flag_raised", (f.code,)) for f in after.flags if f.code not in known | _FLAGS_OF_FACTS]
+    raised = {flag.code for flag in flags}
+    changes += [Change("flag_raised", (f.code,)) for f in flags if f.code not in known | _FLAGS_OF_FACTS]
     changes += [
         Change("flag_cleared", (f.code,))
         for f in before.flags
-        if f.code not in raised | _FLAGS_OF_FACTS and _contradicted(f, after)
+        if f.code not in raised | _FLAGS_OF_FACTS | _FLAGS_OF_CASES and _contradicted(f, after)
     ]
 
     statuses = []
@@ -352,7 +310,7 @@ def diff_reports(old: Report, new: Report) -> list[Change]:
     changes += [Change("status_added", (name,)) for code, name in now.items() if code not in was]
     changes += [Change("status_removed", (name,)) for code, name in was.items() if code not in now]
     if not renamed:
-        changes += _case_changes(_result(old, "courts"), _result(new, "courts"), _result(after, "courts"))
+        changes += _case_changes(courts, new)
 
     years = _years(before)
     newest = max(years, default=0)
@@ -363,49 +321,83 @@ def diff_reports(old: Report, new: Report) -> list[Change]:
 # --- What a day's check means for a watch ---
 
 
-def _followed(gap: dict | None, day: date) -> tuple[dict, bool]:
-    """One more day on which something was not checked: the gap, and whether it is now to be told."""
-    gap = gap or {"since": day.isoformat(), "told": False}
-    if gap["told"] or (day - date.fromisoformat(gap["since"])).days < _UNMONITORED_DAYS - 1:
-        return gap, False
-    return gap | {"told": True}, True
+def _state(result: SourceResult) -> State:
+    if result.status == "failed":
+        return "failed"
+    return "partial" if result.partial else "full"
 
 
-def _gaps(old: Report, new: Report, gaps: dict[str, dict]) -> tuple[dict[str, dict], list[Change]]:
-    """Follow the sources that were checked in full before and are not now, and say which have been so too long."""
-    day = new.created_at.astimezone(BUCHAREST).date()
-    following, changes = {}, []
-    for source in SOURCES:
-        now = _result(new, source)
-        if _comparable(now) or not (source in gaps or _comparable(_result(old, source))):
-            continue
-        following[source], due = _followed(gaps.get(source), day)
+def _monitored(was: Monitoring, state: State, day: date) -> tuple[Monitoring, bool]:
+    """One more day, on which something was found in this state, and whether the watcher is now to be told so."""
+    if state == "full":
+        return Monitoring(), was.told != "full"
+    if _STATES.index(state) <= _STATES.index(was.told):
+        return Monitoring(state=state, told=was.told), False
+    since = was.worse_since or day
+    if (day - since).days < _UNTOLD_DAYS - 1:
+        return Monitoring(state=state, told=was.told, worse_since=since), False
+    return Monitoring(state=state, told=state), True
+
+
+def _monitored_sources(
+    was: dict[str, Monitoring], states: dict[str, State], day: date
+) -> tuple[dict[str, Monitoring], list[Change]]:
+    sources, changes = {}, []
+    for source, state in states.items():
+        sources[source], due = _monitored(was.get(source, Monitoring()), state, day)
         if due:
-            kind = "not_monitored" if now.status == "failed" else "partly_monitored"
+            kind = {"full": "fully_monitored", "partial": "partly_monitored", "failed": "not_monitored"}[state]
             changes.append(Change(kind, (source,)))
-    return following, changes
+    return sources, changes
 
 
-def follow(
-    baseline: Report | None, outcome: Report | Refusal | None, gone: bool, gaps: dict[str, dict], day: date
-) -> News:
-    """What to tell a watcher after a check made on `day`, and what to keep once it is told.
+def begin(baseline: Report, day: date) -> Memory:
+    """The memory of a watch that began on `day` with this report, whose gaps were named to the watcher."""
+    states = {result.source: _state(result) for result in baseline.results}
+    # A baseline from an earlier version of the code may have been taken after that day.
+    since = _searched_on(_result(baseline, "courts")) or day
+    return Memory(
+        courts=_seen_from(Courts(since=since), baseline),
+        sources={source: Monitoring(state=state, told=state) for source, state in states.items()},
+    )
+
+
+def follow(watched: Watched, outcome: Report | Refusal | None, day: date) -> tuple[list[Change], Watched]:
+    """What to tell a watcher after a check made on `day`, and the watch once it is told.
 
     No outcome is a check that raised.
     """
-    if isinstance(outcome, Refusal) and outcome.reason == "not_found":
-        answered = {key: gap for key, gap in gaps.items() if key != _COMPANY}
-        return News([] if gone else [Change("company_gone", ())], None, True, answered)
+    baseline, memory, gone = watched
+    answered = isinstance(outcome, Report) or (isinstance(outcome, Refusal) and outcome.reason == "not_found")
+    company, due = _monitored(memory.company, "full" if answered else "failed", day)
+    if not answered:
+        # The sources stay as they were last seen, and their days go on.
+        states = {source: monitoring.state for source, monitoring in memory.sources.items()}
+        sources, changes = _monitored_sources(memory.sources, states, day)
+        if due:
+            changes.append(Change("unchecked", ((memory.company.worse_since or day).isoformat(),)))
+        return changes, Watched(baseline, memory.model_copy(update={"company": company, "sources": sources}), gone)
+
+    changes = [Change("checked_again", ())] if due else []
     if not isinstance(outcome, Report):
-        gap, due = _followed(gaps.get(_COMPANY), day)
-        changes = [Change("unchecked", (gap["since"],))] if due else []
-        return News(changes, None, gone, gaps | {_COMPANY: gap})
-    changes = [Change("found_again", ())] if gone else []
-    if baseline is None:
-        return News(changes, outcome, False, {})
-    gaps, unmonitored = _gaps(baseline, outcome, gaps)
-    changes += diff_reports(baseline, outcome) + unmonitored
-    return News(changes, merge(baseline, outcome)[1], False, gaps)
+        if due or not gone:
+            changes.append(Change("company_gone", ()))
+        return changes, Watched(baseline, memory.model_copy(update={"company": company}), True)
+
+    if gone:
+        changes.append(Change("found_again", ()))
+    courts = memory.courts
+    states = {result.source: _state(result) for result in outcome.results}
+    sources, monitored = _monitored_sources(memory.sources, states, day)
+    if baseline is not None:
+        changes += diff_reports(baseline, outcome, courts)
+        # A first full check has its own message.
+        first = [Change("fully_monitored", change.values) for change in changes if change.kind == "first_check"]
+        monitored = [change for change in monitored if change not in first]
+    if baseline is None or _renamed(baseline, outcome):
+        courts = Courts(since=day)
+    after = Memory(courts=_seen_from(courts, outcome), sources=sources, company=company)
+    return changes + monitored, Watched(merge(baseline, outcome)[1] if baseline else outcome, after)
 
 
 # --- The daily check ---
@@ -417,54 +409,58 @@ def _last_slot(now: datetime) -> datetime:
     return slot if slot <= local else slot - timedelta(days=1)
 
 
-def _parse(baseline: str) -> Report | None:
+def _parse[T: BaseModel](model: type[T], stored: str | None) -> T | None:
     try:
-        return Report.model_validate_json(baseline)
+        return model.model_validate_json(stored) if stored else None
     except ValidationError:
         # Saved by an earlier version of the code.
-        logger.warning("a watch's baseline no longer parses")
+        logger.warning("a watch's stored %s no longer parses", model.__name__)
         return None
+
+
+def _stored_watch(watch: asyncpg.Record, day: date) -> Watched:
+    baseline, memory = _parse(Report, watch["baseline"]), _parse(Memory, watch["memory"])
+    if memory is None and baseline is not None:
+        # The first check of the watch, or one from before the memory. The report may be older than the watch.
+        began = min(moment.astimezone(BUCHAREST).date() for moment in (watch["created_at"], baseline.created_at))
+        memory = begin(baseline, began)
+    return Watched(baseline, memory or Memory(courts=Courts(since=day), sources={}), watch["gone"])
 
 
 async def _tell(
     bot: Bot, deps: Deps, watch: asyncpg.Record, cui: int, lang: Lang, outcome: Report | Refusal | None
 ) -> None:
-    """Send one watcher what changed, then record the check. Without delivery, the baseline stays as it was.
+    """Send one watcher what changed, then record the check. Without delivery, the watch stays as it was.
 
     A watch that waits for the daily limit is not checked: it stays due.
     """
     user_id = watch["user_id"]
-    baseline, gone, gaps = None, None, None
+    baseline, gone, memory = None, None, None
     try:
-        old = _parse(watch["baseline"])
         day = deps.now().astimezone(BUCHAREST).date()
-        news = follow(old, outcome, watch["gone"], json.loads(watch["gaps"] or "{}"), day)
-        if news.changes:
+        watched = _stored_watch(watch, day)
+        changes, after = follow(watched, outcome, day)
+        if changes:
             if isinstance(outcome, Report):
-                stamp = messages.stamp(outcome)
-                lines = messages.change_lines(outcome, news.changes, lang)
+                known = outcome
+                lines = messages.change_lines(outcome, changes, lang)
             else:
-                stamp = messages.stamp(old) if old else 0
-                name = old.company.name if old else str(cui)
-                (change,) = news.changes
-                if change.kind == "company_gone":
-                    lines = messages.gone_lines(name, cui, lang)
-                else:
-                    lines = messages.unchecked_lines(name, cui, change.values[0], lang)
+                known = watched.baseline
+                lines = messages.notice_lines(known.company.name if known else str(cui), cui, changes, lang)
+            stamp = messages.stamp(known) if known else 0
             keyboard = messages.report_keyboard(cui, lang, watched=True, stamp=stamp)
             await messages.send(bot, user_id, lines, keyboard, _MAX_WAIT_SECONDS)
-        baseline = news.baseline.model_dump_json() if news.baseline else None
-        gone, gaps = news.gone, json.dumps(news.gaps)
+        baseline = after.baseline.model_dump_json(exclude=_CASE_KEYS) if after.baseline else None
+        gone, memory = after.gone, after.memory.model_dump_json()
     except TelegramForbiddenError:
         logger.info("a user blocked the bot or is deleted: their watches are removed")
         await db.delete_watches(deps.pool, user_id)
         return
     except Exception as error:
         logger.warning("a watch of %d could not be told: %s", cui, type(error).__name__)
-        baseline, gone, gaps = None, None, None
     waits = isinstance(outcome, Refusal) and outcome.reason == "daily_limit"
     checked_at = None if waits else deps.now()
-    await db.mark_checked(deps.pool, user_id, cui, watch["created_at"], checked_at, baseline, gone, gaps)
+    await db.mark_checked(deps.pool, user_id, cui, watch["created_at"], checked_at, baseline, gone, memory)
 
 
 async def _finishing(work: Awaitable[None]) -> None:
