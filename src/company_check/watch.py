@@ -3,6 +3,7 @@
 A watch keeps its own copy of the report its user knows, the baseline. What a source cannot say now contradicts
 nothing: the baseline keeps the old data. Beside it the watch keeps a memory: every court case it has seen, and how
 well each source is checked. Court cases are compared with the memory, never with the few that a report lists.
+Only `WATCHED_SOURCES` are followed: what a report has from others is not compared, kept or told.
 """
 
 import asyncio
@@ -17,7 +18,7 @@ from aiogram.exceptions import TelegramForbiddenError
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from company_check import db, messages
-from company_check.graph import SOURCES, Deps, Progress
+from company_check.graph import WATCHED_SOURCES, Deps, Progress
 from company_check.logs import kind_of
 from company_check.models import Fact, Flag, Refusal, Report, SourceResult
 from company_check.presentation import BUCHAREST
@@ -161,7 +162,7 @@ def merge(old: Report, new: Report) -> tuple[Report, Report]:
     known = {result.source: result for result in old.results}
     found = {result.source: result for result in new.results}
     before, after = [], []
-    for source in SOURCES:
+    for source in WATCHED_SOURCES:
         was, now = known[source], found[source]
         kept = _kept(was, now)
         after.append(kept)
@@ -310,7 +311,7 @@ def diff_reports(old: Report, new: Report, courts: Courts) -> list[Change]:
     known = {flag.code for flag in before.flags} - _FLAGS_OF_CASES | of_cases
     # The sources that are checked in full for the first time, with what the user has not seen.
     seen = {flag.code for flag in old.flags} - _FLAGS_OF_CASES | of_cases | _FLAGS_OF_FACTS
-    for source in SOURCES:
+    for source in WATCHED_SOURCES:
         if not _comparable(_result(old, source)) and _comparable(_result(new, source)):
             unseen = [f.code for f in flags if source in _sources_of(f) and f.code not in seen]
             changes.append(Change("first_check", (source,)))
@@ -353,6 +354,10 @@ def _state(result: SourceResult) -> State:
     return "partial" if result.partial else "full"
 
 
+def _states(report: Report) -> dict[str, State]:
+    return {result.source: _state(result) for result in report.results if result.source in WATCHED_SOURCES}
+
+
 def _monitored(was: Monitoring, state: State, day: date) -> tuple[Monitoring, bool]:
     """One more day, on which something was found in this state, and whether the watcher is now to be told so."""
     if state == "full":
@@ -379,12 +384,11 @@ def _monitored_sources(
 
 def begin(baseline: Report, day: date) -> Memory:
     """The memory of a watch that began on `day` with this report, whose gaps were named to the watcher."""
-    states = {result.source: _state(result) for result in baseline.results}
     # A baseline from an earlier version of the code may have been taken after that day.
     since = _searched_on(_result(baseline, "courts")) or day
     return Memory(
         courts=_seen_from(Courts(since=since), baseline),
-        sources={source: Monitoring(state=state, told=state) for source, state in states.items()},
+        sources={source: Monitoring(state=state, told=state) for source, state in _states(baseline).items()},
     )
 
 
@@ -413,8 +417,7 @@ def follow(watched: Watched, outcome: Report | Refusal | None, day: date) -> tup
     if gone:
         changes.append(Change("found_again", ()))
     courts = memory.courts
-    states = {result.source: _state(result) for result in outcome.results}
-    sources, monitored = _monitored_sources(memory.sources, states, day)
+    sources, monitored = _monitored_sources(memory.sources, _states(outcome), day)
     if baseline is not None:
         changes += diff_reports(baseline, outcome, courts)
         # A first full check has its own message.
@@ -423,7 +426,8 @@ def follow(watched: Watched, outcome: Report | Refusal | None, day: date) -> tup
     if baseline is None or _renamed(baseline, outcome):
         courts = Courts(since=day)
     after = Memory(courts=_seen_from(courts, outcome), sources=sources, company=company)
-    return changes + monitored, Watched(merge(baseline, outcome)[1] if baseline else outcome, after)
+    # Without a baseline the report is compared with itself, which leaves only what is watched.
+    return changes + monitored, Watched(merge(baseline or outcome, outcome)[1], after)
 
 
 # --- The daily check ---

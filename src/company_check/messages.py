@@ -34,7 +34,7 @@ _NAME_LIMIT = 200
 # The most of a name on a button.
 NAME_ON_BUTTON = 40
 # The parts of a report that a button opens, in the order of the buttons. "brief" is the report itself.
-SECTIONS = ("finances", "courts", "suing", "people", "sources")
+SECTIONS = ("finances", "tax", "courts", "suing", "people", "sources")
 _WORD_JOINER = "\u2060"
 # Seven or more digits, however grouped: what a phone or card number looks like.
 _NUMBER = re.compile(r"\+?\d(?:[ ().\-]?\d){6,}")

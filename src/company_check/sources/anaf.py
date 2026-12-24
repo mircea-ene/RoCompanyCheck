@@ -6,7 +6,7 @@ import time
 import unicodedata
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime
-from typing import Literal
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -107,22 +107,28 @@ class _General(BaseModel):
     forma_juridica: str
     forma_organizare: str
     cod_CAEN: str
+    # The parts that are `Any` may be missing or have another form: that must not cost the whole check.
+    statusRO_e_Factura: Any = None
 
 
 class _Vat(BaseModel):
     scpTVA: StrictBool
+    perioade_TVA: Any = None
 
 
 class _Inactive(BaseModel):
     statusInactivi: StrictBool
     dataInactivare: str
     dataRadiere: str
+    dataReactivare: Any = None
 
 
 class _Found(BaseModel):
     date_generale: _General
     inregistrare_scop_Tva: _Vat
     stare_inactiv: _Inactive
+    inregistrare_RTVAI: Any = None
+    inregistrare_SplitTVA: Any = None
 
 
 class _CompanyAnswer(BaseModel):
@@ -153,6 +159,35 @@ def _fact(source: str, key: str, value: str | int | bool, url: str, as_of: date,
     return Fact(
         id=fact_id, key=key, value=value, source=source, source_url=url, retrieved_at=datetime.now(UTC), as_of=as_of
     )
+
+
+def _yes_or_no(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _part(block: Any, key: str) -> Any:
+    return block.get(key) if isinstance(block, dict) else None
+
+
+def _iso_date(value: Any) -> str | None:
+    """The date as ANAF writes it, or None if it is not one."""
+    try:
+        return date.fromisoformat(value.strip()).isoformat()
+    except (AttributeError, ValueError):
+        return None
+
+
+def _vat_since(vat: _Vat, today: date) -> str | None:
+    """When the current period as a VAT payer began. None: it is no payer, or ANAF does not say."""
+    if not vat.scpTVA or not isinstance(vat.perioade_TVA, list):
+        return None
+    # A period without an end, which ANAF leaves blank, is the current one.
+    current = [
+        _iso_date(_part(period, "data_inceput_ScpTVA"))
+        for period in vat.perioade_TVA
+        if not str(_part(period, "data_sfarsit_ScpTVA") or "").strip()
+    ]
+    return max((start for start in current if start and start <= today.isoformat()), default=None)
 
 
 def _is_unknown(body: bytes, cui: int) -> bool:
@@ -198,9 +233,14 @@ async def fetch_company(client: httpx.AsyncClient, cui: int) -> tuple[Company | 
         "registration_date": general.data_inregistrare,
         "legal_form": general.forma_juridica,
         "vat_payer": found.inregistrare_scop_Tva.scpTVA,
+        "vat_since": _vat_since(found.inregistrare_scop_Tva, today),
+        "vat_cash": _yes_or_no(_part(found.inregistrare_RTVAI, "statusTvaIncasare")),
+        "vat_split": _yes_or_no(_part(found.inregistrare_SplitTVA, "statusSplitTVA")),
+        "e_invoice": _yes_or_no(general.statusRO_e_Factura),
         "inactive": inactive.statusInactivi,
         # The date may outlive the inactivity, as after a reactivation.
         "inactive_since": inactive.dataInactivare if inactive.statusInactivi else "",
+        "reactivated_on": _iso_date(inactive.dataReactivare),
         "deregistered_on": inactive.dataRadiere,
         "address": general.adresa,
         "caen_code": general.cod_CAEN,
@@ -215,7 +255,7 @@ async def fetch_company(client: httpx.AsyncClient, cui: int) -> tuple[Company | 
     for key, value in values.items():
         if isinstance(value, str):
             value = value.strip()
-        if value != "":
+        if value is not None and value != "":
             facts.append(_fact(_COMPANY_SOURCE, key, value, COMPANY_URL, today))
     return company, _company_result("ok", facts, today)
 

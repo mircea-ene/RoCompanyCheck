@@ -178,17 +178,18 @@ def test_the_buttons_under_a_report(lang):
             [b.text for b in row] for row in messages.report_keyboard(CUI, lang, stamp=1, **options).inline_keyboard
         ]
 
-    finances, courts_, suing, people, sources = (texts[f"button.{section}"] for section in messages.SECTIONS)
+    finances, tax, courts_, suing, people, sources = (texts[f"button.{section}"] for section in messages.SECTIONS)
     assert labels(watched=False) == [
-        [finances, courts_],
-        [suing, people],
-        [sources],
+        [finances, tax],
+        [courts_, suing],
+        [people, sources],
         [texts["button.pdf"], texts["button.watch"]],
     ]
     assert labels(watched=True, opened="courts") == [
-        [finances, f"▾ {courts_}"],
-        [suing, people],
-        [sources, texts["button.back"]],
+        [finances, tax],
+        [f"▾ {courts_}", suing],
+        [people, sources],
+        [texts["button.back"]],
         [texts["button.pdf"], texts["button.unwatch"]],
     ]
     assert labels(watched=False, chosen=True)[-2:] == [

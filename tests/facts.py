@@ -74,6 +74,10 @@ OLD_NOTE = {
 }
 
 
+def vies(valid: bool = True) -> SourceResult:
+    return SourceResult(source="vies", status="ok", facts=[fact("vies", "valid", valid)])
+
+
 def overview(total: int = 0, **values) -> CourtOverview:
     """An overview whose cases are all unclear, unless `values` say otherwise."""
     values = {
@@ -201,6 +205,7 @@ def healthy() -> list[SourceResult]:
         financials({2025: HEALTHY_YEAR, 2024: HEALTHY_YEAR}),
         courts(),
         registry((1048, "funcțiune")),
+        vies(),
     ]
 
 

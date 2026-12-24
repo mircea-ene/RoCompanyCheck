@@ -14,6 +14,7 @@ graph TD;
 	financials(financials)
 	courts(courts)
 	registry(registry)
+	vies(vies)
 	flags(flags)
 	summarize(summarize)
 	verify(verify)
@@ -24,6 +25,7 @@ graph TD;
 	company -.-> courts;
 	company -.-> financials;
 	company -.-> registry;
+	company -.-> vies;
 	courts --> flags;
 	financials --> flags;
 	flags --> summarize;
@@ -32,6 +34,7 @@ graph TD;
 	summarize -.-> verify;
 	verify -.-> compose;
 	verify -.-> summarize;
+	vies --> flags;
 	compose --> __end__;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0

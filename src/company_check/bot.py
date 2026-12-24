@@ -40,7 +40,7 @@ from aiogram.types import (
 from company_check import db, messages, views
 from company_check.cui import InvalidCui, is_meant_as_cui, parse_cui
 from company_check.find import InvalidName, find_companies
-from company_check.graph import Deps, Progress, open_deps
+from company_check.graph import WATCHED_SOURCES, Deps, Progress, open_deps
 from company_check.logs import kind_of
 from company_check.messages import Button
 from company_check.models import Report
@@ -602,7 +602,8 @@ class _Handlers:
         if shown is not query.message:
             await self._refresh(bot, user_id, shown, button)
         lines = [TEXTS[lang]["bot.watching"].format(cui=f"<code>{cui}</code>")]
-        incomplete = [r.source for r in report.results if r.partial or r.status == "failed"]
+        watched = [r for r in report.results if r.source in WATCHED_SOURCES]
+        incomplete = [r.source for r in watched if r.partial or r.status == "failed"]
         if incomplete:
             sources = ", ".join(TEXTS[lang][f"source.{source}"] for source in incomplete)
             lines += ["", messages.notice(TEXTS[lang]["bot.watching_incomplete"].format(sources=sources))]

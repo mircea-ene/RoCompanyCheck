@@ -2,7 +2,6 @@
 
 import logging
 from collections.abc import Sequence
-from datetime import date
 from pathlib import Path
 
 from fpdf import FPDF
@@ -26,10 +25,12 @@ from company_check.presentation import (
     day,
     identifiers,
     no_flags,
+    not_in_report,
     pages,
     result_notes,
     source_line,
     status_of,
+    value_text,
 )
 from company_check.texts import TEXTS, Lang, format_date, printable
 
@@ -39,7 +40,6 @@ _SIZE = 10
 _LINE = 5
 # Room below the text for the disclaimer and the page number.
 _FOOTER = 20
-_DATE_KEYS = ("registration_date", "inactive_since", "deregistered_on", "searched_from", "case_date")
 # A block of up to this many lines is kept on one page.
 _BLOCK = 20
 # Dark enough for white text, also printed in black and white.
@@ -139,17 +139,6 @@ class _Document(FPDF):
         self.ln(1)
 
 
-def _value(fact: Fact, lang: Lang) -> str:
-    if isinstance(fact.value, bool):
-        return TEXTS[lang]["yes" if fact.value else "no"]
-    if fact.key in _DATE_KEYS:
-        try:
-            return format_date(date.fromisoformat(str(fact.value)), lang)
-        except ValueError:
-            pass
-    return str(fact.value)
-
-
 def _cell(text: str) -> str:
     """A value from a source as one line of limited length, ready for a table."""
     line = printable(text)
@@ -165,7 +154,7 @@ def _case_row(case: dict[str, Fact], lang: Lang) -> list[str]:
     texts = TEXTS[lang]
 
     def value(key: str) -> str:
-        return _cell(_value(case[key], lang)) if key in case else ""
+        return _cell(value_text(case[key], lang)) if key in case else ""
 
     category = value("case_category")
     if insolvency := case.get("case_insolvency"):
@@ -247,7 +236,7 @@ def _write_page(document: _Document, source: str, page: Page, lang: Lang) -> Non
         elif source == "registry":
             statuses.setdefault(_number(fact), {})[fact.key] = fact
         else:
-            document.line_of_text(f"{TEXTS[lang][f'fact.{fact.key}']}: {_value(fact, lang)}", indent=4)
+            document.line_of_text(f"{TEXTS[lang][f'fact.{fact.key}']}: {value_text(fact, lang)}", indent=4)
     for status in statuses.values():
         name = status["status"].value if "status" in status else ""
         code = f" ({TEXTS[lang]['fact.status_code']}: {status['status_code'].value})" if "status_code" in status else ""
@@ -314,6 +303,8 @@ def render_pdf(report: Report, lang: Lang) -> bytes:
     document.heading(texts["report.sources"])
     for result in report.results:
         _write_source(document, report, result, lang)
+    for name, text in not_in_report(report, lang):
+        document.heading(f"{name}: {text}", size=11, follows=0)
 
     document.heading(texts["details.taxes"], size=11)
     document.line_of_text(texts["details.taxes_note"])

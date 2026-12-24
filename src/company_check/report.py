@@ -14,7 +14,7 @@ from langsmith import tracing_context
 from pydantic import ValidationError
 
 from company_check import db
-from company_check.graph import SOURCES, Deps, Progress, build_graph
+from company_check.graph import SOURCES, WATCHED_SOURCES, Deps, Progress, build_graph
 from company_check.logs import kind_of
 from company_check.models import Refusal, Report
 from company_check.texts import Lang
@@ -22,7 +22,8 @@ from company_check.texts import Lang
 # How long a report that lacks something is reused.
 _INCOMPLETE_TTL = timedelta(minutes=15)
 # Some large companies get partial court results every time, and checking them again can take up to two minutes.
-_PARTIAL_COURTS_TTL = timedelta(hours=6)
+# The sources added later are free services that are often busy, and must not cause a paid check each time.
+_EXPECTED_GAP_TTL = timedelta(hours=6)
 
 logger = logging.getLogger(__name__)
 
@@ -61,20 +62,24 @@ async def load_latest(pool: asyncpg.Pool, cui: int, lang: Lang) -> Report | None
 
 
 def _is_fresh(report: Report, deps: Deps) -> bool:
+    if any(report.result(source) is None for source in SOURCES):
+        return False
     # Made before the overview of the cases, or its list of creditors, existed.
-    courts = next(result for result in report.results if result.source == "courts")
+    courts = report.result("courts")
     if courts.status == "ok" and (courts.overview is None or courts.overview.creditors is None):
         return False
     partial = {result.source for result in report.results if result.partial}
-    failed = any(
-        result.status == "failed"
-        or (result.representatives and result.representatives.status in ("failed", "not_imported"))
+    failed = {
+        result.source
         for result in report.results
-    )
-    if report.summary_failed or failed or partial - {"courts"}:
+        if result.status == "failed"
+        or (result.representatives and result.representatives.status in ("failed", "not_imported"))
+    }
+    gaps = failed | partial - {"courts"}
+    if report.summary_failed or gaps.intersection(WATCHED_SOURCES):
         limit = _INCOMPLETE_TTL
-    elif partial:
-        limit = _PARTIAL_COURTS_TTL
+    elif failed or partial:
+        limit = _EXPECTED_GAP_TTL
     else:
         limit = timedelta.max
     return deps.now() - report.created_at < min(limit, timedelta(hours=deps.settings.cache_hours))

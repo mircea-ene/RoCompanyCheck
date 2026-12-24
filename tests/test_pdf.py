@@ -14,6 +14,7 @@ from facts import (
     own_case,
     registry,
     registry_of,
+    vies,
 )
 from pypdf import PdfReader
 
@@ -261,3 +262,33 @@ def test_a_case_without_a_date_is_still_in_the_table():
     text = squashed("".join(pages(render_pdf(make_report(results), "ro"))))
 
     assert "1234/3/2025" in text
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_tax_status_and_vies(lang):
+    texts = TEXTS[lang]
+    tax = company(vat_since="1994-07-01", vat_cash=False, vat_split=True, e_invoice=True, reactivated_on="2021-05-06")
+
+    def text_with(*vat) -> str:
+        results = [tax, financials({2025: HEALTHY_YEAR}), courts(), registry((1048, "funcțiune")), *vat]
+        return squashed(" ".join(pages(render_pdf(make_report(results, lang=lang), lang))))
+
+    invalid = text_with(vies(False))
+    since, again = ("01.07.1994", "06.05.2021") if lang == "ro" else ("1 July 1994", "6 May 2021")
+    for key, value in (
+        ("vat_since", since),
+        ("vat_cash", texts["no"]),
+        ("vat_split", texts["yes"]),
+        ("e_invoice", texts["yes"]),
+        ("reactivated_on", again),
+        ("valid", texts["no"]),
+    ):
+        assert squashed(f"{texts[f'fact.{key}']}: {value}") in invalid, key
+    assert squashed(texts["vies.invalid"]) in invalid
+
+    busy, old = text_with(SourceResult(source="vies", status="failed", facts=[])), text_with()
+    name = texts["source.vies"][1:]
+    assert squashed(f"{name}: {texts['status.one.failed']}") in busy
+    assert squashed(f"{name}: {texts['details.not_in_report']}") in old
+    for text in (busy, old):
+        assert squashed(texts["fact.valid"]) not in text

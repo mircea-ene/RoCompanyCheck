@@ -21,6 +21,7 @@ from facts import (
     financials,
     registry,
     represented,
+    vies,
 )
 from fakes import CUI, NOW, RISE, settings
 from langchain_core.tracers.context import tracing_v2_enabled
@@ -31,7 +32,7 @@ from company_check import graph, report
 from company_check.models import Company, Refusal, Report, SourceResult
 from company_check.summary import SummaryUnavailable
 
-SOURCES = ["anaf_company", "anaf_financials", "courts", "registry"]
+SOURCES = ["anaf_company", "anaf_financials", "courts", "registry", "vies"]
 EQUITY = "Total equity was {anaf_financials.total_equity.2025}."
 DEBT = "Total debt was {anaf_financials.total_debt.2025}."
 BAD = "The company is excellent."
@@ -40,7 +41,7 @@ EQUITY_SHOWN = "Total equity was 300,000 lei (2025)."
 
 
 class FakeSources:
-    """Stands in for the four fetchers. Set a result, an exception, or a coroutine function to run."""
+    """Stands in for the fetchers. Set a result, an exception, or a coroutine function to run."""
 
     def __init__(self):
         self.company = Company(cui=CUI, name="EXEMPLU SRL", reg_no="J40/1/1997", is_legal_entity=True)
@@ -49,6 +50,7 @@ class FakeSources:
             "anaf_financials": financials({2024: HEALTHY_YEAR, 2025: HEALTHY_YEAR | {"net_revenue": 1_200_000}}),
             "courts": courts(),
             "registry": registry((1048, "funcțiune")),
+            "vies": vies(),
         }
         self.behaviour = {}
         self.calls = []
@@ -71,6 +73,9 @@ class FakeSources:
 
     async def fetch_status(self, pool, cui):
         return await self._fetch("registry", cui)
+
+    async def fetch_vat(self, client, cui):
+        return await self._fetch("vies", cui)
 
     async def fetch_representatives(self, pool, cui):
         return represented()
@@ -102,6 +107,7 @@ def sources(monkeypatch):
     monkeypatch.setattr(graph.anaf, "fetch_financials", sources.fetch_financials)
     monkeypatch.setattr(graph.courts, "fetch_cases", sources.fetch_cases)
     monkeypatch.setattr(graph.onrc, "fetch_status", sources.fetch_status)
+    monkeypatch.setattr(graph.vies, "fetch_vat", sources.fetch_vat)
     monkeypatch.setattr(graph.onrc, "fetch_representatives", sources.fetch_representatives)
     return sources
 
@@ -221,8 +227,8 @@ async def test_a_natural_person_is_refused_and_not_stored(deps, sources, claude,
     assert await pool.fetchval("SELECT count(*) FROM report_cache") == 0
 
 
-async def test_the_three_sources_run_at_the_same_time(deps, sources):
-    barrier = asyncio.Barrier(3)
+async def test_the_sources_run_at_the_same_time(deps, sources):
+    barrier = asyncio.Barrier(len(SOURCES) - 1)
     for source in SOURCES[1:]:
         sources.behaviour[source] = barrier.wait
 
@@ -260,7 +266,7 @@ async def test_an_unexpected_error_in_the_company_step_refuses(deps, sources):
 
 
 async def test_cancelling_leaves_no_tasks(deps, sources):
-    started, cancelled = asyncio.Barrier(4), []
+    started, cancelled = asyncio.Barrier(len(SOURCES)), []
 
     def hang(source):
         async def run():
@@ -315,7 +321,7 @@ async def test_progress_arrives_once_per_source_as_each_finishes(deps, sources):
 
     async def on_progress(event):
         events.append((event.source, event.status))
-        if len(events) == 3:
+        if len(events) == len(SOURCES) - 1:
             others_reported.set()
 
     sources.behaviour["courts"] = slow
@@ -325,8 +331,7 @@ async def test_progress_arrives_once_per_source_as_each_finishes(deps, sources):
 
     assert events[0] == ("anaf_company", "ok")
     assert events[-1] == ("courts", "ok")
-    assert sorted(events[1:3]) == [("anaf_financials", "ok"), ("registry", "not_found")]
-    assert len(events) == 4
+    assert sorted(events[1:-1]) == [("anaf_financials", "ok"), ("registry", "not_found"), ("vies", "ok")]
 
 
 async def test_a_failing_progress_callback_does_not_stop_the_report(deps, caplog):
@@ -635,6 +640,11 @@ async def test_the_factory_cleans_up_when_the_tables_cannot_be_created(monkeypat
         (courts(partial=True), None, 6 * 60 - 1, True),
         (courts(partial=True), None, 6 * 60, False),
         (courts(partial=True), failed("registry"), 15, False),
+        # A free service that is often busy must not cause paid checks.
+        (courts(), failed("vies"), 6 * 60 - 1, True),
+        (courts(), failed("vies"), 6 * 60, False),
+        (courts(partial=True), failed("vies"), 6 * 60 - 1, True),
+        (failed("courts"), failed("vies"), 15, False),
         (courts(partial=True), financials({2025: HEALTHY_YEAR}, partial=True), 15, False),
     ],
 )
@@ -779,3 +789,52 @@ async def test_representatives_that_were_never_imported(deps, sources, claude, c
     sources.calls.clear()
     await build(deps)
     assert sources.calls
+
+
+# --- Sources that came later ---
+
+
+@pytest.mark.parametrize("source", graph.SOURCES[len(graph.WATCHED_SOURCES) :])
+async def test_a_stored_report_that_lacks_a_source_still_loads_but_is_made_again(deps, sources, claude, source):
+    claude.answers = [[RISE], [RISE]]
+    built = await build(deps)
+    old = built.model_copy(update={"results": [r for r in built.results if r.source != source]})
+    await deps.pool.execute("UPDATE report_cache SET report = $1", old.model_dump_json())
+    stored = await report.load_latest(deps.pool, CUI, "en")
+    assert stored.result(source) is None and stored.result("courts") == built.result("courts")
+    sources.calls.clear()
+
+    again = await build(deps)
+
+    assert sources.calls and again.result(source) == built.result(source)
+
+
+async def test_a_busy_vies_is_a_gap_and_not_an_answer(deps, sources):
+    sources.results["vies"] = failed("vies")
+
+    built = await build(deps)
+
+    said = " ".join(sentence.text for sentence in built.sentences)
+    assert "These sources could not be checked: VAT number in VIES." in said
+    assert "None of the automatic checks raised a flag." not in said
+    assert built.flags == []
+
+
+async def test_an_invalid_number_in_vies_is_no_flag(deps, sources):
+    sources.results["vies"] = vies(False)
+
+    assert (await build(deps)).flags == []
+
+
+async def test_nothing_of_the_tax_status_reaches_claude(deps, sources, claude):
+    told = {"vat_since": "1994-07-01", "vat_cash": True, "vat_split": True, "e_invoice": True}
+    sources.results["anaf_company"] = company(**told, reactivated_on="2021-05-06")
+    claude.answers = [[RISE, BAD], [RISE]]
+
+    await build(deps)
+
+    assert len(claude.requests) == 2
+    for request in claude.requests:
+        sent = str(request)
+        for part in ("1994", "2021-05", "vat_", "e_invoice", "reactivated", "vies", "VIES"):
+            assert part not in sent, part

@@ -310,14 +310,14 @@ async def test_a_check_shows_progress_then_the_brief(chat, text):
     progress, *edits = chat.session.requests
     assert isinstance(progress, SendMessage) and "two minutes" in progress.text
     assert all(isinstance(edit, EditMessageText) for edit in edits)
-    assert len(edits) == 5  # one for each source, then the brief
+    assert len(edits) == 6  # one for each source, then the brief
     assert "ANAF company status: checked" in edits[0].text
     assert "EXEMPLU SRL" in edits[-1].text and TEXTS["en"]["report.disclaimer"] in edits[-1].text
     assert edits[-1].reply_markup
     *others, watch_button = chat.buttons()
     assert others == [
         # Nothing was found at the courts. The representatives are not imported, which their section says.
-        *(f"open:{CUI}:en:{section}" for section in ("finances", "people", "sources")),
+        *(f"open:{CUI}:en:{section}" for section in ("finances", "tax", "people", "sources")),
         f"pdf:{CUI}:en",
     ]
     assert re.fullmatch(rf"watch:{CUI}:en:\d+:brief", watch_button)
@@ -387,8 +387,8 @@ async def test_one_check_at_a_time_for_each_user(chat, sources):
     try:
         # A user who is not turned away waits for the first check, and this one for `release`.
         async with asyncio.timeout(5):
-            # The three other sources each show their progress, which must not come later, among the answers below.
-            await until(lambda: len(chat.texts()) == 4)
+            # The four other sources each show their progress, which must not come later, among the answers below.
+            await until(lambda: len(chat.texts()) == 5)
 
             await chat.say(str(CUI))
             assert chat.texts() == [said("bot.busy", icon="⏳")]
@@ -787,6 +787,7 @@ async def test_the_buttons_of_earlier_messages_and_of_alerts(chat, action, title
 
 SECTIONS = {
     "finances": "📊 <b>Finances</b>",
+    "tax": "🏛 <b>Tax status</b>",
     "courts": "⚖️ <b>Court cases</b>",
     "suing": "👤 <b>Who is suing the company</b>",
     "people": "👥 <b>Legal representatives</b>",
@@ -1292,6 +1293,15 @@ async def test_watching_names_the_sources_that_are_incomplete(chat, sources):
     await chat.tap(stamped(chat, "watch"))
 
     assert "court cases, trade registry statuses" in chat.texts()[-1]
+
+
+async def test_a_source_that_watches_do_not_follow_is_not_named_when_watching(chat, sources):
+    sources.results["vies"] = SourceResult(source="vies", status="failed", facts=[])
+    await chat.say(str(CUI))
+
+    await chat.tap(stamped(chat, "watch"))
+
+    assert "Watching" in chat.texts()[-1] and "VIES" not in chat.texts()[-1]
 
 
 @pytest.mark.parametrize("action", ["unwatch", "remove"])

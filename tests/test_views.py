@@ -23,6 +23,7 @@ from facts import (
     registry,
     registry_of,
     represented,
+    vies,
 )
 from fakes import CUI
 
@@ -41,13 +42,16 @@ def failed(source) -> SourceResult:
     return SourceResult(source=source, status="failed", facts=[])
 
 
-def make(balance=None, cases=None, people=None, registered=None, name="EXEMPLU SRL", lang="en", **values) -> Report:
+def make(
+    balance=None, cases=None, people=None, registered=None, name="EXEMPLU SRL", lang="en", vat=None, tax=None, **values
+) -> Report:
     registered = registered or registry((1048, "funcțiune"))
     results = [
-        company(name=name),
+        tax or company(name=name),
         balance or financials({2024: YEAR, 2025: YEAR}),
         cases or courts(),
         registered.model_copy(update={"representatives": people or represented()}),
+        vat or vies(),
     ]
     flags = evaluate(results, TODAY)
     values = {
@@ -674,18 +678,18 @@ NONE = represented(people=[])
 @pytest.mark.parametrize(
     ("values", "expected"),
     [
-        ({"cases": detailed_courts()}, ["finances", "courts", "suing", "people", "sources"]),
+        ({"cases": detailed_courts()}, ["finances", "tax", "courts", "suing", "people", "sources"]),
         # Nothing found.
-        ({}, ["finances", "people", "sources"]),
-        ({"people": NONE}, ["finances", "sources"]),
-        ({"balance": financials({}), "people": NONE}, ["finances", "sources"]),
+        ({}, ["finances", "tax", "people", "sources"]),
+        ({"people": NONE}, ["finances", "tax", "sources"]),
+        ({"balance": financials({}), "people": NONE}, ["finances", "tax", "sources"]),
         # Cases, but nobody who sues.
-        ({"cases": detailed_courts(suing=[], creditors=[])}, ["finances", "courts", "people", "sources"]),
+        ({"cases": detailed_courts(suing=[], creditors=[])}, ["finances", "tax", "courts", "people", "sources"]),
         # Somebody who is not named.
         *(
             (
                 {"cases": detailed_courts(**{"suing": [], "creditors": []} | missing)},
-                ["finances", "courts", "suing", "people", "sources"],
+                ["finances", "tax", "courts", "suing", "people", "sources"],
             )
             for missing in (
                 {"suing_unnamed": 1},
@@ -696,17 +700,17 @@ NONE = represented(people=[])
             )
         ),
         # What was not checked is explained in the section.
-        ({"cases": failed("courts")}, ["finances", "courts", "suing", "people", "sources"]),
-        ({"cases": courts(partial=True)}, ["finances", "courts", "suing", "people", "sources"]),
+        ({"cases": failed("courts")}, ["finances", "tax", "courts", "suing", "people", "sources"]),
+        ({"cases": courts(partial=True)}, ["finances", "tax", "courts", "suing", "people", "sources"]),
         (
             {"cases": courts().model_copy(update={"overview": None})},
-            ["finances", "courts", "suing", "people", "sources"],
+            ["finances", "tax", "courts", "suing", "people", "sources"],
         ),
         *(
-            ({"people": represented(status, people=[])}, ["finances", "people", "sources"])
+            ({"people": represented(status, people=[])}, ["finances", "tax", "people", "sources"])
             for status in ("partial", "unavailable", "failed", "not_imported")
         ),
-        ({"people": NONE, "registered": failed("registry")}, ["finances", "people", "sources"]),
+        ({"people": NONE, "registered": failed("registry")}, ["finances", "tax", "people", "sources"]),
     ],
 )
 def test_there_is_a_button_for_each_section_with_something_in_it(values, expected):
@@ -716,9 +720,9 @@ def test_there_is_a_button_for_each_section_with_something_in_it(values, expecte
 def test_an_old_button_opens_a_section_that_has_none_now():
     """It is then there, marked as open, until it is closed."""
     values = {"people": NONE}
-    assert offered("suing", **values) == ["finances", "brief", "sources", "brief"]
+    assert offered("suing", **values) == ["finances", "tax", "brief", "sources", "brief"]
     assert "Nobody." in read(make(**values), "suing")
-    assert offered("people", **values) == ["finances", "brief", "sources", "brief"]
+    assert offered("people", **values) == ["finances", "tax", "brief", "sources", "brief"]
     assert TEXTS["en"]["people.none"] in read(make(**values), "people")
     assert "Cases found: 0" in read(make(**values), "courts")
 
@@ -737,12 +741,13 @@ def test_the_sources():
         "⚠️ <b>ANAF balance sheets:</b> could not be checked",
         "⚠️ <b>Court cases:</b> checked only in part",
         "<b>Trade registry statuses:</b> checked",
+        "<b>VAT number in VIES:</b> checked",
     ):
         assert f"\n{line}\n" in text
     assert "Matched by name. Fetched over an unencrypted connection." in text
     page = '<a href="https://source.example/page">source.example</a>'
     # The date of the data only where it is another one.
-    assert text.count(f"🔗 {page} · retrieved 23 December 2026\n") == 2
+    assert text.count(f"🔗 {page} · retrieved 23 December 2026\n") == 3
     assert f"🔗 {page} · retrieved 23 December 2026 · data of 3 December 2026" in text
 
 
@@ -771,7 +776,80 @@ def test_a_page_is_given_once_though_each_fact_has_its_own_time():
     ]
     report = make()
     results = [result.model_copy(update={"facts": facts}), *report.results[1:]]
-    assert raw(report.model_copy(update={"results": results}), "sources").count("<a href=") == 4
+    assert raw(report.model_copy(update={"results": results}), "sources").count("<a href=") == 5
+
+
+# --- The tax status ---
+
+TAXES = {
+    "vat_since": "1994-07-01",
+    "vat_cash": False,
+    "vat_split": True,
+    "e_invoice": True,
+    "reactivated_on": "2021-05-06",
+}
+
+
+def test_the_tax_status_in_romanian():
+    text = read(make(tax=company(**TAXES), lang="ro"), "tax", "ro")
+
+    assert (
+        "🏛 Situație fiscală\n"
+        "Starea înregistrării: INREGISTRAT din data 23.10.1997\n"
+        "Plătitor de TVA: da\n"
+        "Plătitor de TVA din: 01.07.1994\n"
+        "TVA la încasare: nu\n"
+        "TVA defalcat (split TVA): da\n"
+        "RO e-Factura: da\n"
+        "Inactivă la ANAF: nu\n"
+        "Reactivată la: 06.05.2021\n"
+        "Cod de TVA valabil pentru comerțul în UE (VIES): da\n"
+        "\n"
+        "🔗 source.example · preluat la 23.12.2026\n"
+    ) in text
+
+
+def test_an_inactive_company_has_its_dates():
+    dates = {"inactive_since": "2020-01-02", "deregistered_on": "2021-03-04"}
+    text = read(make(tax=company(inactive=True, vat_payer=None, **dates)), "tax")
+
+    assert "Inactive at ANAF: yes\nInactive since: 2 January 2020\nDeregistered on: 4 March 2021\n" in text
+    # What ANAF did not say is left out.
+    assert "VAT payer" not in text and "e-Factura" not in text
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_what_vies_says(lang):
+    texts = TEXTS[lang]
+    valid, invalid, busy = (read(make(vat=vat, lang=lang), "tax", lang) for vat in (None, vies(False), failed("vies")))
+
+    assert f"{texts['fact.valid']}: {texts['yes']}" in valid and texts["vies.invalid"] not in valid
+    assert f"{texts['fact.valid']}: {texts['no']}" in invalid and texts["vies.invalid"] in invalid
+    assert texts["status.one.failed"] in busy
+    assert texts["fact.valid"] not in busy and texts["vies.invalid"] not in busy
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_a_busy_vies_is_named_in_the_report(lang):
+    texts = TEXTS[lang]
+    text = read(make(vat=failed("vies"), lang=lang), "brief", lang)
+
+    assert texts["gaps.failed"].format(sources=texts["source.vies"]) in text
+    assert "✅" not in text and texts["report.no_flags.gaps"] in text
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+@pytest.mark.parametrize("section", ["brief", *messages.SECTIONS])
+def test_a_report_from_before_a_source_opens_in_every_section(section, lang):
+    report = make(lang=lang)
+    old = Report.model_validate_json(report.model_copy(update={"results": report.results[:4]}).model_dump_json())
+
+    text = read(old, section, lang)
+
+    # Neither an error nor an answer.
+    assert (TEXTS[lang]["details.not_in_report"] in text) == (section in ("tax", "sources"))
+    assert TEXTS[lang]["fact.valid"] not in text and "⚠️" not in text
+    assert views.keyboard(old, lang, watched=False, opened=section)
 
 
 # --- Every section ---
@@ -783,6 +861,7 @@ REPORTS = {
         "cases": failed("courts"),
         "registered": failed("registry"),
         "people": represented("failed", people=[], file_date=None),
+        "vat": failed("vies"),
     },
     "empty": {"balance": financials({}), "people": represented(people=[])},
 }
@@ -814,7 +893,8 @@ def test_text_from_a_source_is_escaped_and_links_nothing(section):
     cases = detailed_courts(suing=[CourtParty(HOSTILE, 1, None)], categories=[CategoryCount(HOSTILE, 7)])
     registered = registry((1048, "funcțiune"), (9001, HOSTILE))
     people = represented(people=[Representative(HOSTILE, HOSTILE)])
-    text = raw(make(cases=cases, people=people, registered=registered, name=HOSTILE), section)
+    tax = company(registration_status=HOSTILE, vat_since=HOSTILE)
+    text = raw(make(cases=cases, people=people, registered=registered, tax=tax, name=HOSTILE), section)
 
     assert "\x1b" not in text and "\u202e" not in text and '<a href="x">' not in text
     rest = re.sub(r"<code>.*?</code>|<a href=\"https://[^\"]*\">[^<]*</a>", "", text)
@@ -831,7 +911,8 @@ def test_the_longest_texts_still_make_one_message(section):
         suing=[CourtParty(long, 1, None)] * 100, categories=[CategoryCount(long, 1)] * 30, creditors=[]
     )
     people = represented(people=[Representative(long, long)] * 10)
-    text = raw(make(cases=cases, people=people, name=long), section)
+    tax = company(registration_status=long, vat_since=long, reactivated_on=long)
+    text = raw(make(cases=cases, people=people, tax=tax, name=long), section)
     assert len(shown(text).encode("utf-16-le")) // 2 <= 4096
 
 

@@ -19,13 +19,16 @@ from langgraph.graph.state import CompiledStateGraph
 from company_check.config import Settings
 from company_check.db import create_pool, init_schema
 from company_check.logs import kind_of
+from company_check.models import SOURCES as SOURCES
+from company_check.models import WATCHED_SOURCES as WATCHED_SOURCES
 from company_check.models import Company, Flag, Representatives, Sentence, SourceResult
 from company_check.rules import checked_balance_years, evaluate, facts_by_id
-from company_check.sources import anaf, courts, onrc
+from company_check.sources import anaf, courts, onrc, vies
 from company_check.summary import SummaryUnavailable, TooFewFigures, summarize, template_summary, verify
 from company_check.texts import Lang
 
-SOURCES = ("anaf_company", "anaf_financials", "courts", "registry")
+# The nodes that run at the same time, once the company is known.
+_FETCHING = ("financials", "courts", "registry", "vies")
 # The first summary and one repair.
 _ATTEMPTS = 2
 
@@ -120,7 +123,7 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
     def after_company(state: CheckState) -> list[str] | str:
         if state["company"] is None or not state["company"].is_legal_entity:
             return END
-        return ["financials", "courts", "registry"]
+        return list(_FETCHING)
 
     async def source(name: str, fetch: Awaitable[SourceResult]) -> dict:
         return _finished(await _checked(name, fetch, lambda failed: failed))
@@ -145,6 +148,9 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
             return result.model_copy(update={"representatives": representatives})
 
         return await source("registry", fetch())
+
+    async def vat_number(state: CheckState) -> dict:
+        return await source("vies", vies.fetch_vat(deps.http, state["cui"]))
 
     def flags(state: CheckState) -> dict:
         return {"flags": evaluate(state["results"], deps.today())}
@@ -187,6 +193,7 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
         ("financials", financials),
         ("courts", court_cases),
         ("registry", registry),
+        ("vies", vat_number),
         ("flags", flags),
         ("summarize", ask_claude),
         ("verify", check_drafts),
@@ -194,8 +201,8 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
     ):
         builder.add_node(name, node)
     builder.add_edge(START, "company")
-    builder.add_conditional_edges("company", after_company, ["financials", "courts", "registry", END])
-    builder.add_edge(["financials", "courts", "registry"], "flags")
+    builder.add_conditional_edges("company", after_company, [*_FETCHING, END])
+    builder.add_edge(list(_FETCHING), "flags")
     builder.add_edge("flags", "summarize")
     builder.add_conditional_edges("summarize", after_summarize, ["verify", "compose"])
     builder.add_conditional_edges("verify", after_verify, ["summarize", "compose"])

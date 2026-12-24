@@ -9,7 +9,7 @@ from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.methods import GetMe, GetUpdates, SendDocument, SendMessage, SendRichMessage, TelegramMethod
 from aiogram.types import Chat, Message, User
-from facts import HEALTHY_YEAR, TODAY, company, courts, financials, registry
+from facts import HEALTHY_YEAR, TODAY, company, courts, financials, registry, vies
 
 from company_check import graph
 from company_check.config import Settings
@@ -59,7 +59,7 @@ def fake_bot() -> Bot:
 
 
 class FakeSources:
-    """Stands in for the four fetchers. Set a result, an exception, or a coroutine function to run."""
+    """Stands in for the fetchers. Set a result, an exception, or a coroutine function to run."""
 
     def __init__(self):
         self.company = Company(cui=CUI, name="EXEMPLU SRL", reg_no="J40/1/1997", is_legal_entity=True)
@@ -68,6 +68,7 @@ class FakeSources:
             "anaf_financials": financials({2024: HEALTHY_YEAR, 2025: HEALTHY_YEAR | {"net_revenue": 1_200_000}}),
             "courts": courts(),
             "registry": registry((1048, "funcțiune")),
+            "vies": vies(),
         }
         self.behaviour = {}
         self.calls = []
@@ -90,6 +91,9 @@ class FakeSources:
 
     async def fetch_status(self, pool, cui):
         return await self._fetch("registry", cui)
+
+    async def fetch_vat(self, client, cui):
+        return await self._fetch("vies", cui)
 
     def called(self):
         return [call[0] for call in self.calls]
@@ -118,6 +122,7 @@ def sources(monkeypatch):
     monkeypatch.setattr(graph.anaf, "fetch_financials", sources.fetch_financials)
     monkeypatch.setattr(graph.courts, "fetch_cases", sources.fetch_cases)
     monkeypatch.setattr(graph.onrc, "fetch_status", sources.fetch_status)
+    monkeypatch.setattr(graph.vies, "fetch_vat", sources.fetch_vat)
     return sources
 
 

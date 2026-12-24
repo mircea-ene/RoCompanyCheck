@@ -130,6 +130,10 @@ async def test_company_facts():
         "inactive": False,
         "address": "MUNICIPIUL BUCUREŞTI, SECTOR 1, STR. CORALILOR, NR.22, BL.PETROM CITY",
         "caen_code": "610",
+        "vat_since": "1993-07-01",
+        "vat_cash": False,
+        "vat_split": False,
+        "e_invoice": False,
     }
     sent = json.loads(handler.requests[0].content)
     assert (handler.requests[0].method, str(handler.requests[0].url)) == ("POST", TVA_URL)
@@ -169,6 +173,125 @@ async def test_reactivated_company_has_no_inactive_since():
     facts = values(result)
     assert facts["inactive"] is False
     assert "inactive_since" not in facts
+
+
+def with_blocks(**blocks) -> dict:
+    """The answer with some of its parts changed, or left out if they are None."""
+    body = load("anaf_tva")
+    found = body["found"][0]
+    for name, block in blocks.items():
+        if block is None:
+            del found[name]
+        elif isinstance(block, dict):
+            found[name] = found[name] | block
+        else:
+            found[name] = block
+    return body
+
+
+def period(start, end="") -> dict:
+    return {"data_inceput_ScpTVA": start, "data_sfarsit_ScpTVA": end}
+
+
+TAX_FACTS = ("vat_since", "vat_cash", "vat_split", "e_invoice", "reactivated_on")
+
+
+async def tax_facts(body: dict) -> dict:
+    """The facts about taxes, of a company whose check must succeed."""
+    found, result = await company(body)
+    assert found is not None and result.status == "ok"
+    return {key: value for key, value in values(result).items() if key in TAX_FACTS}
+
+
+async def test_the_tax_facts():
+    body = with_blocks(
+        inregistrare_scop_Tva={"perioade_TVA": [period("1993-07-01", "2010-01-01"), period("2012-03-04")]},
+        inregistrare_RTVAI={"statusTvaIncasare": True},
+        inregistrare_SplitTVA={"statusSplitTVA": True},
+        date_generale={"statusRO_e_Factura": True},
+        stare_inactiv={"dataInactivare": "2020-01-02", "dataReactivare": " 2020-05-06 "},
+    )
+
+    assert await tax_facts(body) == {
+        "vat_since": "2012-03-04",
+        "vat_cash": True,
+        "vat_split": True,
+        "e_invoice": True,
+        "reactivated_on": "2020-05-06",
+    }
+
+
+@pytest.mark.parametrize("broken", [None, "x", 7, [], ["x"], {}])
+@pytest.mark.parametrize("block", ["inregistrare_RTVAI", "inregistrare_SplitTVA"])
+async def test_a_vat_block_that_is_missing_or_different_costs_only_its_fact(block, broken):
+    body = with_blocks(**{block: broken})
+    if broken == {}:
+        body["found"][0][block] = {}
+
+    assert await tax_facts(body) == {
+        key: value
+        for key, value in {"vat_since": "1993-07-01", "vat_cash": False, "vat_split": False, "e_invoice": False}.items()
+        if key != {"inregistrare_RTVAI": "vat_cash", "inregistrare_SplitTVA": "vat_split"}[block]
+    }
+
+
+@pytest.mark.parametrize("broken", [None, "true", 1, "", []])
+async def test_a_status_that_is_not_yes_or_no_is_no_fact(broken):
+    body = with_blocks(
+        inregistrare_RTVAI={"statusTvaIncasare": broken},
+        inregistrare_SplitTVA={"statusSplitTVA": broken},
+        date_generale={"statusRO_e_Factura": broken},
+    )
+    assert await tax_facts(body) == {"vat_since": "1993-07-01"}
+
+    del body["found"][0]["date_generale"]["statusRO_e_Factura"]
+    assert "e_invoice" not in await tax_facts(body)
+
+
+@pytest.mark.parametrize(
+    ("periods", "since"),
+    [
+        (None, None),
+        ([], None),
+        ("x", None),
+        ({}, None),
+        ([None, "x", {}], None),
+        ([period("soon")], None),
+        ([period(None)], None),
+        # All of them are over.
+        ([period("1993-07-01", "2010-01-01")], None),
+        # Whether it is over cannot be told.
+        ([period("1993-07-01", "soon")], None),
+        ([period("1993-07-01", None)], "1993-07-01"),
+        ([period("1993-07-01", " ")], "1993-07-01"),
+        # In any order.
+        ([period("2012-03-04"), period("1993-07-01", "2010-01-01"), None], "2012-03-04"),
+        ([period("2012-03-04"), period("2015-03-04")], "2015-03-04"),
+        ([period("2012-03-04"), period("2999-01-01")], "2012-03-04"),
+    ],
+)
+async def test_the_start_of_the_current_vat_period(periods, since):
+    body = with_blocks(inregistrare_scop_Tva={"perioade_TVA": periods})
+    assert (await tax_facts(body)).get("vat_since") == since
+
+    # A company that is no VAT payer is in no such period.
+    body["found"][0]["inregistrare_scop_Tva"]["scpTVA"] = False
+    assert "vat_since" not in await tax_facts(body)
+
+
+async def test_vat_periods_that_are_missing():
+    body = load("anaf_tva")
+    del body["found"][0]["inregistrare_scop_Tva"]["perioade_TVA"]
+    assert "vat_since" not in await tax_facts(body)
+
+
+@pytest.mark.parametrize("broken", [None, "", 7, "soon", []])
+async def test_a_reactivation_date_that_is_none(broken):
+    body = with_blocks(stare_inactiv={"dataReactivare": broken})
+    assert "reactivated_on" not in await tax_facts(body)
+
+    del body["found"][0]["stare_inactiv"]["dataReactivare"]
+    assert "reactivated_on" not in await tax_facts(body)
 
 
 @pytest.mark.parametrize(

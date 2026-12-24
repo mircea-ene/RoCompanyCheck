@@ -17,9 +17,11 @@ from facts import (
     financials,
     registry,
     represented,
+    vies,
 )
 from pypdf import PdfReader
 
+from company_check import cli
 from company_check.details import sections
 from company_check.models import Company, CourtParty, Report, Representative, SourceResult
 from company_check.pdf import render_pdf
@@ -320,3 +322,28 @@ def test_long_names_fit_in_the_pdf(caplog):
     text = pdf_text(report, "ro")
     assert text.count("W" * 5) and all(f"{n:03}WWW" in text for n in range(100))
     assert "PERSOANA" not in caplog.text and "WWW" not in caplog.text
+
+
+# --- The tax status ---
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_tax_status_in_the_command_line(lang):
+    texts, old = TEXTS[lang], make()
+
+    def printed(*vat) -> str:
+        report = old.model_copy(update={"results": [*old.results, *vat]})
+        assert "\n".join(section(report, "section.tax", lang)) in cli._report_text(report, lang, True).replace(
+            "\n- ", "\n"
+        )
+        return cli._report_text(report, lang, details=True)
+
+    assert f"- {texts['fact.vat_payer']}: {texts['yes']}\n" in printed(vies())
+    assert f"- {texts['fact.valid']}: {texts['yes']}\n" in printed(vies())
+    assert f"- {texts['fact.valid']}: {texts['no']}\n{texts['vies.invalid']}\n" in printed(vies(False))
+
+    name = f"{texts['source.vies'][0].upper()}{texts['source.vies'][1:]}"
+    # In the section, and among the sources.
+    assert printed(failed("vies")).count(f"- {name}: {texts['status.one.failed']}\n") == 2
+    assert printed().count(f"- {name}: {texts['details.not_in_report']}\n") == 2
+    assert texts["fact.valid"] not in printed() + printed(failed("vies"))

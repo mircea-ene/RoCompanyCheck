@@ -5,12 +5,23 @@ from datetime import date, datetime
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
-from company_check.models import Company, Fact, Report, SourceResult
+from company_check.models import SOURCES, Company, Fact, Report, SourceResult
 from company_check.texts import TEXTS, Lang, format_date
 
 BUCHAREST = ZoneInfo("Europe/Bucharest")
 # The registry's file comes out about monthly, so older data means that something is wrong.
 _OLD_AFTER_DAYS = 60
+# The sources whose name is singular, and feminine in Romanian.
+_SINGULAR = ("anaf_company", "vies")
+_DATE_KEYS = (
+    "registration_date",
+    "vat_since",
+    "inactive_since",
+    "reactivated_on",
+    "deregistered_on",
+    "searched_from",
+    "case_date",
+)
 
 
 class Page(NamedTuple):
@@ -24,17 +35,27 @@ class Page(NamedTuple):
 
 def number_of(source: str) -> str:
     """Whether the name of the source is singular or plural, which decides the words about it in Romanian."""
-    return "one" if source == "anaf_company" else "many"
+    return "one" if source in _SINGULAR else "many"
+
+
+def _name(source: str, lang: Lang) -> str:
+    name = TEXTS[lang][f"source.{source}"]
+    return f"{name[0].upper()}{name[1:]}"
 
 
 def status_text(source: str, status: str, lang: Lang) -> tuple[str, str]:
     """The name of a source and how well it was checked."""
-    name = TEXTS[lang][f"source.{source}"]
-    return f"{name[0].upper()}{name[1:]}", TEXTS[lang][f"status.{number_of(source)}.{status}"]
+    return _name(source, lang), TEXTS[lang][f"status.{number_of(source)}.{status}"]
 
 
 def source_line(source: str, status: str, lang: Lang) -> str:
     return ": ".join(status_text(source, status, lang))
+
+
+def not_in_report(report: Report, lang: Lang, sources: Sequence[str] = SOURCES) -> list[tuple[str, str]]:
+    """The name of each of `sources` that was added after this report was made, and that it is not in it."""
+    lacking = [source for source in sources if report.result(source) is None]
+    return [(_name(source, lang), TEXTS[lang]["details.not_in_report"]) for source in lacking]
 
 
 def status_of(result: SourceResult) -> str:
@@ -48,6 +69,18 @@ def has_gaps(results: Sequence[SourceResult]) -> bool:
 
 def no_flags(report: Report, lang: Lang) -> str:
     return TEXTS[lang]["report.no_flags.gaps" if has_gaps(report.results) else "report.no_flags"]
+
+
+def value_text(fact: Fact, lang: Lang) -> str:
+    """The value of a fact in words. It may be text from a source."""
+    if isinstance(fact.value, bool):
+        return TEXTS[lang]["yes" if fact.value else "no"]
+    if fact.key in _DATE_KEYS:
+        try:
+            return format_date(date.fromisoformat(str(fact.value)), lang)
+        except ValueError:
+            pass
+    return str(fact.value)
 
 
 def pages(result: SourceResult) -> list[Page]:
@@ -104,4 +137,6 @@ def result_notes(report: Report, result: SourceResult, lang: Lang) -> list[str]:
     """What the reader must know about a source in this report."""
     if result.source == "registry":
         return old_registry(result.as_of, report.created_at.astimezone(BUCHAREST).date(), lang)
+    if any(fact.id == "vies.valid" and fact.value is False for fact in result.facts):
+        return [TEXTS[lang]["vies.invalid"]]
     return source_notes(result.source, lang)

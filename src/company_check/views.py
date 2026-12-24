@@ -19,6 +19,7 @@ from company_check.details import (
     figures_by_year,
     people_section,
     suing_section,
+    tax_section,
 )
 from company_check.messages import (
     MESSAGE_LIMIT,
@@ -38,6 +39,7 @@ from company_check.presentation import (
     BUCHAREST,
     Page,
     day,
+    not_in_report,
     pages,
     result_notes,
     source_line,
@@ -71,6 +73,8 @@ def view(report: Report, section: str, lang: Lang) -> list[str]:
         match section:
             case "finances":
                 body = _finances(results["anaf_financials"], lang)
+            case "tax":
+                body = _tax(report, lang)
             case "courts":
                 body = _courts(results["courts"], lang, most)
             case "suing":
@@ -376,6 +380,17 @@ def _finances(result: SourceResult, lang: Lang) -> list[str]:
     ]
 
 
+def _tax(report: Report, lang: Lang) -> list[str]:
+    section = tax_section(report, lang)
+    origin = [line for page in section.pages for line in _origin([page], lang)]
+    return [
+        heading("🏛", section.title),
+        *(safe(line.text, _ENTRY_LIMIT) for line in section.lines),
+        *(["", *section.notes] if section.notes else []),
+        *(["", *origin] if origin else []),
+    ]
+
+
 def _partial(result: SourceResult, lang: Lang) -> list[str]:
     return [f"⚠️ {TEXTS[lang]['chat.partial']}"] if result.partial else []
 
@@ -488,4 +503,6 @@ def _sources(report: Report, lang: Lang) -> list[str]:
         elif result.status != "failed" and (notes := result_notes(report, result, lang)):
             lines.append(" ".join(notes))
         lines += _origin(pages(result), lang, dated=result.source == "registry")
+    for name, text in not_in_report(report, lang):
+        lines += ["", f"<b>{name}:</b> {text}"]
     return lines

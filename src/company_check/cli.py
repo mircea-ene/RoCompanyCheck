@@ -20,6 +20,7 @@ from company_check.presentation import (
     dates,
     identifiers,
     no_flags,
+    not_in_report,
     old_registry,
     pages,
     result_notes,
@@ -109,6 +110,7 @@ def _report_text(report: Report, lang: Lang, details: bool) -> str:
         "",
         texts["report.sources"],
         *(line for result in report.results for line in _source_lines(report, result, lang)),
+        *(f"- {name}: {text}" for name, text in not_in_report(report, lang)),
         "",
         texts["report.disclaimer"],
     ]

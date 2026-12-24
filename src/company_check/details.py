@@ -3,13 +3,22 @@
 They hold names from the sources, so nothing here is for Claude or for a log.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal, NamedTuple
 
 from company_check.models import CourtOverview, Report, SourceResult
-from company_check.presentation import Page, pages, source_line, source_notes, status_of
+from company_check.presentation import (
+    Page,
+    not_in_report,
+    pages,
+    result_notes,
+    source_line,
+    source_notes,
+    status_of,
+    value_text,
+)
 from company_check.texts import TEXTS, Lang, fold, format_amount, format_date, localized
 
 # ANAF's list of companies with tax debts. A CAPTCHA protects it, so it can only be linked.
@@ -28,6 +37,19 @@ FIGURES = (
     "total_equity",
     "total_debt",
     "employees",
+)
+# What ANAF says of the company's taxes, in the order it is shown.
+_TAX_FACTS = (
+    "registration_status",
+    "vat_payer",
+    "vat_since",
+    "vat_cash",
+    "vat_split",
+    "e_invoice",
+    "inactive",
+    "inactive_since",
+    "reactivated_on",
+    "deregistered_on",
 )
 COURT_GROUPS = ("started", "against", "own_insolvency", "creditor", "criminal", "other")
 # How many of the suing parties, and of the creditors, the command line lists. The PDF lists all that the report has.
@@ -136,6 +158,27 @@ def _by_year(years: list[int], rows: list[tuple[str, list[str | None]]]) -> list
         Line(f"{label}: {', '.join(f'{text} ({year})' for year, text in zip(years, row, strict=True) if text)}")
         for label, row in rows
     ]
+
+
+def _fact_lines(result: SourceResult, keys: Sequence[str], lang: Lang) -> list[Line]:
+    """The facts of a source that the report has, or how the check of the source ended."""
+    if result.status != "ok":
+        return [Line(source_line(result.source, status_of(result), lang))]
+    facts = {fact.key: fact for fact in result.facts if fact.value is not None}
+    return [Line(f"{TEXTS[lang][f'fact.{key}']}: {value_text(facts[key], lang)}") for key in keys if key in facts]
+
+
+def tax_section(report: Report, lang: Lang) -> Section:
+    """The company's status at ANAF, and its VAT number in VIES."""
+    lines, notes, found = [], [], []
+    for source, keys in (("anaf_company", _TAX_FACTS), ("vies", ("valid",))):
+        lines += [Line(f"{name}: {text}") for name, text in not_in_report(report, lang, [source])]
+        if (result := report.result(source)) is None:
+            continue
+        lines += _fact_lines(result, keys, lang)
+        notes += result_notes(report, result, lang)
+        found += pages(result)
+    return Section(TEXTS[lang]["section.tax"], lines, notes, found)
 
 
 def _overview_lines(result: SourceResult, overview: CourtOverview, lang: Lang) -> list[Line]:
@@ -255,6 +298,8 @@ def sections(report: Report, lang: Lang) -> list[Section]:
     else:
         line = source_line(sheets.source, status_of(sheets), lang)
         found += [without(title, sheets, line) for title in ("details.balance", "details.ratios")]
+
+    found.append(tax_section(report, lang))
 
     cases = results["courts"]
     if cases.overview:

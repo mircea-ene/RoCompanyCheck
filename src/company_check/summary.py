@@ -9,7 +9,7 @@ from datetime import date
 from anthropic import AsyncAnthropicBedrock
 from pydantic import BaseModel
 
-from company_check.models import Fact, Flag, Sentence, SourceResult
+from company_check.models import SOURCES, Fact, Flag, Sentence, SourceResult
 from company_check.presentation import has_gaps
 from company_check.rules import facts_by_id
 from company_check.texts import TEXTS, VOCABULARY, Lang, Vocabulary, format_amount, format_date
@@ -20,7 +20,6 @@ _MAX_LENGTH = 300
 _MAX_SENTENCES = 4
 # In the order in which code writes about them.
 _FINANCIAL_KEYS = ("net_revenue", "net_profit", "net_loss", "total_equity", "total_debt", "employees")
-_SOURCES = ("anaf_company", "anaf_financials", "courts", "registry")
 _OPERATING = 1048
 _DEREGISTERED = 1084
 # The flags whose sentence gives the figures themselves.
@@ -369,8 +368,8 @@ def _other_statuses(facts: dict[str, Fact], flags: Sequence[Flag], lang: Lang) -
 def _source_gaps(results: Sequence[SourceResult], lang: Lang) -> list[Sentence]:
     """Name the sources that failed, gave no result, were checked only in part, or do not know the company."""
     checked = {result.source: result for result in results if result.status != "failed"}
-    failed = [source for source in _SOURCES if source not in checked]
-    partial = [source for source in _SOURCES if source in checked and checked[source].partial]
+    failed = [source for source in SOURCES if source not in checked]
+    partial = [source for source in SOURCES if source in checked and checked[source].partial]
     sentences = [
         _sentence(lang, key, sources=", ".join(TEXTS[lang][f"source.{source}"] for source in sources))
         for key, sources in (("summary.failed", failed), ("summary.partial", partial))

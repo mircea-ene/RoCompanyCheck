@@ -26,6 +26,7 @@ from facts import (
     registry,
     registry_of,
     represented,
+    vies,
 )
 from fakes import CUI, NOW, RISE, fake_bot, settings
 from pypdf import PdfReader
@@ -984,3 +985,52 @@ async def test_a_check_that_cannot_be_recorded_does_not_hold_up_the_others(work,
     assert work.told() == [1, 2]
     assert (await work.baseline(2)).created_at == NEXT_SLOT
     assert "OSError" in caplog.text and "secret" not in caplog.text
+
+
+# --- Sources that watches do not follow ---
+
+
+@pytest.mark.parametrize("before", [None, vies(), failed("vies")])
+@pytest.mark.parametrize("after", [vies(), vies(False), failed("vies"), vies().model_copy(update={"partial": True})])
+def test_a_source_that_is_not_watched_is_never_told_about(before, after):
+    old = make(healthy_results(**({"vies": before} if before else {})))
+    watched = Watched(old, begin(old, NOW.date()))
+    assert "vies" not in watched.memory.sources
+
+    # Longer than a watched source may be missing before that is told.
+    for days in range(1, 10):
+        now = NOW + timedelta(days=days)
+        changes, watched = follow(watched, make(healthy_results(vies=after), created_at=now), now.date())
+        assert changes == []
+
+    assert "vies" not in watched.memory.sources
+    assert watched.baseline.result("vies") is None
+
+
+def test_a_watch_whose_baseline_was_lost_starts_again_without_them():
+    lost = Watched(None, begin(make(), NOW.date()))
+
+    changes, watched = follow(lost, make(healthy_results(vies=failed("vies"))), NOW.date())
+
+    assert changes == [] and watched.baseline.result("vies") is None and "vies" not in watched.memory.sources
+
+
+def test_new_facts_of_the_tax_status_are_not_changes():
+    told = {"vat_since": "1994-07-01", "vat_cash": True, "vat_split": True, "e_invoice": True}
+
+    assert diff_reports(make(), make(healthy_results(anaf_company=company(**told)))) == []
+
+
+@pytest.mark.parametrize("answer", [vies(), failed("vies")])
+async def test_a_stored_watch_from_before_a_source_is_not_alerted(work, answer):
+    await work.add(1)
+    row = await work.deps.pool.fetchrow("SELECT baseline FROM watch")
+    stored = Report.model_validate_json(row["baseline"])
+    old = stored.model_copy(update={"results": [r for r in stored.results if r.source != "vies"]})
+    await work.deps.pool.execute("UPDATE watch SET baseline = $1", old.model_dump_json(exclude=watch.DETAILS))
+    work.sources.results["vies"] = answer
+
+    await work.run()
+
+    assert work.told() == []
+    assert (await work.baseline(1)).created_at == NEXT_SLOT

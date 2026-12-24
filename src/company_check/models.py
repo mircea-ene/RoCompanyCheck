@@ -5,6 +5,10 @@ from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
+# The sources that watches follow, and all that a report has, in its order. A stored report can lack the later ones.
+WATCHED_SOURCES = ("anaf_company", "anaf_financials", "courts", "registry")
+SOURCES = (*WATCHED_SOURCES, "vies")
+
 
 class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -161,6 +165,10 @@ class Report(_Frozen):
     created_at: datetime
     # Claude was asked for sentences and did not answer usably.
     summary_failed: bool = False
+
+    def result(self, source: str) -> SourceResult | None:
+        """What this source gave. None: the report is from before the source was added."""
+        return next((result for result in self.results if result.source == source), None)
 
 
 class Refusal(_Frozen):
