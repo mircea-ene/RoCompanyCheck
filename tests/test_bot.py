@@ -124,8 +124,10 @@ class Chat:
 
 
 @pytest.fixture
-def chat(deps, claude):
+def chat(deps, claude, monkeypatch):
     claude.answers = [[RISE] for _ in range(20)]
+    # The registry updates would leave the test database, and the machine.
+    monkeypatch.setattr(app, "update_forever", lambda deps: asyncio.Event().wait())
     return Chat(deps)
 
 

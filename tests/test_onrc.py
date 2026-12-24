@@ -97,6 +97,8 @@ class Portal:
         self.requested: list[str] = []
         self.searches: list[httpx.QueryParams] = []
         self.redirects: dict[str, str] = {}
+        # What data.gov.ro says that the sizes of its files are.
+        self.sizes: dict[str, int] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -108,7 +110,12 @@ class Portal:
         if url in self.redirects:
             return httpx.Response(302, headers={"Location": self.redirects[url]})
         content = self.files[name]
-        return httpx.Response(200, content=content if not isinstance(content, bytes) else in_pieces(content))
+        size = self.sizes.get(name)
+        return httpx.Response(
+            200,
+            headers={"Content-Range": f"bytes 0-{size - 1}/{size}"} if size else {},
+            content=content if not isinstance(content, bytes) else in_pieces(content),
+        )
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self), follow_redirects=True)
@@ -249,6 +256,18 @@ async def test_a_broken_download_keeps_the_previous_data(pool):
     portal.files["od_stare_firma.csv"] = broken()
 
     await assert_import_fails_and_keeps_the_data(pool, portal, httpx.ReadError)
+
+
+async def test_a_file_that_ends_too_early_fails_the_import(pool):
+    """Lines that are missing at the end look like a shorter file."""
+    portal = Portal(day="06.01.2027")
+    size = len(portal.files["od_firme.csv"])
+    portal.sizes["od_firme.csv"] = size
+    await run(pool, portal, today=date(2027, 1, 6))
+    portal.files["od_firme.csv"] = portal.files["od_firme.csv"][: size - 5]
+
+    with pytest.raises(httpx.RemoteProtocolError, match="od_firme.csv"):
+        await run(pool, portal, today=date(2027, 1, 6), force=True)
 
 
 @pytest.mark.parametrize(

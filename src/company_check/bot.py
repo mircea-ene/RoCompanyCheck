@@ -48,6 +48,7 @@ from company_check.pdf import render_pdf
 from company_check.presentation import BUCHAREST, source_line
 from company_check.report import build_report, load_latest
 from company_check.texts import TEXTS, Lang, printable
+from company_check.updates import update_forever
 from company_check.watch import DETAILS, watch_forever
 
 # A public company, offered on /start for a quick look.
@@ -587,7 +588,7 @@ async def register_commands(bot: Bot) -> None:
 
 
 async def serve(deps: Deps, bot: Bot) -> None:
-    """Answer updates and watch companies until SIGINT or SIGTERM.
+    """Answer updates, watch companies and keep the registry data new until SIGINT or SIGTERM.
 
     Updates that arrived while the bot was not running are handled too. A check still running at the end is
     cancelled, and its user is told to ask again.
@@ -599,12 +600,12 @@ async def serve(deps: Deps, bot: Bot) -> None:
     if not deps.settings.allowed_user_ids:
         logger.warning("ALLOWED_USER_IDS is empty: nobody can use the bot")
 
-    async def watch_once_polling() -> None:
+    async def work_once_polling() -> None:
         # A second process with the same token gives up before this, and so checks nothing and sends no alerts.
         await conflicts.polled.wait()
-        await watch_forever(bot, deps)
+        await asyncio.gather(watch_forever(bot, deps), update_forever(deps))
 
-    scheduler = asyncio.create_task(watch_once_polling())
+    scheduler = asyncio.create_task(work_once_polling())
     try:
         await dispatcher.start_polling(bot, tasks_shutdown_timeout=_SHUTDOWN_SECONDS, close_bot_session=False)
     finally:

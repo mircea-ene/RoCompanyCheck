@@ -29,11 +29,11 @@ async def request(
             response.raise_for_status()
             return response.content
         except (httpx.TransportError, httpx.HTTPStatusError) as error:
-            if attempt == _ATTEMPTS or not _may_be_temporary(error) or (give_up and give_up(error)):
+            if attempt == _ATTEMPTS or not may_be_temporary(error) or (give_up and give_up(error)):
                 raise
 
 
-def _may_be_temporary(error: httpx.HTTPError) -> bool:
+def may_be_temporary(error: httpx.HTTPError) -> bool:
     if isinstance(error, httpx.HTTPStatusError):
         return error.response.status_code == 429 or error.response.status_code >= 500
     return True

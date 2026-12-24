@@ -64,6 +64,10 @@ CREATE TABLE IF NOT EXISTS onrc_status_name (code integer NOT NULL, name text NO
 CREATE TABLE IF NOT EXISTS onrc_import (
     file_date date NOT NULL, dataset_url text NOT NULL, imported_at timestamptz NOT NULL
 );
+-- One row: when the bot last looked for a new registry file, which attempt of that day it was, and when it looks next.
+CREATE TABLE IF NOT EXISTS onrc_look (
+    id integer PRIMARY KEY, looked_at timestamptz NOT NULL, attempt integer NOT NULL, next_at timestamptz NOT NULL
+);
 -- The last report on each company, in each language.
 CREATE TABLE IF NOT EXISTS report_cache (
     cui bigint NOT NULL, lang text NOT NULL, report jsonb NOT NULL, created_at timestamptz NOT NULL,
@@ -156,6 +160,23 @@ async def count_check(pool: asyncpg.Pool, day: date, limit: int) -> bool:
         limit,
     )
     return used is not None
+
+
+async def fetch_look(pool: asyncpg.Pool) -> asyncpg.Record | None:
+    return await pool.fetchrow("SELECT looked_at, attempt, next_at FROM onrc_look")
+
+
+async def save_look(pool: asyncpg.Pool, looked_at: datetime, attempt: int, next_at: datetime) -> None:
+    await pool.execute(
+        """
+        INSERT INTO onrc_look VALUES (1, $1, $2, $3)
+        ON CONFLICT (id) DO UPDATE SET looked_at = excluded.looked_at, attempt = excluded.attempt,
+            next_at = excluded.next_at
+        """,
+        looked_at,
+        attempt,
+        next_at,
+    )
 
 
 async def fetch_lang(pool: asyncpg.Pool, user_id: int) -> str | None:

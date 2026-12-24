@@ -14,7 +14,7 @@ from company_check.config import Settings
 
 _TEST_DATABASE = "company_check_test"
 _TABLES = (
-    "onrc_company, onrc_name, onrc_representative, onrc_status_name, onrc_import, "
+    "onrc_company, onrc_name, onrc_representative, onrc_status_name, onrc_import, onrc_look, "
     "report_cache, daily_checks, watch, user_lang"
 )
 # The query options of TEST_DATABASE_URL that are understood, and the asyncpg arguments they set.

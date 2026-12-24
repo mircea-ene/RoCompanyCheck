@@ -71,6 +71,10 @@ class ImportFailedError(Exception):
     """The registry could not be imported. The message is safe to log."""
 
 
+class ImportRunningError(ImportFailedError):
+    """There is another import, in this process or another."""
+
+
 class _Resource(BaseModel):
     name: str
     url: str
@@ -157,11 +161,16 @@ async def _download(client: httpx.AsyncClient, url: str) -> AsyncIterator[httpx.
 async def _lines(client: httpx.AsyncClient, url: str) -> AsyncIterator[bytes]:
     """Yield the lines of a file as it downloads. Only "\\n" ends a line: names may hold other break characters."""
     async with _download(client, url) as response:
-        rest = b""
+        rest, received = b"", 0
         async for chunk in response.aiter_bytes():
+            received += len(chunk)
             *lines, rest = (rest + chunk).split(b"\n")
             for line in lines:
                 yield line.rstrip(b"\r")
+        # A server that fails can end a file early as if it were complete. data.gov.ro gives the size only here.
+        size = response.headers.get("content-range", "").rpartition("/")[2]
+        if size.isdecimal() and received < int(size):
+            raise httpx.RemoteProtocolError(f"{url.rpartition('/')[2]}: {received} bytes of {size}")
         if rest:
             yield rest.rstrip(b"\r")
 
@@ -424,7 +433,7 @@ async def import_latest(
     today = today or datetime.now(ZoneInfo("Europe/Bucharest")).date()
     async with pool.acquire() as connection, connection.transaction():
         if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", _IMPORT_LOCK):
-            raise ImportFailedError("another registry import is running")
+            raise ImportRunningError("another registry import is running")
 
         file_date, firms = await _find_dataset(client, _FIRMS_QUERY, _FIRMS_TITLE, today)
         imported = await connection.fetchval("SELECT file_date FROM onrc_import")
