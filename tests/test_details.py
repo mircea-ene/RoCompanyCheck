@@ -259,7 +259,7 @@ def test_long_names_fit_in_a_message_and_in_the_pdf(caplog):
     people = [Representative(f"{n}" + "PERSOANA " * 18, "administrator") for n in range(10)]
     report = make(cases=detailed_courts(suing=parties), people=represented(people=people))
     parts = messages.split(messages.details(report, "ro"))
-    assert all(len(part) < 4096 * 2 for part in parts)
+    assert len(parts) > 1 and all(messages._visible_length(part) <= 4096 for part in parts)
     text = pdf_text(report, "ro")
     assert text.count("W" * 5) and all(f"{n:03}WWW" in text for n in range(100))
     assert "PERSOANA" not in caplog.text and "WWW" not in caplog.text
