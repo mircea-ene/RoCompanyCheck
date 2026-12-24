@@ -9,13 +9,14 @@ import httpx
 from company_check.bot import run_bot
 from company_check.config import Settings
 from company_check.cui import InvalidCui, parse_cui
-from company_check.db import create_pool, init_schema
+from company_check.db import SchemaError, create_pool, init_schema
+from company_check.find import InvalidName, find_companies
 from company_check.graph import Progress, mermaid_document, open_deps
 from company_check.models import Report, SourceResult
 from company_check.presentation import dates, identifiers, pages, source_line, status_of
 from company_check.report import build_report
 from company_check.sources.onrc import ImportFailedError, import_latest
-from company_check.texts import TEXTS, Lang, printable
+from company_check.texts import TEXTS, Lang, format_date, printable
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,31 @@ async def _import_onrc(force: bool) -> None:
             await import_latest(pool, client, force=force)
     finally:
         await pool.close()
+
+
+async def _find(name: str, lang: Lang) -> bool:
+    """Print the companies with this name or a similar one. Return whether there are any."""
+    texts = TEXTS[lang]
+    pool = await create_pool(Settings())
+    try:
+        await init_schema(pool)
+        found = await find_companies(pool, name)
+    finally:
+        await pool.close()
+    if found is None:
+        print(texts["find.not_imported"])
+        return False
+    file_date = format_date(found.file_date, lang)
+    if not found.matches:
+        print(texts["find.none"].format(date=file_date))
+        return False
+    for match in found.matches:
+        struck_off = texts["find.struck_off"] if match.struck_off else ""
+        print(printable(", ".join(filter(None, [match.name, f"CUI {match.cui}", match.reg_no, struck_off]))))
+    if found.more:
+        print(texts["find.more"])
+    print(texts["find.source"].format(date=file_date))
+    return True
 
 
 def _source_lines(result: SourceResult, lang: Lang) -> list[str]:
@@ -88,6 +114,9 @@ def main(argv: list[str] | None = None) -> None:
     check.add_argument("cui", help="the company's CUI, with or without RO")
     check.add_argument("--lang", choices=("ro", "en"), default="en")
     check.add_argument("--force", action="store_true", help="check again even if a recent report is stored")
+    find = commands.add_parser("find", help="find companies by name in the imported trade registry")
+    find.add_argument("name", nargs="+", help="the company's name, or a part of it")
+    find.add_argument("--lang", choices=("ro", "en"), default="en")
     commands.add_parser("bot", help="run the Telegram bot until Ctrl+C")
     commands.add_parser("graph", help="print the workflow diagram, the content of docs/graph.md")
     args = parser.parse_args(argv)
@@ -98,7 +127,7 @@ def main(argv: list[str] | None = None) -> None:
         print(mermaid_document(), end="")
         return
 
-    level = logging.WARNING if args.command == "check" else logging.INFO
+    level = logging.WARNING if args.command in ("check", "find") else logging.INFO
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # It reports every request at INFO, which drowns the bot's own lines.
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -111,12 +140,17 @@ def main(argv: list[str] | None = None) -> None:
             print(TEXTS[args.lang][f"cui.{error.reason}"])
             raise SystemExit(2) from None
         action, run = "check", _check(cui, args.lang, args.force)
+    elif args.command == "find":
+        action, run = "find", _find(" ".join(args.name), args.lang)
     else:
         action, run = "import", _import_onrc(args.force)
     try:
         succeeded = asyncio.run(run)
-    except ImportFailedError as error:
-        logger.error("import failed: %s", error)
+    except InvalidName:
+        print(TEXTS[args.lang]["find.length"])
+        raise SystemExit(2) from None
+    except (ImportFailedError, SchemaError) as error:
+        logger.error("%s failed: %s", action, error)
         raise SystemExit(1) from None
     except Exception as error:
         # Only the kind of error: its message could hold connection details or data.

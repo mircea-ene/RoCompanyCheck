@@ -10,6 +10,8 @@ import pytest
 from facts import company, registry
 
 from company_check import cli
+from company_check.db import SchemaError
+from company_check.find import Found, InvalidName, Match
 from company_check.graph import Progress, mermaid_document
 from company_check.models import Company, Flag, Refusal, Report, Sentence, SourceResult
 from company_check.sources import onrc
@@ -71,6 +73,98 @@ def test_import_onrc_failure_exits_non_zero_without_leaking(fakes, caplog, error
     assert logged in caplog.text
     assert "hunter2" not in caplog.text
     assert fakes["pool"].closed
+
+
+def test_the_reason_the_tables_cannot_be_created_is_shown(fakes, monkeypatch, caplog):
+    async def init_schema(pool):
+        raise SchemaError("the extension pg_trgm could not be added")
+
+    monkeypatch.setattr(cli, "init_schema", init_schema)
+
+    assert exit_code(["import-onrc"]) == 1
+
+    assert "the extension pg_trgm could not be added" in caplog.text
+
+
+async def test_an_import_error_that_quotes_a_representative_is_not_logged(
+    pool, database_arguments, monkeypatch, caplog
+):
+    async def create_pool(settings):
+        return await asyncpg.create_pool(**database_arguments, min_size=1, max_size=2)
+
+    async def import_latest(pool, client, force=False):
+        await pool.execute("INSERT INTO onrc_representative VALUES (1, 'PERSOANA SECRETA', NULL)")
+
+    monkeypatch.setattr(cli, "Settings", lambda: None)
+    monkeypatch.setattr(cli, "create_pool", create_pool)
+    monkeypatch.setattr(cli, "import_latest", import_latest)
+    caplog.set_level(logging.DEBUG)
+
+    assert await asyncio.to_thread(exit_code, ["import-onrc"]) == 1
+
+    assert "NotNullViolationError" in caplog.text and "SECRETA" not in caplog.text
+
+
+# --- find ---
+
+FOUND = Found(
+    date(2026, 12, 3),
+    [
+        Match(14399840, "ZARVON\x1b SRL", "J40/1/1997", struck_off=False, same=True),
+        Match(1590082, "ZARVON TRANS SRL", "J40/2/1997", struck_off=True, same=False),
+    ],
+    more=True,
+)
+
+
+@pytest.fixture
+def find(fakes, monkeypatch):
+    fakes["found"] = FOUND
+
+    async def find_companies(pool, text):
+        fakes["text"] = text
+        if isinstance(fakes["found"], Exception):
+            raise fakes["found"]
+        return fakes["found"]
+
+    monkeypatch.setattr(cli, "find_companies", find_companies)
+    return fakes
+
+
+def test_find_lists_the_companies(find, capsys):
+    cli.main(["find", "zarvon", "srl"])
+
+    assert find["text"] == "zarvon srl"
+    assert find["schema"] and find["pool"].closed
+    out = capsys.readouterr().out
+    assert "ZARVON  SRL, CUI 14399840, J40/1/1997\n" in out
+    assert "ZARVON TRANS SRL, CUI 1590082, J40/2/1997, struck off\n" in out
+    assert cli.TEXTS["en"]["find.more"] in out
+    assert "3 December 2026" in out and "CC BY 4.0" in out
+
+
+@pytest.mark.parametrize(
+    ("found", "key", "code"),
+    [
+        (Found(date(2026, 12, 3), [], False), "find.none", 1),
+        (None, "find.not_imported", 1),
+        (InvalidName(), "find.length", 2),
+    ],
+)
+def test_find_explains_why_there_is_nothing(find, capsys, found, key, code):
+    find["found"] = found
+
+    assert exit_code(["find", "zarvon", "--lang", "ro"]) == code
+
+    assert cli.TEXTS["ro"][key].format(date="03.12.2026") in capsys.readouterr().out
+
+
+def test_find_failure_does_not_leak(find, caplog):
+    find["found"] = OSError("zarvon hunter2")
+
+    assert exit_code(["find", "zarvon"]) == 1
+
+    assert "find failed: OSError" in caplog.text and "hunter2" not in caplog.text
 
 
 def test_without_a_command_prints_help(capsys):

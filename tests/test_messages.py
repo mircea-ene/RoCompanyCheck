@@ -1,6 +1,6 @@
 import html
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 from aiogram.exceptions import TelegramRetryAfter
@@ -9,6 +9,7 @@ from facts import HEALTHY_YEAR, TODAY, company, courts, financials, own_case, re
 from fakes import CUI
 
 from company_check import messages
+from company_check.find import Found, Match
 from company_check.models import Company, Report, SourceResult
 from company_check.rules import evaluate
 from company_check.summary import template_summary
@@ -199,3 +200,27 @@ def test_a_court_is_named_as_people_write_it():
     change = Change("new_case", ("1/1/2026", "JudecatoriaSECTORUL1BUCURESTI", "Civil", "2026-12-01"))
 
     assert "Judecătoria Sectorul 1 București" in shown(messages.change_lines(make(), [change], "en"))
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_found_companies_with_hostile_names(lang):
+    name = "\x1b\u202e" + HOSTILE + "X" * 200
+    matches = [Match(CUI, name, "J2000000001401", struck_off, same=False) for struck_off in (False, True)]
+    found = Found(date(2026, 12, 3), matches, more=True)
+
+    lines = messages.found_lines(found, lang)
+
+    outside = outside_code(lines)
+    assert "evil" not in outside and "someone" not in outside and "2000000001401" not in outside
+    assert "<a" not in "\n".join(lines) and "\x1b" not in "\n".join(lines) and "\u202e" not in "\n".join(lines)
+    assert TEXTS[lang]["find.struck_off"] in lines[-3] and TEXTS[lang]["find.struck_off"] not in lines[-4]
+    for (button,), match in zip(messages.found_keyboard(found, lang).inline_keyboard, matches, strict=True):
+        assert messages.parse_callback(button.callback_data) == ("check", CUI, lang, 0)
+        assert len(button.text) <= 100 and "\x1b" not in button.text and "\u202e" not in button.text
+        assert str(CUI) in button.text and match.reg_no in button.text
+
+
+def test_ten_long_names_fit_in_one_message():
+    matches = [Match(CUI, "Ș" * 200, "J2000000001401", True, same=False)] * 10
+
+    assert len(messages.split(messages.found_lines(Found(date(2026, 12, 3), matches, more=True), "ro"))) == 1

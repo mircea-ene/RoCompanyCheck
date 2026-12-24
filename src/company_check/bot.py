@@ -37,6 +37,7 @@ from aiogram.types import (
 
 from company_check import db, messages
 from company_check.cui import InvalidCui, parse_cui
+from company_check.find import InvalidName, find_companies
 from company_check.graph import Deps, Progress, open_deps
 from company_check.models import Report
 from company_check.pdf import render_pdf
@@ -51,7 +52,6 @@ _COMMANDS = ("start", "check", "watches")
 # A plain message that is meant as a CUI, even if a mistyped one.
 _LOOKS_LIKE_CUI = re.compile(r"\s*(RO)?[\s0-9]*[0-9][\s0-9]*", re.IGNORECASE)
 _WATCHES_PER_MESSAGE = 50
-_NAME_ON_BUTTON = 40
 # How long running checks may take to finish on shutdown before they are cancelled.
 _SHUTDOWN_SECONDS = 1
 
@@ -218,13 +218,37 @@ class _Handlers:
         if not command.args:
             await messages.send(bot, message.chat.id, [TEXTS[lang]["bot.check_usage"]])
             return
-        await self.check_text(bot, message.chat.id, command.args, lang)
+        await self.check_or_find(bot, message.chat.id, command.args, lang)
 
     async def text(self, message: Message, bot: Bot, lang: Lang) -> None:
-        if message.text and _LOOKS_LIKE_CUI.fullmatch(message.text):
-            await self.check_text(bot, message.chat.id, message.text, lang)
+        # A command that reaches this is an unknown one.
+        if message.text and not message.text.startswith("/"):
+            await self.check_or_find(bot, message.chat.id, message.text, lang)
         else:
             await messages.send(bot, message.chat.id, [TEXTS[lang]["bot.hint"]])
+
+    async def check_or_find(self, bot: Bot, user_id: int, text: str, lang: Lang) -> None:
+        if _LOOKS_LIKE_CUI.fullmatch(text):
+            await self.check_text(bot, user_id, text, lang)
+        else:
+            await self.find(bot, user_id, text, lang)
+
+    async def find(self, bot: Bot, user_id: int, name: str, lang: Lang) -> None:
+        """Check the only company with this name, or let the user choose among similar ones."""
+        try:
+            found = await find_companies(self.deps.pool, name)
+        except InvalidName:
+            await messages.send(bot, user_id, [TEXTS[lang]["find.length"]])
+            return
+        except Exception as error:
+            await self._failed(bot, user_id, lang, error)
+            return
+        if found is None:
+            await messages.send(bot, user_id, [TEXTS[lang]["find.not_imported"]])
+        elif len(found.matches) == 1 and found.matches[0].same:
+            await self.check(bot, user_id, found.matches[0].cui, lang)
+        else:
+            await messages.send(bot, user_id, messages.found_lines(found, lang), messages.found_keyboard(found, lang))
 
     async def check_text(self, bot: Bot, user_id: int, text: str, lang: Lang) -> None:
         try:
@@ -291,7 +315,7 @@ class _Handlers:
         buttons = []
         for row in rows:
             try:
-                name = printable(Report.model_validate_json(row["baseline"]).company.name)[:_NAME_ON_BUTTON]
+                name = printable(Report.model_validate_json(row["baseline"]).company.name)[: messages.NAME_ON_BUTTON]
             except ValueError:
                 name = "CUI"
             buttons.append([messages.button(f"✖ {name} · {row['cui']}", "remove", row["cui"], lang)])

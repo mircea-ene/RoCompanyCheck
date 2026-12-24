@@ -131,11 +131,11 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "case.role": "Role",
         "case.own": "Insolvency case with the company as debtor",
         "case.other": "Insolvency case, the company is not shown as the debtor",
-        "bot.start": "Send me the CUI of a Romanian company, and I show what public data says about it: "
-        "ANAF, balance sheets, court cases and the trade registry. Commands: /check CUI, /watches.",
+        "bot.start": "Send me the CUI or the name of a Romanian company, and I show what public data says about it: "
+        "ANAF, balance sheets, court cases and the trade registry. Commands: /check CUI or name, /watches.",
         "bot.refused": "Private bot. Your Telegram ID: {id}. Send it to the owner to get access.",
-        "bot.check_usage": "Write the CUI after the command, for example: /check 14399840",
-        "bot.hint": "Send a CUI, or use /check CUI, /watches or /start.",
+        "bot.check_usage": "Write the CUI or the name after the command, for example: /check 14399840",
+        "bot.hint": "Send a CUI or a company name, or use /check, /watches or /start.",
         "bot.checking": "Checking CUI {cui}… Very large companies can take up to two minutes.",
         "bot.busy": "A check of yours is still running. Ask again when it is done.",
         "bot.failed": "The check failed. Try again later.",
@@ -149,8 +149,19 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "bot.watches": "Watched companies. Tap one to stop watching it.",
         "bot.no_watches": "You are not watching any company.",
         "bot.stopped_watching": "No longer watching.",
+        "find.length": "To find a company by name, write at least 3 letters or digits of it, besides the legal form, "
+        "and at most 200 characters.",
+        "find.not_imported": "Companies cannot be found by name yet: the trade registry file must be imported again. "
+        "Checks by CUI work.",
+        "find.none": "No company with a name like this in the trade registry file of {date}. Very new companies and "
+        "sole traders are not in it. If you know the company's CUI, send it and I check it.",
+        "find.one": "One company with a similar name. Tap it to check it.",
+        "find.choose": "Several companies have this name or a similar one. Tap the one to check.",
+        "find.more": "There are more than these 10. If yours is missing, write a longer name or send the CUI.",
+        "find.struck_off": "struck off",
+        "find.source": "Source: ONRC, the trade registry, CC BY 4.0, data of {date}.",
         "command.start": "What the bot does",
-        "command.check": "Check a company by its CUI",
+        "command.check": "Check a company by its CUI or name",
         "command.watches": "Companies you watch",
         "button.sample": "Try a sample company",
         "button.language": "English",
@@ -321,11 +332,11 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "case.role": "Calitatea",
         "case.own": "Dosar de insolvență cu compania ca debitor",
         "case.other": "Dosar de insolvență, compania nu apare ca debitor",
-        "bot.start": "Trimiteți CUI-ul unei companii din România și vă arăt ce spun datele publice despre ea: "
-        "ANAF, bilanțurile, dosarele din instanțe și registrul comerțului. Comenzi: /check CUI, /watches.",
+        "bot.start": "Trimiteți CUI-ul sau numele unei companii din România și vă arăt ce spun datele publice despre "
+        "ea: ANAF, bilanțurile, dosarele din instanțe și registrul comerțului. Comenzi: /check CUI sau nume, /watches.",
         "bot.refused": "Bot privat. ID-ul dumneavoastră Telegram: {id}. Trimiteți-l proprietarului pentru acces.",
-        "bot.check_usage": "Scrieți CUI-ul după comandă, de exemplu: /check 14399840",
-        "bot.hint": "Trimiteți un CUI sau folosiți /check CUI, /watches sau /start.",
+        "bot.check_usage": "Scrieți CUI-ul sau numele după comandă, de exemplu: /check 14399840",
+        "bot.hint": "Trimiteți un CUI sau numele unei companii ori folosiți /check, /watches sau /start.",
         "bot.checking": "Verific CUI {cui}… La companiile foarte mari poate dura până la două minute.",
         "bot.busy": "O verificare a dumneavoastră este încă în curs. Cereți din nou după ce se termină.",
         "bot.failed": "Verificarea a eșuat. Încercați mai târziu.",
@@ -339,8 +350,21 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "bot.watches": "Companii urmărite. Apăsați pe una ca să nu o mai urmăriți.",
         "bot.no_watches": "Nu urmăriți nicio companie.",
         "bot.stopped_watching": "Nu mai este urmărită.",
+        "find.length": "Ca să găsesc o companie după nume, scrieți cel puțin 3 litere sau cifre din el, în afară de "
+        "forma juridică, și cel mult 200 de caractere.",
+        "find.not_imported": "Companiile nu pot fi găsite încă după nume: fișierul registrului comerțului trebuie "
+        "importat din nou. Verificările după CUI funcționează.",
+        "find.none": "Nicio companie cu un astfel de nume în fișierul registrului comerțului din {date}. Companiile "
+        "foarte noi și persoanele fizice autorizate nu apar în el. Dacă știți CUI-ul companiei, "
+        "trimiteți-l și o verific.",
+        "find.one": "O companie cu un nume similar. Apăsați pe ea ca să o verific.",
+        "find.choose": "Mai multe companii au acest nume sau unul similar. Apăsați pe cea de verificat.",
+        "find.more": "Sunt mai multe decât acestea 10. Dacă a dumneavoastră lipsește, scrieți un nume mai lung sau "
+        "trimiteți CUI-ul.",
+        "find.struck_off": "radiată",
+        "find.source": "Sursa: ONRC, registrul comerțului, CC BY 4.0, date din {date}.",
         "command.start": "Ce face botul",
-        "command.check": "Verifică o companie după CUI",
+        "command.check": "Verifică o companie după CUI sau nume",
         "command.watches": "Companiile urmărite",
         "button.sample": "Încercați o companie exemplu",
         "button.language": "Română",

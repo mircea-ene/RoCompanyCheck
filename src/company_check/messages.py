@@ -18,6 +18,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 
 from company_check.court_names import court_name
 from company_check.cui import InvalidCui, parse_cui
+from company_check.find import Found
 from company_check.models import Report
 from company_check.presentation import dates, day, pages, source_line, source_notes, status_of
 from company_check.texts import TEXTS, Lang, format_date, printable
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
 _MESSAGE_LIMIT = 4000
 # The most of one text from a source on a line, so that the line always fits in a message.
 _TEXT_LIMIT = 1800
+# The most of a name on a button.
+NAME_ON_BUTTON = 40
 _WORD_JOINER = "\u2060"
 # Seven or more digits, however grouped: what a phone or card number looks like.
 _NUMBER = re.compile(r"\+?\d(?:[ ().\-]?\d){6,}")
@@ -163,6 +166,28 @@ def notice_lines(name: str, cui: int, changes: Sequence["Change"], lang: Lang) -
     return [code(name), f"CUI {code(cui)}", *lines, "", TEXTS[lang]["report.disclaimer"]]
 
 
+def found_lines(found: Found, lang: Lang) -> list[str]:
+    """What a search by name found."""
+    texts = TEXTS[lang]
+    file_date = format_date(found.file_date, lang)
+    if not found.matches:
+        return [texts["find.none"].format(date=file_date)]
+    companies = []
+    for number, match in enumerate(found.matches, 1):
+        parts = [code(match.name), f"CUI {code(match.cui)}", safe(match.reg_no)]
+        if match.struck_off:
+            parts.append(texts["find.struck_off"])
+        companies.append(f"{number}. {' · '.join(parts)}")
+    return [
+        texts["find.one" if len(companies) == 1 else "find.choose"],
+        *([texts["find.more"]] if found.more else []),
+        "",
+        *companies,
+        "",
+        texts["find.source"].format(date=file_date),
+    ]
+
+
 def _visible_length(line: str) -> int:
     return len(html.unescape(re.sub(r"<[^>]*>", "", line)).encode("utf-16-le")) // 2
 
@@ -233,6 +258,18 @@ def report_keyboard(cui: int, lang: Lang, watched: bool, stamp: int) -> InlineKe
             [button(texts[f"button.{watch}"], watch, cui, lang, stamp)],
         ]
     )
+
+
+def found_keyboard(found: Found, lang: Lang) -> InlineKeyboardMarkup | None:
+    """A button for each company found, which starts its check."""
+    rows = []
+    for match in found.matches:
+        parts = [printable(match.name)[:NAME_ON_BUTTON], str(match.cui), printable(match.reg_no)]
+        # First, because a phone cuts the end of a long button.
+        if match.struck_off:
+            parts.insert(0, TEXTS[lang]["find.struck_off"])
+        rows.append([button(" · ".join(parts), "check", match.cui, lang)])
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
 # --- Sending ---

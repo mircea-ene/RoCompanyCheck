@@ -5,6 +5,7 @@ from datetime import date
 import httpx
 import pytest
 
+from company_check.find import find_companies
 from company_check.sources import onrc
 
 FIRMS_TITLE = "Firme înregistrate la Registrul Comerțului până la data de "
@@ -570,6 +571,18 @@ async def test_the_name_indexes_survive_an_import(pool):
     assert await pool.fetch(query) == before
     assert len(before) == 2
     assert await pool.fetchval("SELECT to_regclass('onrc_name_new')") is None
+
+
+async def test_a_search_works_on_the_same_connections_after_an_import(pool):
+    await run(pool, Portal())
+    found = await find_companies(pool, "beta")
+    assert [(match.cui, match.name, match.reg_no) for match in found.matches] == [(337, MANY_NAMES, "J40/3/2000")]
+
+    renamed = [line.replace(MANY_NAMES, "GAMMA SRL") for line in FIRMS]
+    await run(pool, Portal(firms=renamed), force=True)
+
+    assert (await find_companies(pool, "beta")).matches == []
+    assert [match.cui for match in (await find_companies(pool, "gamma")).matches] == [337]
 
 
 async def test_names_can_be_read_while_an_import_runs(pool):

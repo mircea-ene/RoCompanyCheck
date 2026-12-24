@@ -31,9 +31,12 @@ from fakes import CUI, RISE, fake_bot, settings
 from company_check import bot as app
 from company_check import db, messages
 from company_check.models import SourceResult
+from company_check.names import search_name
 from company_check.texts import TEXTS
 
 USER, OTHER, STRANGER = 111, 222, 999
+# Eleven numbers with a right check digit.
+CUIS = [19, 27, 35, 43, 51, 60, 78, 86, 94, 108, 116]
 _ids = count(1)
 
 
@@ -227,6 +230,7 @@ async def test_other_updates_reach_no_handler(chat):
 async def test_logs_hold_no_message_text_or_names(chat, caplog):
     caplog.set_level(logging.INFO)
 
+    await chat.say("/secret words")
     await chat.say("secret words")
     await chat.say(f"/check {CUI}")
 
@@ -297,10 +301,12 @@ async def test_a_recent_report_is_shown_at_once(chat, sources):
     [
         ("14399841", "cui.check_digit"),
         ("/check 14399841", "cui.check_digit"),
-        ("/check abc", "cui.format"),
         ("123456789012", "cui.format"),
+        ("/check 123 456 789 012", "cui.format"),
+        ("/check ab", "find.length"),
+        ("S.C. AB S.R.L.", "find.length"),
+        ("a" * 201, "find.length"),
         ("/check", "bot.check_usage"),
-        ("hello", "bot.hint"),
         ("/nothing", "bot.hint"),
     ],
 )
@@ -431,6 +437,122 @@ async def test_the_brief_arrives_when_its_edit_fails(chat, monkeypatch, error):
     assert [type(r) for r in briefs] == expected[error]
     assert waited == ([3] if error == "flood" else [])
     assert TEXTS["en"]["bot.failed"] not in chat.texts()
+
+
+async def test_a_message_without_text_gets_the_hint(chat):
+    update = message(USER, "x").model_dump(exclude_none=True, by_alias=True)
+    del update["message"]["text"]
+
+    await chat.feed(Update.model_validate(update))
+
+    assert chat.texts() == [TEXTS["en"]["bot.hint"]]
+
+
+# --- Finding a company by name ---
+
+
+async def add_company(chat, cui, name, struck_off=False):
+    pool = chat.deps.pool
+    await pool.execute("DELETE FROM onrc_import")
+    await pool.execute("INSERT INTO onrc_import VALUES ('2026-12-03', 'https://data.gov.ro/x', now())")
+    await pool.execute("INSERT INTO onrc_name VALUES ($1, $2, $3, $4)", cui, name, f" {search_name(name)} ", struck_off)
+    await pool.execute("INSERT INTO onrc_company VALUES ($1, $2, 1048)", cui, f"J40/{cui}/2000")
+
+
+@pytest.mark.parametrize("text", ["zarvon", "/check S.C. Zarvon S.R.L.", "ZÂRVON"])
+async def test_one_company_with_the_name_is_checked_at_once(chat, sources, text):
+    await add_company(chat, CUI, "ZARVON SRL")
+
+    await chat.say(text)
+
+    assert ("anaf_company", CUI) in sources.calls
+    assert "EXEMPLU SRL" in chat.texts()[-1]
+
+
+async def test_one_similar_company_is_confirmed_with_a_tap(chat, sources):
+    await add_company(chat, CUI, "ZARVON TRANS SRL")
+
+    await chat.say("zarvon")
+
+    (text,) = chat.texts()
+    assert TEXTS["en"]["find.one"] in text and "ZARVON TRANS SRL" in text and "3 December 2026" in text
+    assert "ONRC" in text and "CC BY 4.0" in text
+    assert chat.buttons() == [f"check:{CUI}:en"]
+    assert not sources.calls and await chat.stored() == 0
+
+    # Also after a restart.
+    chat.dispatcher = app.create_dispatcher(chat.deps)
+    await chat.tap(f"check:{CUI}:en")
+
+    assert "EXEMPLU SRL" in chat.texts()[-1]
+    assert await chat.deps.pool.fetchval("SELECT used FROM daily_checks") == 1
+
+
+async def test_two_companies_are_a_choice_even_if_one_has_the_very_name(chat, sources):
+    await add_company(chat, CUI, "ZARVON SRL")
+    await add_company(chat, 1590082, "ZARVON TRANS SRL", struck_off=True)
+
+    (reply,) = await chat.say("zarvon", language="ro")
+
+    assert TEXTS["ro"]["find.choose"] in reply.text and TEXTS["ro"]["find.more"] not in reply.text
+    labels = [row[0].text for row in reply.reply_markup.inline_keyboard]
+    assert labels == [
+        f"ZARVON SRL · {CUI} · J40/{CUI}/2000",
+        "radiată · ZARVON TRANS SRL · 1590082 · J40/1590082/2000",
+    ]
+    assert chat.buttons() == [f"check:{CUI}:ro", "check:1590082:ro"]
+    assert not sources.calls
+
+
+async def test_more_than_ten_companies(chat):
+    for index, cui in enumerate(CUIS):
+        await add_company(chat, cui, f"ZARVON {chr(65 + index) * 5} SRL")
+
+    await chat.say("zarvon")
+
+    assert TEXTS["en"]["find.more"] in chat.texts()[0]
+    assert len(chat.buttons()) == 10
+
+
+async def test_no_company_with_the_name(chat, sources):
+    await add_company(chat, CUI, "ZARVON SRL")
+
+    await chat.say("mobila de lemn")
+
+    (text,) = chat.texts()
+    assert TEXTS["en"]["find.none"].format(date="3 December 2026") in text
+    assert "sole traders" in text and "CUI" in text
+    assert not chat.buttons() and not sources.calls
+
+
+async def test_names_must_be_imported_first(chat, sources):
+    await chat.say("zarvon")
+
+    assert chat.texts() == [TEXTS["en"]["find.not_imported"]]
+    await chat.say(str(CUI))
+    assert "EXEMPLU SRL" in chat.texts()[-1]
+
+
+async def test_a_search_that_fails_says_so_and_logs_only_the_kind(chat, monkeypatch, caplog):
+    async def fail(pool, text):
+        raise OSError(f"about {text}")
+
+    monkeypatch.setattr(app, "find_companies", fail)
+
+    await chat.say("secret words")
+
+    assert chat.texts() == [TEXTS["en"]["bot.action_failed"]]
+    assert "OSError" in caplog.text and "secret words" not in caplog.text
+
+
+async def test_the_text_searched_for_is_not_logged(chat, caplog):
+    caplog.set_level(logging.DEBUG)
+    await add_company(chat, CUI, "ZARVON TRANS SRL")
+
+    await chat.say("zarvon")
+    await chat.say("secret words")
+
+    assert not re.search("zarvon|secret", caplog.text, re.IGNORECASE)
 
 
 # --- Buttons ---
