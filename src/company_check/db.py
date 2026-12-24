@@ -9,20 +9,46 @@ from company_check.config import Settings
 # Any fixed number: it keeps two processes from creating the tables at once.
 _SCHEMA_LOCK = 7_301_001
 
-_SCHEMA = """
--- Trade registry (ONRC): legal entities only, without names, addresses or people.
-CREATE TABLE IF NOT EXISTS onrc_company (cui bigint NOT NULL, reg_no text NOT NULL, status_code integer);
--- Create an index only after checking that it is missing, here and for later tables: CREATE INDEX IF NOT EXISTS
--- locks the table even when the index exists, so it would wait for a running import to finish.
+# What finds companies by name. An import builds them on a new table, which then takes the place of the old one.
+NAME_INDEXES = {
+    "onrc_name_search_idx": "btree (struck_off, search)",
+    "onrc_name_trgm_idx": "gin (search gin_trgm_ops)",
+}
+
+
+def _create_index(name: str, table: str, definition: str) -> str:
+    return f"""
 DO $$
 BEGIN
-    IF to_regclass('onrc_company_cui_idx') IS NULL THEN
-        CREATE INDEX onrc_company_cui_idx ON onrc_company (cui);
+    IF to_regclass('{name}') IS NULL THEN
+        CREATE INDEX {name} ON {table} USING {definition};
     END IF;
 END
 $$;
+"""
+
+
+_EXTENSION = "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+
+_SCHEMA = f"""
+-- Trade registry (ONRC): legal entities only, without addresses.
+CREATE TABLE IF NOT EXISTS onrc_company (cui bigint NOT NULL, reg_no text NOT NULL, status_code integer);
+-- Create an index only after checking that it is missing, here and for later tables: CREATE INDEX IF NOT EXISTS
+-- locks the table even when the index exists, so it would wait for a running import to finish.
+{_create_index("onrc_company_cui_idx", "onrc_company", "btree (cui)")}
+-- Each name of each company that can be checked. `search` is what names.search_name makes of it, with a space before
+-- and after. Compared byte by byte, so that an index on it can find what a name starts with.
+-- `struck_off`: the company is struck off, and not only one of its registrations.
+CREATE TABLE IF NOT EXISTS onrc_name (
+    cui bigint NOT NULL, name text NOT NULL, search text COLLATE "C" NOT NULL, struck_off boolean NOT NULL
+);
+{"".join(_create_index(name, "onrc_name", definition) for name, definition in NAME_INDEXES.items())}
+-- The legal representatives of the companies: names of people, never to be logged. No constraint may be added that
+-- can fail on a row, because Postgres quotes the row in the error.
+CREATE TABLE IF NOT EXISTS onrc_representative (cui bigint NOT NULL, name text NOT NULL, role text NOT NULL);
+{_create_index("onrc_representative_cui_idx", "onrc_representative", "btree (cui)")}
 CREATE TABLE IF NOT EXISTS onrc_status_name (code integer NOT NULL, name text NOT NULL);
--- One row: what is in the two tables above.
+-- One row: what is in the tables above. The names and representatives are empty after an import from before them.
 CREATE TABLE IF NOT EXISTS onrc_import (
     file_date date NOT NULL, dataset_url text NOT NULL, imported_at timestamptz NOT NULL
 );
@@ -57,6 +83,10 @@ $$;
 """
 
 
+class SchemaError(Exception):
+    """The tables cannot be created. The message is safe to log."""
+
+
 async def create_pool(settings: Settings) -> asyncpg.Pool:
     return await asyncpg.create_pool(
         host=settings.postgres_host,
@@ -73,6 +103,13 @@ async def init_schema(pool: asyncpg.Pool) -> None:
     """Create the missing tables."""
     async with pool.acquire() as connection, connection.transaction():
         await connection.execute("SELECT pg_advisory_xact_lock($1)", _SCHEMA_LOCK)
+        try:
+            await connection.execute(_EXTENSION)
+        except (asyncpg.InsufficientPrivilegeError, asyncpg.FeatureNotSupportedError) as error:
+            raise SchemaError(
+                "the Postgres extension pg_trgm, which finds companies by name, could not be added: the database user "
+                "must own the database, or an administrator must run CREATE EXTENSION pg_trgm in it"
+            ) from error
         await connection.execute(_SCHEMA)
 
 

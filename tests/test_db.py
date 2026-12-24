@@ -1,5 +1,8 @@
 import asyncio
 
+import asyncpg
+import pytest
+
 from company_check import db
 from company_check.config import Settings
 
@@ -38,9 +41,25 @@ async def test_init_schema_does_not_wait_for_a_writer(pool):
         await asyncio.wait_for(db.init_schema(pool), 5)
 
 
-async def test_init_schema_restores_a_missing_index(pool):
-    await pool.execute("DROP INDEX onrc_company_cui_idx")
+@pytest.mark.parametrize(
+    "index", ["onrc_company_cui_idx", "onrc_name_search_idx", "onrc_name_trgm_idx", "onrc_representative_cui_idx"]
+)
+async def test_init_schema_restores_a_missing_index(pool, index):
+    await pool.execute(f"DROP INDEX {index}")
 
     await db.init_schema(pool)
 
-    assert await pool.fetchval("SELECT to_regclass('onrc_company_cui_idx') IS NOT NULL")
+    assert await pool.fetchval("SELECT to_regclass($1) IS NOT NULL", index)
+
+
+async def test_init_schema_says_when_it_may_not_add_the_extension(pool, database_arguments):
+    await pool.execute("DROP EXTENSION pg_trgm CASCADE")
+    # A role that every server has, and that may not create anything.
+    limited = await asyncpg.create_pool(
+        **database_arguments, min_size=1, max_size=1, server_settings={"role": "pg_monitor"}
+    )
+    try:
+        with pytest.raises(db.SchemaError, match="pg_trgm"):
+            await db.init_schema(limited)
+    finally:
+        await limited.close()

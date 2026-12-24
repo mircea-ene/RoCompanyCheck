@@ -7,8 +7,8 @@ from company_check.texts import fold
 
 # Trade registry codes. Only those that state the company's own current status count: requests, suspensions,
 # measures against shareholders and the status of a parent company are shown as facts, never as flags.
-_OPERATING = 1048
-_DEREGISTERED = 1084
+OPERATING = 1048
+DEREGISTERED = 1084
 _INSOLVENCY = frozenset({1057, 1070, 1073, 1083, 1105, 1106, 1107, 1121, 1139})
 _DISSOLUTION = frozenset({1049, 1052, 1076, 1094, 1098, 1100, 1109, 1113, 1120, 1133, 1145})
 
@@ -59,8 +59,8 @@ def _status_ids(facts: dict[str, Fact], codes: frozenset[int]) -> list[str]:
 def _deregistration_ids(facts: dict[str, Fact]) -> list[str]:
     ids = []
     # A company that moved to another county has both codes, one for each registration.
-    if not _status_ids(facts, frozenset({_OPERATING})):
-        ids += _status_ids(facts, frozenset({_DEREGISTERED}))
+    if not _status_ids(facts, frozenset({OPERATING})):
+        ids += _status_ids(facts, frozenset({DEREGISTERED}))
     status = facts.get("anaf_company.registration_status")
     if status and fold(str(status.value)).startswith("radie"):
         ids.append(status.id)

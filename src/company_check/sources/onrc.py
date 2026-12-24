@@ -1,4 +1,7 @@
-"""ONRC, the trade registry: company status codes, imported from the monthly files on data.gov.ro."""
+"""ONRC, the trade registry: company status codes, names and legal representatives, imported from data.gov.ro.
+
+The files are published about monthly. The names of representatives are never logged, not even in errors.
+"""
 
 import logging
 import re
@@ -6,13 +9,18 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, asynccontextmanager
 from datetime import date, datetime
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 import asyncpg
 import httpx
 from pydantic import BaseModel
 
+from company_check.cui import InvalidCui, parse_cui
+from company_check.db import NAME_INDEXES
 from company_check.models import Fact, SourceResult
+from company_check.names import search_name
+from company_check.rules import DEREGISTERED, OPERATING
 from company_check.sources.common import log_failure, request
 
 SEARCH_URL = "https://data.gov.ro/api/3/action/package_search"
@@ -36,15 +44,18 @@ _CODES_TITLE = re.compile(
 _FIRMS_FILE = "od_firme.csv"
 _STATUS_FILE = "od_stare_firma.csv"
 _NAMES_FILE = "n_stare_firma.csv"
+_PEOPLE_FILE = "od_reprezentanti_legali.csv"
 
 # Forms of a natural person trading under their own name.
 _NATURAL_PERSON_FORMS = frozenset({"PF", "PFA", "II", "IF", "AF"})
 
 # An import fails above this share of unreadable lines in a file,
 MAX_BAD_FRACTION = 0.01
-# or if it has fewer companies or statuses than this share of the previous import.
+# or if it has fewer companies, statuses, names or representatives than this share of the previous import.
 MIN_FRACTION_OF_PREVIOUS = 0.5
 _PROGRESS_LINES = 500_000
+# Longer names, of which the file has none, would not fit in an index.
+_MAX_NAME = 500
 
 # Any fixed number: it keeps two imports from running at once.
 _IMPORT_LOCK = 7_301_002
@@ -206,8 +217,18 @@ def _number(text: str, max_digits: int) -> int:
     return int(text)
 
 
-def _firm_parser(forms: Counter) -> Callable[[str, str, str], tuple | None]:
-    def parse(cui: str, reg_no: str, form: str) -> tuple | None:
+def _search_text(cui: int, name: str) -> str | None:
+    """What the company is found by, or None if its name is unusable or its CUI could not be checked anyway."""
+    try:
+        parse_cui(str(cui))
+    except InvalidCui:
+        return None
+    key = search_name(name) if len(name) <= _MAX_NAME else ""
+    return f" {key} " if key else None
+
+
+def _firm_parser(forms: Counter) -> Callable[[str, str, str, str], tuple | None]:
+    def parse(cui: str, reg_no: str, form: str, name: str) -> tuple | None:
         form = form.strip().upper()
         forms[form] += 1
         reg_no = reg_no.strip()
@@ -215,7 +236,8 @@ def _firm_parser(forms: Counter) -> Callable[[str, str, str], tuple | None]:
         if form in _NATURAL_PERSON_FORMS or reg_no.upper().startswith("F") or not cui.strip():
             return None
         number = _number(cui, 18)
-        return (number, reg_no) if number > 0 else None
+        name = name.strip()
+        return (number, reg_no, name, _search_text(number, name)) if number > 0 else None
 
     return parse
 
@@ -232,10 +254,78 @@ def _status_name(code: str, name: str) -> tuple:
     return _number(code, 9), name.strip()
 
 
-async def _counts(connection: asyncpg.Connection) -> tuple[int, int]:
-    """The number of companies and of their statuses."""
-    row = await connection.fetchrow("SELECT count(DISTINCT cui), count(status_code) FROM onrc_company")
-    return row[0], row[1]
+def _representative(reg_no: str, name: str, role: str) -> tuple | None:
+    if not reg_no.strip():
+        raise ValueError
+    # Without a name there is nobody to show. An F code is a natural person's.
+    if not name.strip() or reg_no.strip().upper().startswith("F"):
+        return None
+    return reg_no.strip(), name.strip(), role.strip()
+
+
+async def _counts(connection: asyncpg.Connection, name_table: str = "onrc_name") -> dict[str, int]:
+    """How much there is of what must not shrink suddenly."""
+    row = await connection.fetchrow(
+        f"""
+        SELECT count(DISTINCT cui) AS companies, count(status_code) AS statuses,
+            (SELECT count(*) FROM {name_table}) AS "company names",
+            (SELECT count(*) FROM onrc_representative) AS representatives
+        FROM onrc_company
+        """
+    )
+    return dict(row)
+
+
+# Whether a registration, or a company, is struck off, from all its rows in onrc_company. One that moved to another
+# county has both codes, as in rules.py.
+STRUCK_OFF = f"coalesce(bool_or(status_code = {DEREGISTERED}) AND NOT bool_or(status_code = {OPERATING}), false)"
+
+_REPLACE = f"""
+ANALYZE onrc_stage_firm;
+ANALYZE onrc_stage_status;
+ANALYZE onrc_stage_representative;
+DELETE FROM onrc_company;
+INSERT INTO onrc_company (cui, reg_no, status_code)
+    SELECT DISTINCT f.cui, f.reg_no, s.code FROM onrc_stage_firm f LEFT JOIN onrc_stage_status s USING (reg_no);
+DELETE FROM onrc_status_name;
+INSERT INTO onrc_status_name (code, name) SELECT DISTINCT ON (code) code, name FROM onrc_stage_name;
+ANALYZE onrc_company;
+CREATE TABLE onrc_name_new (LIKE onrc_name);
+-- In the order of the index, so that names found together are stored together.
+INSERT INTO onrc_name_new (cui, name, search, struck_off)
+    SELECT DISTINCT f.cui, f.name, f.search COLLATE "C" AS search, c.struck_off
+    FROM onrc_stage_firm f JOIN (SELECT cui, {STRUCK_OFF} AS struck_off FROM onrc_company GROUP BY cui) c USING (cui)
+    WHERE f.search IS NOT NULL ORDER BY struck_off, search;
+-- A company that moved keeps its old registration, struck off, whose representatives may be former ones. They count
+-- only if the company has no other registration.
+DELETE FROM onrc_representative;
+INSERT INTO onrc_representative (cui, name, role)
+    SELECT DISTINCT r.cui, p.name, p.role
+    FROM (
+        SELECT cui, reg_no, {STRUCK_OFF} AS struck_off,
+            bool_and({STRUCK_OFF}) OVER (PARTITION BY cui) AS all_struck_off
+        FROM onrc_company GROUP BY cui, reg_no
+    ) r JOIN onrc_stage_representative p USING (reg_no)
+    WHERE r.all_struck_off OR NOT r.struck_off;
+ANALYZE onrc_representative;
+"""
+
+
+async def _swap_names(connection: asyncpg.Connection) -> None:
+    """Put the new names, with their indexes, in the place of the old ones.
+
+    Adding millions of names to the index in use would take far longer than building a new one. Readers wait only from
+    here to the commit, so this comes last.
+    """
+    # More memory makes it much faster. Parallel workers would need more shared memory than a container has.
+    await connection.execute("SET LOCAL maintenance_work_mem = '256MB'; SET LOCAL max_parallel_maintenance_workers = 0")
+    for name, definition in NAME_INDEXES.items():
+        await connection.execute(f"CREATE INDEX {name}_new ON onrc_name_new USING {definition}")
+    await connection.execute(
+        "ANALYZE onrc_name_new; DROP TABLE onrc_name; ALTER TABLE onrc_name_new RENAME TO onrc_name"
+    )
+    for name in NAME_INDEXES:
+        await connection.execute(f"ALTER INDEX {name}_new RENAME TO {name}")
 
 
 async def _load(
@@ -244,13 +334,15 @@ async def _load(
     firms_url: str,
     status_url: str,
     names_url: str,
+    people_url: str,
 ) -> None:
     """Replace the registry tables, through staging tables that live only as long as the transaction."""
     await connection.execute(
         """
-        CREATE TEMPORARY TABLE onrc_stage_firm (cui bigint, reg_no text) ON COMMIT DROP;
+        CREATE TEMPORARY TABLE onrc_stage_firm (cui bigint, reg_no text, name text, search text) ON COMMIT DROP;
         CREATE TEMPORARY TABLE onrc_stage_status (reg_no text, code integer) ON COMMIT DROP;
         CREATE TEMPORARY TABLE onrc_stage_name (code integer, name text) ON COMMIT DROP;
+        CREATE TEMPORARY TABLE onrc_stage_representative (reg_no text, name text, role text) ON COMMIT DROP;
         """
     )
     forms: Counter = Counter()
@@ -259,10 +351,17 @@ async def _load(
         ("onrc_stage_name", names_url, _NAMES_FILE, ("COD", "DENUMIRE"), _status_name),
         ("onrc_stage_status", status_url, _STATUS_FILE, ("COD_INMATRICULARE", "COD"), _status),
         (
+            "onrc_stage_representative",
+            people_url,
+            _PEOPLE_FILE,
+            ("COD_INMATRICULARE", "PERSOANA_IMPUTERNICITA", "CALITATE"),
+            _representative,
+        ),
+        (
             "onrc_stage_firm",
             firms_url,
             _FIRMS_FILE,
-            ("CUI", "COD_INMATRICULARE", "FORMA_JURIDICA"),
+            ("CUI", "COD_INMATRICULARE", "FORMA_JURIDICA", "DENUMIRE"),
             _firm_parser(forms),
         ),
     ):
@@ -273,33 +372,26 @@ async def _load(
 
     logger.info("replacing the registry tables")
     previous = await _counts(connection)
-    # DELETE, not TRUNCATE or a rename: readers keep seeing the old rows until the commit.
-    await connection.execute(
-        """
-        ANALYZE onrc_stage_firm;
-        ANALYZE onrc_stage_status;
-        DELETE FROM onrc_company;
-        INSERT INTO onrc_company (cui, reg_no, status_code)
-            SELECT DISTINCT f.cui, f.reg_no, s.code FROM onrc_stage_firm f LEFT JOIN onrc_stage_status s USING (reg_no);
-        DELETE FROM onrc_status_name;
-        INSERT INTO onrc_status_name (code, name) SELECT DISTINCT ON (code) code, name FROM onrc_stage_name;
-        ANALYZE onrc_company;
-        """
-    )
-    companies, statuses = await _counts(connection)
+    # DELETE, not TRUNCATE: readers keep seeing the old rows until the commit.
+    await connection.execute(_REPLACE)
+    new = await _counts(connection, "onrc_name_new")
     names = await connection.fetchval("SELECT count(*) FROM onrc_status_name")
-    logger.info("%d companies, %d statuses, %d status names", companies, statuses, names)
-    for what, new, old in (("companies", companies, previous[0]), ("statuses", statuses, previous[1])):
-        if not new or new < old * MIN_FRACTION_OF_PREVIOUS:
-            raise ImportFailedError(f"the new data is too small: {new} {what}, previously {old}")
+    logger.info("%s, %d status names", ", ".join(f"{count} {what}" for what, count in new.items()), names)
+    for what, count in new.items():
+        if not count or count < previous[what] * MIN_FRACTION_OF_PREVIOUS:
+            raise ImportFailedError(f"the new data is too small: {count} {what}, previously {previous[what]}")
     if not names:
         raise ImportFailedError("the new data is too small: no status names")
+    logger.info("building the name search")
+    await _swap_names(connection)
 
 
 async def import_latest(
     pool: asyncpg.Pool, client: httpx.AsyncClient, force: bool = False, today: date | None = None
 ) -> date:
     """Import the newest files, unless their date is already imported. Return the date of the data now stored.
+
+    An import from before names and representatives were kept is made again.
 
     All of it is one transaction: a failed or cancelled import leaves the old data and no staging tables.
     """
@@ -310,7 +402,10 @@ async def import_latest(
 
         file_date, firms = await _find_dataset(client, _FIRMS_QUERY, _FIRMS_TITLE, today)
         imported = await connection.fetchval("SELECT file_date FROM onrc_import")
-        if imported and imported >= file_date and not force:
+        complete = await connection.fetchval(
+            "SELECT EXISTS (SELECT FROM onrc_name) AND EXISTS (SELECT FROM onrc_representative)"
+        )
+        if imported and not force and (imported > file_date or (imported == file_date and complete)):
             logger.info("the registry files of %s are already imported", imported)
             return imported
         codes_date, codes = await _find_dataset(client, _CODES_QUERY, _CODES_TITLE, today)
@@ -322,6 +417,7 @@ async def import_latest(
             _file_url(firms, _FIRMS_FILE),
             _file_url(firms, _STATUS_FILE),
             _file_url(codes, _NAMES_FILE),
+            _file_url(firms, _PEOPLE_FILE),
         )
         await connection.execute("DELETE FROM onrc_import")
         await connection.execute("INSERT INTO onrc_import VALUES ($1, $2, now())", file_date, DATASET_URL + firms.name)
@@ -368,3 +464,31 @@ async def fetch_status(pool: asyncpg.Pool, cui: int) -> SourceResult:
                 )
             )
     return SourceResult(source=_SOURCE, status="ok", facts=facts, **checked)
+
+
+class Representative(NamedTuple):
+    name: str
+    # As the registry writes it, such as "administrator" or "lichidator judiciar".
+    role: str
+
+
+class Representatives(NamedTuple):
+    file_date: date
+    people: list[Representative]
+
+
+async def fetch_representatives(pool: asyncpg.Pool, cui: int) -> Representatives | None:
+    """The company's legal representatives as of the date of the imported files. None: they were never imported."""
+    async with pool.acquire(timeout=10) as connection:
+        rows = await connection.fetch(
+            """
+            SELECT i.file_date, r.name, r.role FROM onrc_import i LEFT JOIN onrc_representative r ON r.cui = $1
+            WHERE EXISTS (SELECT FROM onrc_representative) ORDER BY r.role, r.name
+            """,
+            cui,
+            timeout=10,
+        )
+    if not rows:
+        return None
+    people = [Representative(row["name"], row["role"]) for row in rows if row["name"] is not None]
+    return Representatives(rows[0]["file_date"], people)

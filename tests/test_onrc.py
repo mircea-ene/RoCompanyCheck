@@ -16,16 +16,19 @@ FILES = "https://data.gov.ro/dataset/x/resource/y/download/"
 FIRMS_HEADER = "DENUMIRE^CUI^COD_INMATRICULARE^DATA_INMATRICULARE^FORMA_JURIDICA"
 STATUS_HEADER = "COD_INMATRICULARE^COD"
 NAMES_HEADER = "COD^DENUMIRE"
+PEOPLE_HEADER = "COD_INMATRICULARE^PERSOANA_IMPUTERNICITA^CALITATE^DATA_NASTERE^LOCALITATE_NASTERE^ADRESA"
 
 
 def firm(cui, reg_no, form="SRL", name="ALFA SRL") -> str:
     return f"{name}^{cui}^{reg_no}^01/01/2000^{form}"
 
 
+# The name of one of the two companies whose CUI can be checked, so that names can go missing on their own.
+MANY_NAMES = "BETA CONSTRUCT SRL"
 FIRMS = [
     firm(1590082, "J40/1/2000", "SA", "S.C. \"OMV\" 'PETROM' SA"),
     firm(222, "J40/2/2000", name='"ROMÂNA'),
-    firm(333, "J40/3/2000"),
+    firm(337, "J40/3/2000", name=MANY_NAMES),
     firm(0, "J40/4/2000"),
     firm("", "J40/5/2000"),
     firm(601, "J40/601/2000", "PF"),
@@ -40,6 +43,16 @@ FIRMS = [
 ]
 STATUSES = ["J40/1/2000^1107", "J40/1/2000^1048", "J40/1/2000^1048", "J40/2/2000^9999", "F40/6/2000^1048"]
 NAMES = ["1048^funcțiune", "1107^insolvență"]
+PEOPLE = [
+    "J40/1/2000^PERSOANA UNU^administrator^02/03/1961^ORASUL NASTERII^STRADA ASCUNSA",
+    "J40/1/2000^PERSOANA UNU^administrator^02/03/1961^ORASUL NASTERII^ALTA ADRESA ASCUNSA",
+    "J40/1/2000^PERSOANA DOI^lichidator^^^",
+    # A sole trader's, in both ways of telling one.
+    "F40/6/2000^PERSOANA F^titular^^^",
+    "J40/601/2000^PERSOANA PF^titular^^^",
+    "J99/9/2000^PERSOANA FARA FIRMA^administrator^^^",
+    "J40/1/2000^ ^administrator^^^",
+]
 
 
 def csv(header: str, rows: list[str]) -> bytes:
@@ -60,18 +73,21 @@ def dataset(name: str, title: str, files: list[str], base: str = FILES, organiza
 class Portal:
     """A fake data.gov.ro. Records the requested URLs."""
 
-    def __init__(self, day="03.12.2026", firms=FIRMS, statuses=STATUSES, names=NAMES) -> None:
+    def __init__(self, day="03.12.2026", firms=FIRMS, statuses=STATUSES, names=NAMES, people=PEOPLE) -> None:
         self.day = day
         self.files = {
             "od_firme.csv": csv(FIRMS_HEADER, firms),
             "od_stare_firma.csv": csv(STATUS_HEADER, statuses),
             "n_stare_firma.csv": csv(NAMES_HEADER, names),
+            "od_reprezentanti_legali.csv": csv(PEOPLE_HEADER, people),
         }
         self.datasets = [
             dataset("alte", f"Firme radiate de la Registrul Comerțului {day}", ["od_firme.csv"]),
             # Older, but listed first.
             dataset("firme-old", FIRMS_TITLE + "04.11.2026", ["od_firme.csv"], "https://data.gov.ro/old/"),
-            dataset("firme-new", FIRMS_TITLE + day, ["od_firme.csv", "od_stare_firma.csv"]),
+            dataset(
+                "firme-new", FIRMS_TITLE + day, ["od_firme.csv", "od_stare_firma.csv", "od_reprezentanti_legali.csv"]
+            ),
             dataset("coduri", CODES_TITLE + day, ["n_stare_firma.csv"]),
         ]
         self.requested: list[str] = []
@@ -119,7 +135,7 @@ async def test_imports_the_newest_dataset_and_keeps_only_legal_entities(pool):
 
     assert await stored(pool) == [
         (222, "J40/2/2000", 9999),
-        (333, "J40/3/2000", None),
+        (337, "J40/3/2000", None),
         (1590082, "J40/1/2000", 1048),
         (1590082, "J40/1/2000", 1107),
     ]
@@ -154,7 +170,7 @@ async def test_a_code_missing_from_the_list_keeps_the_code(pool):
 async def test_a_company_without_statuses_and_an_unknown_one(pool):
     await run(pool, Portal())
 
-    known = await onrc.fetch_status(pool, 333)
+    known = await onrc.fetch_status(pool, 337)
     unknown = await onrc.fetch_status(pool, 606)
 
     assert (known.status, known.facts) == ("ok", [])
@@ -231,7 +247,9 @@ async def test_a_broken_download_keeps_the_previous_data(pool):
     await assert_import_fails_and_keeps_the_data(pool, portal, httpx.ReadError)
 
 
-@pytest.mark.parametrize("name", ["od_firme.csv", "od_stare_firma.csv", "n_stare_firma.csv"])
+@pytest.mark.parametrize(
+    "name", ["od_firme.csv", "od_stare_firma.csv", "n_stare_firma.csv", "od_reprezentanti_legali.csv"]
+)
 async def test_a_missing_column_fails_the_import(pool, name):
     portal = Portal()
     portal.files[name] = portal.files[name].replace(b"COD", b"KOD").replace(b"CUI^", b"CIF^")
@@ -263,7 +281,7 @@ async def test_a_few_unreadable_lines_are_counted_and_skipped(pool, monkeypatch,
 
     await run(pool, portal)
 
-    assert [row[0] for row in await stored(pool)] == [222, 333, 1590082, 1590082]
+    assert [row[0] for row in await stored(pool)] == [222, 337, 1590082, 1590082]
     assert "od_firme.csv: 4 unreadable lines" in caplog.text
     assert "secret" not in caplog.text
 
@@ -273,15 +291,26 @@ async def test_a_few_unreadable_lines_are_counted_and_skipped(pool, monkeypatch,
     [
         Portal(firms=FIRMS[:1], statuses=STATUSES),
         Portal(statuses=STATUSES[:1]),
+        Portal(firms=[line.replace(MANY_NAMES, "-") for line in FIRMS]),
+        Portal(people=PEOPLE[2:]),
     ],
-    ids=["companies", "statuses"],
+    ids=["companies", "statuses", "names", "representatives"],
 )
-async def test_an_implausibly_small_file_fails_the_import(pool, portal):
+async def test_an_implausibly_small_file_fails_the_import(pool, portal, monkeypatch):
+    monkeypatch.setattr(onrc, "MIN_FRACTION_OF_PREVIOUS", 0.6)
     await assert_import_fails_and_keeps_the_data(pool, portal, match="too small")
 
 
 @pytest.mark.parametrize(
-    "portal", [Portal(firms=[]), Portal(statuses=[]), Portal(names=[])], ids=["companies", "statuses", "names"]
+    "portal",
+    [
+        Portal(firms=[]),
+        Portal(statuses=[]),
+        Portal(names=[]),
+        Portal(people=[]),
+        Portal(firms=[firm(1590082, "J40/1/2000", name="...")]),
+    ],
+    ids=["companies", "statuses", "status names", "representatives", "company names"],
 )
 async def test_an_empty_first_import_fails(pool, portal):
     with pytest.raises(onrc.ImportFailedError, match="too small"):
@@ -420,3 +449,156 @@ async def test_logs_how_many_onrc_titles_could_not_be_read(pool, caplog):
 
     # The two added above, and the code list, which the search for companies also returns here.
     assert "3 ONRC dataset titles could not be read" in caplog.text
+
+
+# --- Names and representatives ---
+
+PEOPLE_WORDS = ("PERSOANA", "ASCUNSA", "ORASUL", "1961")
+
+
+async def names(pool) -> list[tuple]:
+    rows = await pool.fetch("SELECT cui, name, search, struck_off FROM onrc_name ORDER BY cui, name")
+    return [tuple(row) for row in rows]
+
+
+async def test_imports_one_name_for_each_company_and_spelling(pool):
+    firms = [
+        *FIRMS,
+        firm(1590082, "J23/9/2010", "SA", "OMV PETROM S.A."),
+        firm(1590082, "J23/9/2010", "SA", "OMV PETROM S.A."),
+    ]
+
+    await run(pool, Portal(firms=firms))
+
+    # 222 fails the check digit: it could be neither typed nor chosen.
+    assert await names(pool) == [
+        (337, MANY_NAMES, " BETA CONSTRUCT ", False),
+        (1590082, "OMV PETROM S.A.", " OMV PETROM ", False),
+        (1590082, "S.C. \"OMV\" 'PETROM' SA", " OMV PETROM ", False),
+    ]
+
+
+async def test_a_company_is_struck_off_only_if_no_registration_operates(pool):
+    moved = [firm(1590082, "J23/9/2010", "SA", "OMV PETROM SA")]
+    statuses = ["J40/1/2000^1084", "J23/9/2010^1048", "J40/3/2000^1084"]
+    people = ["J23/9/2010^PERSOANA NOUA^administrator^^^"]
+
+    await run(pool, Portal(firms=FIRMS + moved, statuses=statuses, people=people))
+
+    assert {(row[0], row[3]) for row in await names(pool)} == {(337, True), (1590082, False)}
+
+
+@pytest.mark.parametrize("name", ["", "...", "SRL", "X" * 3000, "Ж" * 3000])
+async def test_a_company_without_a_usable_name_is_still_imported(pool, name):
+    await run(pool, Portal(firms=[*FIRMS, firm(14399840, "J40/8/2000", name=name)]))
+
+    assert (await onrc.fetch_status(pool, 14399840)).status == "ok"
+    assert 14399840 not in [row[0] for row in await names(pool)]
+
+
+async def test_imports_the_representatives_of_legal_entities_only(pool):
+    await run(pool, Portal())
+
+    rows = await pool.fetch("SELECT * FROM onrc_representative ORDER BY name")
+
+    # Nothing but these three columns: no birth date, birth place or address.
+    assert [dict(row) for row in rows] == [
+        {"cui": 1590082, "name": "PERSOANA DOI", "role": "lichidator"},
+        {"cui": 1590082, "name": "PERSOANA UNU", "role": "administrator"},
+    ]
+
+
+async def test_representatives_of_a_registration_left_behind_are_not_kept(pool):
+    """A company that moved has a struck-off registration, whose representatives may be former ones."""
+    firms = FIRMS + [firm(1590082, "J23/9/2010", "SA", "OMV PETROM SA")]
+    people = [*PEOPLE, "J23/9/2010^PERSOANA NOUA^administrator^^^", "J40/3/2000^PERSOANA RADIATA^administrator^^^"]
+    statuses = ["J40/1/2000^1084", "J23/9/2010^1048", "J40/3/2000^1084"]
+
+    await run(pool, Portal(firms=firms, people=people, statuses=statuses))
+
+    rows = await pool.fetch("SELECT cui, name FROM onrc_representative ORDER BY cui")
+    # The representatives of a company that is struck off altogether are kept.
+    assert [tuple(row) for row in rows] == [(337, "PERSOANA RADIATA"), (1590082, "PERSOANA NOUA")]
+
+
+async def test_fetch_representatives(pool):
+    assert await onrc.fetch_representatives(pool, 1590082) is None
+    await run(pool, Portal())
+
+    found = await onrc.fetch_representatives(pool, 1590082)
+
+    assert found.file_date == date(2026, 12, 3)
+    assert [tuple(person) for person in found.people] == [
+        ("PERSOANA UNU", "administrator"),
+        ("PERSOANA DOI", "lichidator"),
+    ]
+    nobody = await onrc.fetch_representatives(pool, 337)
+    assert (nobody.file_date, nobody.people) == (date(2026, 12, 3), [])
+
+
+@pytest.mark.parametrize("table", ["onrc_name", "onrc_representative"])
+async def test_data_missing_from_an_older_import_is_imported_with_the_same_date(pool, table):
+    await run(pool, Portal())
+    await pool.execute(f"DELETE FROM {table}")
+
+    # As before for checks by CUI, meanwhile.
+    assert (await onrc.fetch_status(pool, 1590082)).status == "ok"
+    if table == "onrc_representative":
+        assert await onrc.fetch_representatives(pool, 1590082) is None
+
+    await run(pool, Portal())
+
+    assert await pool.fetchval(f"SELECT count(*) FROM {table}") == 2
+
+
+async def test_older_files_do_not_replace_newer_ones_that_lack_names(pool):
+    await run(pool, Portal())
+    await pool.execute("DELETE FROM onrc_name")
+
+    assert await run(pool, Portal(day="05.11.2026")) == date(2026, 12, 3)
+
+    assert await names(pool) == []
+
+
+async def test_the_name_indexes_survive_an_import(pool):
+    query = "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'onrc_name' ORDER BY 1"
+    before = await pool.fetch(query)
+
+    await run(pool, Portal())
+    await run(pool, Portal(), force=True)
+
+    assert await pool.fetch(query) == before
+    assert len(before) == 2
+    assert await pool.fetchval("SELECT to_regclass('onrc_name_new')") is None
+
+
+async def test_names_can_be_read_while_an_import_runs(pool):
+    await run(pool, Portal())
+    before = await names(pool)
+    started = asyncio.Event()
+
+    async def hanging():
+        yield csv(FIRMS_HEADER, FIRMS)
+        started.set()
+        await asyncio.Event().wait()
+
+    portal = Portal(day="06.01.2027")
+    portal.files["od_firme.csv"] = hanging()
+    task = asyncio.create_task(run(pool, portal))
+    await asyncio.wait_for(started.wait(), 5)
+
+    assert await asyncio.wait_for(names(pool), 5) == before
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_logs_hold_nothing_about_people(pool, monkeypatch, caplog):
+    monkeypatch.setattr(onrc, "MAX_BAD_FRACTION", 0.5)
+    caplog.set_level(logging.DEBUG)
+
+    await run(pool, Portal(people=[*PEOPLE, "PERSOANA FARA COLOANE", "^PERSOANA FARA COD^administrator^^^"]))
+
+    assert "od_reprezentanti_legali.csv: 2 unreadable lines" in caplog.text
+    assert not [word for word in PEOPLE_WORDS if word in caplog.text]
