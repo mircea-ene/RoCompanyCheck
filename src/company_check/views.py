@@ -53,6 +53,7 @@ from company_check.presentation import (
     source_notes,
     status_of,
     status_text,
+    summary_texts,
 )
 from company_check.rules import checked_balance_years
 from company_check.texts import TEXTS, Lang, format_date, format_quarter, lei, percent_change, signed_amount
@@ -233,8 +234,8 @@ def _summary(report: Report, lang: Lang, room: int) -> list[str]:
     title, rest = heading("📝", texts["report.summary"]), texts["chat.pdf_rest"]
     room -= visible_length(title) + len(rest) + 2
     lines = []
-    for sentence in report.sentences:
-        line = f"• {safe(sentence.text)}"
+    for sentence in summary_texts(report):
+        line = f"• {safe(sentence)}"
         room -= visible_length(line) + 1
         if room < 0:
             lines.append(rest)

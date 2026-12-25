@@ -14,7 +14,7 @@ from company_check.sources import funds, onrc, sanctions
 from company_check.sources.common import ImportFailedError, ImportRunningError
 from company_check.sources.sanctions import CutOffError
 
-LIST_DATE, TODAY = date(2026, 12, 18), date(2026, 12, 23)
+LIST_DATE, NOW = date(2026, 12, 18), datetime(2026, 12, 23, 10, tzinfo=UTC)
 # As in the real list, among many that are not needed.
 HEADER = [
     "fileGenerationDate",
@@ -67,7 +67,7 @@ def small_list(monkeypatch):
 
 async def run(pool, server: Server, **kwargs) -> date:
     async with server.client() as client:
-        return await sanctions.import_latest(pool, client, **{"today": TODAY} | kwargs)
+        return await sanctions.import_latest(pool, client, **{"now": NOW} | kwargs)
 
 
 async def stored(pool) -> list[tuple]:
@@ -75,8 +75,8 @@ async def stored(pool) -> list[tuple]:
     return [tuple(line) for line in rows]
 
 
-async def match(pool, name: str, today: date = TODAY):
-    return await sanctions.fetch_match(pool, name, today)
+async def match(pool, name: str, now: datetime = NOW):
+    return await sanctions.fetch_match(pool, name, now)
 
 
 def values(result) -> dict[str, object]:
@@ -274,8 +274,10 @@ async def test_a_list_that_is_already_there_is_not_stored_again(pool):
     await run(pool, Server(*WHOLE))
     first = await pool.fetchval("SELECT imported_at FROM sanctions_import")
 
-    assert await run(pool, Server(*WHOLE)) == LIST_DATE
+    assert await run(pool, Server(*WHOLE), now=NOW + timedelta(days=1)) == LIST_DATE
     assert await pool.fetchval("SELECT imported_at FROM sanctions_import") == first
+    # But it was compared again.
+    assert await pool.fetchval("SELECT checked_at FROM sanctions_import") == NOW + timedelta(days=1)
 
     # Corrected without a new date.
     await run(pool, Server(*WHOLE, row("NOU", 11)))
@@ -285,6 +287,36 @@ async def test_a_list_that_is_already_there_is_not_stored_again(pool):
 
     await run(pool, Server(*WHOLE, row("NOU", 11)), force=True)
     assert await pool.fetchval("SELECT imported_at FROM sanctions_import") > second
+
+
+async def test_only_a_whole_list_moves_the_time_of_the_last_check(pool, monkeypatch):
+    async def checked_at() -> datetime:
+        return await pool.fetchval("SELECT checked_at FROM sanctions_import")
+
+    async def broken():
+        yield listing(*WHOLE)
+        raise httpx.ReadTimeout("SECRET")
+
+    async def stalled():
+        yield listing(*WHOLE)
+        await asyncio.Event().wait()
+
+    await run(pool, Server(*WHOLE))
+    assert await checked_at() == NOW
+
+    monkeypatch.setattr(sanctions, "MAX_DOWNLOAD_SECONDS", 0.2)
+    older = listing(row(day="17/12/2026"))
+    for content in (listing(*WHOLE)[:-2], listing(*WHOLE[:7]), older, b"<html>busy</html>\r\n", broken(), stalled()):
+        server = Server()
+        server.content = content
+        with pytest.raises((ImportFailedError, httpx.ReadTimeout, TimeoutError)):
+            await run(pool, server, now=NOW + timedelta(days=1))
+        assert await checked_at() == NOW
+
+    changed = Server(*WHOLE, row("NOU", 11))
+    for days, force in ((2, False), (3, True)):
+        await run(pool, changed, now=NOW + timedelta(days=days), force=force)
+        assert await checked_at() == NOW + timedelta(days=days)
 
 
 async def test_an_older_list_needs_force(pool):
@@ -396,13 +428,30 @@ async def test_several_organisations_with_the_name_are_counted_and_the_first_are
     }
 
 
-@pytest.mark.parametrize(("age", "partial"), [(0, False), (7, False), (8, True)])
-async def test_a_list_older_than_seven_days_is_only_a_partial_answer(pool, age, partial):
+WEEK = timedelta(days=7)
+
+
+@pytest.mark.parametrize(
+    ("since", "partial"), [(timedelta(), False), (WEEK, False), (WEEK + timedelta(seconds=1), True)]
+)
+async def test_a_list_not_compared_for_more_than_seven_days_is_only_a_partial_answer(pool, since, partial):
     await run(pool, Server())
 
     for name in ("EXEMPLU LISTAT", "ALTUL"):
-        result = await match(pool, name, LIST_DATE + timedelta(days=age))
-        assert (result.status, result.partial) == ("ok", partial)
+        result = await match(pool, name, NOW + since)
+        assert (result.status, result.partial, result.retrieved_at) == ("ok", partial, NOW)
+
+
+async def test_a_list_that_did_not_change_for_months_is_a_whole_answer(pool):
+    """Its date is that of the last change, not of the last look."""
+    months = timedelta(days=90)
+    await run(pool, Server())
+    assert (await match(pool, "ALTUL", NOW + months)).partial
+
+    await run(pool, Server(), now=NOW + months)
+
+    result = await match(pool, "ALTUL", NOW + months + timedelta(days=1))
+    assert (result.partial, result.as_of, result.retrieved_at) == (False, LIST_DATE, NOW + months)
 
 
 async def test_without_an_import_the_check_failed(pool, caplog):

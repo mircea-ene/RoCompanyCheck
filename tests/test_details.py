@@ -32,7 +32,7 @@ from pypdf import PdfReader
 
 from company_check import cli
 from company_check.details import sections
-from company_check.models import Company, CourtParty, Report, Representative, SourceResult
+from company_check.models import Company, CourtParty, Report, Representative, Sentence, SourceResult
 from company_check.pdf import render_pdf
 from company_check.rules import evaluate
 from company_check.texts import TEXTS
@@ -514,20 +514,21 @@ def test_an_amount_in_another_currency_is_never_shown_as_lei():
 @pytest.mark.parametrize("lang", ["ro", "en"])
 def test_the_sanctions_list_in_the_command_line_and_in_the_pdf(lang):
     texts, old = TEXTS[lang], make()
-    day = "18.12.2026" if lang == "ro" else "18 December 2026"
+    day = "08.12.2026" if lang == "ro" else "8 December 2026"
 
     def with_list(*result) -> Report:
         return old.model_copy(update={"results": [*old.results, *result]})
 
     said = texts["sanctions.one"].format(date=day)
     matched = with_list(sanctions(1, partial=True))
-    late = texts["sanctions.old"].format(date=day)
+    late = texts["sanctions.old"]
+    checked = texts["sanctions.checked"].format(date=day, checked="13.12.2026" if lang == "ro" else "13 December 2026")
     for details in (True, False):
         text = cli._report_text(matched, lang, details)
-        for expected in (said, texts["sanctions.unsure"], texts["sanctions.people"], late):
+        for expected in (said, texts["sanctions.unsure"], texts["sanctions.people"], checked, late):
             assert text.count(expected) == 1 + details, expected
     assert f"- {texts['fact.reference']}: EU.1.99\n" in cli._report_text(matched, lang, True)
-    for expected in (said, texts["sanctions.unsure"], texts["sanctions.people"], late, "EU.1.99"):
+    for expected in (said, texts["sanctions.unsure"], texts["sanctions.people"], checked, late, "EU.1.99"):
         assert squashed(expected) in pdf_text(matched, lang)
 
     # Neither says anything of the list if it was not checked, but that.
@@ -545,12 +546,25 @@ def test_the_sanctions_list_in_the_command_line_and_in_the_pdf(lang):
 @pytest.mark.parametrize("lang", ["ro", "en"])
 def test_no_flags_in_a_report_from_before_the_sanctions_list(lang):
     texts = TEXTS[lang]
-    now = make().model_copy(update={"results": healthy()})
+    said = [Sentence(text=texts["summary.no_flags"], fact_ids=[])]
+    now = make().model_copy(update={"results": healthy(), "sentences": said, "flags": []})
     old = now.model_copy(update={"results": healthy()[:-1]})
+    stored = old.model_dump_json()
 
     assert f"\n- {texts['report.no_flags']}\n" in cli._report_text(now, lang, False)
     assert f"\n- {texts['report.no_flags.gaps']}\n" in cli._report_text(old, lang, False)
     assert squashed(texts["report.no_flags.gaps"]) in pdf_text(old, lang)
+
+    # Nor does the summary say so, which was written when no source was missing.
+    for written, whole in (
+        (squashed(cli._report_text(now, lang, True)), True),
+        (pdf_text(now, lang), True),
+        (squashed(cli._report_text(old, lang, True)), False),
+        (pdf_text(old, lang), False),
+    ):
+        assert (squashed(texts["summary.no_flags"]) in written) == whole
+        assert (squashed(texts["summary.no_flags.gaps"]) in written) != whole
+    assert old.model_dump_json() == stored
 
 
 @pytest.mark.parametrize("lang", ["ro", "en"])

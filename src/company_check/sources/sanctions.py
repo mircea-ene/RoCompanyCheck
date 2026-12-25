@@ -10,7 +10,7 @@ import csv
 import io
 import logging
 from contextlib import aclosing
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import asyncpg
@@ -47,8 +47,9 @@ MIN_FRACTION_OF_PREVIOUS = 0.8
 # One letter is too little to compare.
 _MIN_LETTERS = 2
 
-# A list older than this may lack changes.
-_OLD_AFTER_DAYS = 7
+# A list last compared with the official one longer ago may lack changes. Its own date does not tell: that is the day of
+# the last change, which can be weeks ago.
+_OLD_AFTER = timedelta(days=7)
 # How many of the organisations with the name are given by their reference.
 _LISTED = 3
 
@@ -60,10 +61,6 @@ logger = logging.getLogger(__name__)
 
 class CutOffError(ImportFailedError):
     """The list seems to have ended early. The next download may be whole."""
-
-
-def _today() -> date:
-    return datetime.now(ZoneInfo("Europe/Bucharest")).date()
 
 
 def _file_date(written: set[str]) -> date:
@@ -127,24 +124,27 @@ async def _load(client: httpx.AsyncClient) -> bytes:
 
 
 async def import_latest(
-    pool: asyncpg.Pool, client: httpx.AsyncClient, force: bool = False, today: date | None = None
+    pool: asyncpg.Pool, client: httpx.AsyncClient, force: bool = False, now: datetime | None = None
 ) -> date:
     """Import the list, unless the same one is already imported. Return its date.
 
-    All of it is one transaction: a failed or cancelled import leaves the old data.
+    All of it is one transaction: a failed or cancelled import leaves the old data, and the time of the last check.
     """
+    # From before the download, so that the check never seems newer than it is.
+    now = now or datetime.now(UTC)
     async with pool.acquire() as connection, connection.transaction():
         if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", _IMPORT_LOCK):
             raise ImportRunningError("another import of the EU sanctions list is running")
 
         file_date, names = await asyncio.to_thread(_read, await _load(client))
         # It would never be said to be old, and would keep out every later list.
-        if file_date > (today or _today()) + timedelta(days=1):
+        if file_date > now.astimezone(ZoneInfo("Europe/Bucharest")).date() + timedelta(days=1):
             raise ImportFailedError("the EU sanctions list has a date in the future")
         before = await connection.fetchval("SELECT file_date FROM sanctions_import")
         stored = {tuple(row) for row in await connection.fetch("SELECT search, reference FROM sanctioned_name")}
         if before and not force:
             if (file_date, names) == (before, stored):
+                await connection.execute("UPDATE sanctions_import SET checked_at = $1", now)
                 logger.info("the EU sanctions list of %s is already imported", file_date)
                 return file_date
             if file_date < before:
@@ -162,7 +162,9 @@ async def import_latest(
         await connection.copy_records_to_table("sanctioned_name", records=list(names))
         await connection.execute("ANALYZE sanctioned_name")
         await connection.execute("DELETE FROM sanctions_import")
-        await connection.execute("INSERT INTO sanctions_import VALUES ($1, now())", file_date)
+        await connection.execute(
+            "INSERT INTO sanctions_import (file_date, imported_at, checked_at) VALUES ($1, now(), $2)", file_date, now
+        )
         # Until the first import, reports say that the list could not be checked. This comes last, to leave as little
         # time as possible: a report saved from here to the commit says so until it is no longer fresh.
         if before is None:
@@ -175,10 +177,10 @@ async def import_latest(
         return file_date
 
 
-async def fetch_match(pool: asyncpg.Pool, name: str, today: date | None = None) -> SourceResult:
+async def fetch_match(pool: asyncpg.Pool, name: str, now: datetime | None = None) -> SourceResult:
     """Return how many organisations on the list have exactly this name, whatever the legal form, and the first few.
 
-    A list that is old makes the result partial.
+    A list that was not compared with the official one for a while makes the result partial.
     """
     search = search_name(name)
     try:
@@ -190,7 +192,7 @@ async def fetch_match(pool: asyncpg.Pool, name: str, today: date | None = None) 
             # Both queries see the same data, also if an import finishes meanwhile.
             connection.transaction(isolation="repeatable_read", readonly=True),
         ):
-            imported = await connection.fetchrow("SELECT file_date, imported_at FROM sanctions_import", timeout=10)
+            imported = await connection.fetchrow("SELECT file_date, checked_at FROM sanctions_import", timeout=10)
             references = await connection.fetch(
                 "SELECT DISTINCT reference FROM sanctioned_name WHERE search = $1 ORDER BY reference",
                 search,
@@ -202,7 +204,7 @@ async def fetch_match(pool: asyncpg.Pool, name: str, today: date | None = None) 
         log_failure(logger, _SOURCE, error)
         return SourceResult(source=_SOURCE, status="failed", facts=[])
 
-    file_date, imported_at = imported["file_date"], imported["imported_at"]
+    file_date, checked_at = imported["file_date"], imported["checked_at"]
 
     def fact(key: str, value: str | int, number: int | None = None) -> Fact:
         return Fact(
@@ -211,7 +213,7 @@ async def fetch_match(pool: asyncpg.Pool, name: str, today: date | None = None) 
             value=value,
             source=_SOURCE,
             source_url=PAGE_URL,
-            retrieved_at=imported_at,
+            retrieved_at=checked_at,
             as_of=file_date,
         )
 
@@ -220,8 +222,8 @@ async def fetch_match(pool: asyncpg.Pool, name: str, today: date | None = None) 
         source=_SOURCE,
         status="ok",
         facts=[fact("matches", len(references)), *listed],
-        partial=((today or _today()) - file_date).days > _OLD_AFTER_DAYS,
+        partial=(now or datetime.now(UTC)) - checked_at > _OLD_AFTER,
         url=PAGE_URL,
-        retrieved_at=imported_at,
+        retrieved_at=checked_at,
         as_of=file_date,
     )

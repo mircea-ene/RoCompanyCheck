@@ -120,8 +120,8 @@ class FakeSources:
     async def fetch_projects(self, pool, cui, name):
         return await self._fetch("eu_funds", cui, name)
 
-    async def fetch_match(self, pool, name, today):
-        return await self._fetch("sanctions", name, today)
+    async def fetch_match(self, pool, name, now):
+        return await self._fetch("sanctions", name, now)
 
     def called(self):
         return [call[0] for call in self.calls]

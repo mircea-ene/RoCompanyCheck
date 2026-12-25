@@ -442,7 +442,8 @@ async def test_the_eu_projects_wait_for_the_registry_without_an_error(bot, clock
 async def test_a_sanctions_list_that_is_cut_off_is_asked_for_again_on_the_same_day(bot, clock, monkeypatch, caplog):
     error = sanctions.CutOffError("the EU sanctions list is cut off")
 
-    async def import_latest(pool, client, today):
+    async def import_latest(pool, client, now):
+        assert now == clock.now
         raise error
 
     monkeypatch.setattr(sanctions, "import_latest", import_latest)

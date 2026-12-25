@@ -30,6 +30,7 @@ from company_check.presentation import (
     result_notes,
     source_line,
     status_of,
+    summary_texts,
 )
 from company_check.report import build_report
 from company_check.sources import funds, sanctions, seap
@@ -113,7 +114,7 @@ def _report_text(report: Report, lang: Lang, details: bool) -> str:
         identifiers(company),
         "",
         texts["report.summary"],
-        *(f"- {sentence.text}" for sentence in report.sentences),
+        *(f"- {sentence}" for sentence in summary_texts(report)),
         "",
         texts["report.flags"],
         *(flags or [f"- {no_flags(report, lang)}"]),

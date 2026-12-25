@@ -162,7 +162,7 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
         return await source("eu_funds", funds.fetch_projects(deps.pool, state["cui"], state["company"].name))
 
     async def sanctions_list(state: CheckState) -> dict:
-        return await source("sanctions", sanctions.fetch_match(deps.pool, state["company"].name, deps.today()))
+        return await source("sanctions", sanctions.fetch_match(deps.pool, state["company"].name, deps.now()))
 
     def flags(state: CheckState) -> dict:
         return {"flags": evaluate(state["results"], deps.today())}

@@ -33,6 +33,7 @@ from company_check.presentation import (
     result_notes,
     source_line,
     status_of,
+    summary_texts,
     value_text,
 )
 from company_check.texts import TEXTS, Lang, format_date, printable
@@ -307,8 +308,8 @@ def render_pdf(report: Report, lang: Lang) -> bytes:
         document.line_of_text(no_flags(report, lang))
 
     document.heading(texts["report.summary"])
-    for sentence in report.sentences:
-        document.line_of_text(f"• {sentence.text}")
+    for sentence in summary_texts(report):
+        document.line_of_text(f"• {sentence}")
 
     document.heading(texts["report.sources"])
     for result in report.results:

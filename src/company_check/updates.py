@@ -65,7 +65,7 @@ async def _update_funds(pool: asyncpg.Pool, deps: Deps) -> None:
 
 async def _update_sanctions(pool: asyncpg.Pool, deps: Deps) -> None:
     try:
-        await sanctions.import_latest(pool, deps.http, today=deps.today())
+        await sanctions.import_latest(pool, deps.http, now=deps.now())
     except sanctions.CutOffError as error:
         # As a download that broke off, which is tried again on the same day.
         logger.warning("%s", error)

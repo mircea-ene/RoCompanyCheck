@@ -98,8 +98,10 @@ CREATE TABLE IF NOT EXISTS eu_project_import (
 -- of the organisation. The names of people on the list must never be stored.
 CREATE TABLE IF NOT EXISTS sanctioned_name (search text COLLATE "C" NOT NULL, reference text NOT NULL);
 {_create_index("sanctioned_name_search_idx", "sanctioned_name", "btree (search)")}
--- One row: the date that the list above gives itself.
-CREATE TABLE IF NOT EXISTS sanctions_import (file_date date NOT NULL, imported_at timestamptz NOT NULL);
+-- One row: the date that the list above gives itself, and when it was last the same as the official one.
+CREATE TABLE IF NOT EXISTS sanctions_import (
+    file_date date NOT NULL, imported_at timestamptz NOT NULL, checked_at timestamptz NOT NULL
+);
 -- One row for each dataset, 1 the registry, 2 the public contracts, 3 the EU-funded projects and 4 the EU sanctions
 -- list: when the bot last looked for a new file, which attempt of that day it was, and when it looks next.
 CREATE TABLE IF NOT EXISTS onrc_look (

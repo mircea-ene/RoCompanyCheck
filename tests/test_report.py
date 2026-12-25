@@ -108,8 +108,8 @@ class FakeSources:
     async def fetch_projects(self, pool, cui, name):
         return await self._fetch("eu_funds", cui, name)
 
-    async def fetch_match(self, pool, name, today):
-        return await self._fetch("sanctions", name, today)
+    async def fetch_match(self, pool, name, now):
+        return await self._fetch("sanctions", name, now)
 
     async def fetch_representatives(self, pool, cui):
         return represented()
@@ -979,7 +979,7 @@ async def test_a_match_on_the_sanctions_list_is_a_flag_and_never_reaches_claude(
     assert "It may be another company" in built.sentences[0].text
     assert Report.model_validate_json(built.model_dump_json()) == built
     # By the name that ANAF has.
-    assert ("sanctions", "EXEMPLU SRL", TODAY) in sources.calls
+    assert ("sanctions", "EXEMPLU SRL", deps.now()) in sources.calls
     assert len(claude.requests) == 2
     for request in claude.requests:
         for part in ("sanction", "EU.1", "matches"):

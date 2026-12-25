@@ -855,9 +855,10 @@ def test_the_tax_status_in_romanian():
         "Inactivă la ANAF: nu\n"
         "Reactivată la: 06.05.2021\n"
         "Cod de TVA valabil pentru comerțul în UE (VIES): da\n"
-        "Nicio organizație cu acest nume pe lista de sancțiuni a UE din 18.12.2026.\n"
+        "Nicio organizație cu acest nume pe lista de sancțiuni a UE din 08.12.2026.\n"
         "\n"
         "Proprietarii și administratorii companiei nu sunt căutați în lista de sancțiuni.\n"
+        "Lista este din 08.12.2026 și a fost comparată ultima dată cu cea oficială la 23.12.2026.\n"
         "\n"
         "🔗 source.example · preluat la 23.12.2026\n"
     ) in text
@@ -922,19 +923,22 @@ def test_a_report_from_before_a_source_opens_in_every_section(section, lang):
 @pytest.mark.parametrize("lang", ["ro", "en"])
 def test_a_name_that_is_not_on_the_sanctions_list(lang):
     """It is never said that the company is not sanctioned."""
-    texts, day = TEXTS[lang], "18.12.2026" if lang == "ro" else "18 December 2026"
+    texts, day = TEXTS[lang], "08.12.2026" if lang == "ro" else "8 December 2026"
     report = make(lang=lang)
 
     for section in ("tax", "sources"):
         text = read(report, section, lang)
         assert texts["sanctions.none"].format(date=day) in text and texts["sanctions.people"] in text
-        assert texts["sanctions.unsure"] not in text and texts["sanctions.old"][:20] not in text
+        assert texts["sanctions.unsure"] not in text and texts["sanctions.old"] not in text
+        # In Romania it is already the next day.
+        checked = "23.12.2026" if lang == "ro" else "23 December 2026"
+        assert texts["sanctions.checked"].format(date=day, checked=checked) in text
     assert "sanc" not in read(report, "brief", lang).lower()
 
 
 @pytest.mark.parametrize("lang", ["ro", "en"])
 def test_a_name_that_is_on_the_sanctions_list_may_be_another_companys(lang):
-    texts, day = TEXTS[lang], "18.12.2026" if lang == "ro" else "18 December 2026"
+    texts, day = TEXTS[lang], "08.12.2026" if lang == "ro" else "8 December 2026"
     one, many = make(listed=sanctions(1), lang=lang), make(listed=sanctions(5), lang=lang)
 
     brief = read(one, "brief", lang)
@@ -953,15 +957,17 @@ def test_a_name_that_is_on_the_sanctions_list_may_be_another_companys(lang):
 
 @pytest.mark.parametrize("lang", ["ro", "en"])
 def test_a_sanctions_list_that_is_old_or_was_not_checked(lang):
-    texts, day = TEXTS[lang], "18.12.2026" if lang == "ro" else "18 December 2026"
+    texts, day = TEXTS[lang], "08.12.2026" if lang == "ro" else "8 December 2026"
     old, lost = make(listed=sanctions(partial=True), lang=lang), make(listed=failed("sanctions"), lang=lang)
 
     for section in ("tax", "sources"):
         said = read(old, section, lang)
-        assert texts["sanctions.old"].format(date=day) in said and texts["status.one.partial"] in said
+        checked = "13.12.2026" if lang == "ro" else "13 December 2026"
+        assert texts["sanctions.checked"].format(date=day, checked=checked) in said
+        assert texts["sanctions.old"] in said and texts["status.one.partial"] in said
         said = read(lost, section, lang)
         assert texts["status.one.failed"] in said and texts["sanctions.none"][:15] not in said
-        assert texts["sanctions.people"] not in said
+        assert texts["sanctions.people"] not in said and texts["sanctions.checked"][:12] not in said
     for report, gap in ((old, "gaps.partial"), (lost, "gaps.failed")):
         brief = read(report, "brief", lang)
         assert texts["report.no_flags.gaps"] in brief and "✅" not in brief
@@ -983,8 +989,13 @@ def test_no_flags_claims_nothing_of_a_source_that_the_report_lacks(lang):
         f"⚠️ {texts['report.flags']}: {texts['report.no_flags.gaps']}\n"
         f"⚠️ {texts['gaps.missing'].format(sources=texts['source.sanctions'])}\n"
     ) in without("sanctions")
+    # Its stored summary said that nothing was found.
+    assert texts["summary.no_flags"] in [sentence.text for sentence in report.sentences]
+    assert texts["summary.no_flags"] not in without("sanctions")
+    assert f"• {texts['summary.no_flags.gaps']}\n" in without("sanctions")
     for source in ("vies", "contracts", "tenders", "eu_funds"):
         assert f"✅ {texts['report.flags']}: {texts['report.no_flags']}\n" in without(source)
+        assert f"• {texts['summary.no_flags']}\n" in without(source)
 
 
 # --- Public contracts ---

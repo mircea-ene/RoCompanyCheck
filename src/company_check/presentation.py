@@ -67,9 +67,26 @@ def has_gaps(results: Sequence[SourceResult]) -> bool:
     return any(result.status == "failed" or result.partial for result in results)
 
 
+def _lacks_flag_source(report: Report) -> bool:
+    """Whether the report is from before a source that can raise a flag."""
+    return any(report.result(source) is None for source in FLAG_SOURCES)
+
+
+def summary_texts(report: Report) -> list[str]:
+    """The sentences of the summary, as they are shown.
+
+    That no check raised a flag was written when the report had every source of its time. Now it would claim too much.
+    """
+    replaced = {}
+    if _lacks_flag_source(report):
+        replaced = {texts["summary.no_flags"]: texts["summary.no_flags.gaps"] for texts in TEXTS.values()}
+    return [replaced.get(sentence.text, sentence.text) for sentence in report.sentences]
+
+
 def no_flags(report: Report, lang: Lang) -> str:
-    lacking = any(report.result(source) is None for source in FLAG_SOURCES)
-    return TEXTS[lang]["report.no_flags.gaps" if lacking or has_gaps(report.results) else "report.no_flags"]
+    return TEXTS[lang][
+        "report.no_flags.gaps" if _lacks_flag_source(report) or has_gaps(report.results) else "report.no_flags"
+    ]
 
 
 def value_text(fact: Fact, lang: Lang) -> str:
@@ -145,8 +162,9 @@ def _sanction_notes(result: SourceResult, lang: Lang) -> list[str]:
         texts[f"sanctions.{key}"].format(date=listed_on, count=matches),
         *([texts["sanctions.unsure"]] if matches else []),
         texts["sanctions.people"],
+        texts["sanctions.checked"].format(date=listed_on, checked=day(result.retrieved_at, lang)),
         # Nothing else makes the result partial.
-        *([texts["sanctions.old"].format(date=listed_on)] if result.partial else []),
+        *([texts["sanctions.old"]] if result.partial else []),
     ]
 
 

@@ -150,16 +150,20 @@ def eu_funds(*newest: Project, **values) -> SourceResult:
     )
 
 
-LIST_DATE = date(2026, 12, 18)
+LIST_DATE = date(2026, 12, 8)
 
 
 def sanctions(matches: int = 0, partial: bool = False) -> SourceResult:
-    """The first three of the organisations with the name are given."""
+    """The first three of the organisations with the name are given. The list was compared long ago if `partial`."""
+    checked = datetime(2026, 12, 12 if partial else 22, 23, 30, tzinfo=UTC)
     facts = [fact("sanctions", "matches", matches, as_of=LIST_DATE)]
     facts += [
         fact("sanctions", "reference", f"EU.{number}.99", number, LIST_DATE) for number in range(1, min(matches, 3) + 1)
     ]
-    return SourceResult(source="sanctions", status="ok", facts=facts, partial=partial, as_of=LIST_DATE)
+    facts = [found.model_copy(update={"retrieved_at": checked}) for found in facts]
+    return SourceResult(
+        source="sanctions", status="ok", facts=facts, partial=partial, retrieved_at=checked, as_of=LIST_DATE
+    )
 
 
 def won(**values) -> SourceResult:
