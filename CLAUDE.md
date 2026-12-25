@@ -23,6 +23,7 @@ company-check import-onrc                # trade registry, about 6 minutes and 1
 company-check import-contracts           # public contracts (SEAP) since Q4 2024, about 130 MB
 company-check import-eu-funds            # EU-funded projects of 2014-2020, about 12 MB; needs the registry
 company-check import-sanctions           # EU sanctions list, about 35 MB
+company-check import-balances            # balance sheets of 2008-2023, about 6 minutes and 1 GB
 company-check graph > docs/graph.md      # after any change to the workflow in graph.py
 ```
 
@@ -38,9 +39,10 @@ One check is a LangGraph workflow (`graph.py`, drawn in `docs/graph.md`): `compa
 - **Always run it through `report.build_report`**, which handles the cache, the daily limit and saving, and keeps LangSmith tracing off. Invoking the graph directly could send report data to a third party.
 - `Deps` (`graph.py`) carries the HTTP client, pool, Claude client, settings and clock. Tests replace them there.
 - Sources (`sources/`) return a `SourceResult` made of `Fact`s with stable IDs, a URL and dates. `contracts`, `tenders` and `eu_funds` have no facts but `awards` or `projects`, which rules, summary and watches do not see. Sources report failure as `status="failed"` or `partial=True` rather than raising. `rules.py` turns facts into flags.
+- `anaf_financials` keeps the three newest years, asked live, in `facts`. Earlier ones are in `older`, for the user only: rules, watches and Claude never see them. `sources/balances.py` reads them from the import, and asks ANAF for a year from 2019 on that the files lack. A year in `older.missing` could not be checked, which is not the same as a year without a balance sheet.
 - `models.py` lists the sources: `SOURCES` (all), `WATCHED_SOURCES` (followed by watches), `IMPORTED_SOURCES` (later sources read from an import, so not `registry`: a partial result of theirs does not shorten the reuse of a report) and `FLAG_SOURCES` (can raise a flag). A new source goes into each list it belongs to, into `graph._FETCHING`, and into `texts.py` as `source.<name>`; `presentation._SINGULAR` needs it if its Romanian name is singular. A stored report that lacks a source says so and is not reused.
 - A new imported dataset also needs a lock and a look id in `db.py` and a time limit in `updates.Dataset`. `onrc_look` holds only the registry's row, because released versions read it without a filter; the others use `dataset_look`. A new live source goes through `common.request_live`, so that it cannot delay a check for long.
-- `sources/onrc.py`, `sources/seap.py`, `sources/funds.py` and `sources/sanctions.py` are different: they import published files into Postgres, each in one transaction that replaces the old data at the end. `updates.py` does this in the background of the running bot, on a schedule for each dataset, and an advisory lock for each keeps two imports apart.
+- `sources/onrc.py`, `sources/seap.py`, `sources/funds.py`, `sources/sanctions.py` and the import in `sources/balances.py` are different: they import published files into Postgres, each in one transaction that replaces the old data at the end. `updates.py` does this in the background of the running bot, on a schedule for each dataset, and an advisory lock for each keeps two imports apart.
 - The value of a public contract must never be added up: each partner has the full value, and a framework states a maximum that its later contracts repeat.
 - `watch.py` rechecks watched companies daily. It compares with its own stored baseline and its memory of court cases, not with the report cache.
 - Presentation is shared by three outputs: `presentation.py` and `details.py` feed the command line, the PDF (`pdf.py`) and the chat (`views.py` for reports, `messages.py` for everything else and for sending). All user-facing text is in `texts.py`, in Romanian and English.
@@ -48,7 +50,7 @@ One check is a LangGraph workflow (`graph.py`, drawn in `docs/graph.md`): `compa
 
 ## Rules that must hold
 
-- **Claude receives only financial figures**: no company name, no names of people, no text from a source. It describes the figures through placeholders, and `summary.verify` rejects sentences the facts do not support. Code writes every sentence about status, courts and flags.
+- **Claude receives only financial figures**: no company name, no names of people, no text from a source. It describes the figures through placeholders, and `summary.verify` rejects sentences the facts do not support. Code writes every sentence about status, courts, flags and the years before the last three.
 - **A failed or partial source is never shown as a clean result.** Reports, flags, summary and watches must all say what could not be checked.
 - **Names of people** (representatives, parties in court cases) are shown to the user, but never logged, never sent to Claude and never put in code, tests, docs or commit messages. Use invented data such as `EXEMPLU SRL`.
 - **Logs** contain the kind of an error (`logs.kind_of`), never its text, which can quote a user, a source or the bot token. What a user writes or searches for is not logged.

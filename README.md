@@ -6,7 +6,7 @@ A Telegram bot that checks **Romanian companies**. Send a name or a tax ID (CUI)
 
 - **Status:** active, inactive, struck off, insolvent
 - **Tax status:** VAT registration and since when, e-Factura, and whether the VAT number is valid in the EU
-- **Finances:** revenue, profit, debt, equity and simple ratios from the yearly balance sheets
+- **Finances:** revenue, profit, debt, equity and simple ratios from the yearly balance sheets, back to 2008, three years at a time
 - **Court cases:** how many, who started them, who is suing the company, and its creditors if it is insolvent
 - **People:** administrators and other legal representatives
 - **Public money:** public contracts, large EU tenders and EU-funded projects
@@ -20,13 +20,14 @@ A Telegram bot that checks **Romanian companies**. Send a name or a tax ID (CUI)
 1. You send a name or a CUI. If several companies have similar names, you choose one.
 2. The bot collects the data from the official public sources below.
 3. Fixed rules in code raise the warning flags.
-4. Claude writes a few sentences about the financial figures. It receives only numbers, no names, and code checks each sentence before it is shown.
+4. Claude writes a few sentences about the financial figures of the last three years. It receives only numbers, no names, and code checks each sentence before it is shown. Code writes the sentences about the older years.
 
 If a source doesn't answer, the report says so instead of treating the company as clean.
 
 | Source | Data |
 |---|---|
 | [ANAF](https://www.anaf.ro) | Tax status, VAT, balance sheets |
+| [Ministry of Finance, on data.gov.ro](https://data.gov.ro/organization/mfp) | Balance sheets of 2008-2023 ([OGL](https://www.nationalarchives.gov.uk/doc/open-government-licence/) and [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) |
 | [ONRC, on data.gov.ro](https://data.gov.ro/organization/onrc) | Names, registry status, legal representatives ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) |
 | [portal.just.ro](http://portal.just.ro) | Court cases |
 | [VIES](https://ec.europa.eu/taxation_customs/vies/) | Whether the VAT number is valid in the EU |
@@ -49,10 +50,11 @@ company-check import-onrc       # trade registry, about 6 minutes and 1.1 GB
 company-check import-contracts  # public contracts, about 130 MB
 company-check import-eu-funds   # EU-funded projects, after the registry, about 12 MB
 company-check import-sanctions  # EU sanctions list, about 35 MB
+company-check import-balances   # balance sheets of 2008-2023, about 6 minutes and 1 GB
 company-check bot
 ```
 
-While it runs, the bot looks for new files once a day and imports them by itself.
+The imported data takes about 3 GB of disk. While it runs, the bot looks for new files once a day and imports them by itself.
 
 Send `/start` to your bot. It replies with your Telegram ID: add it to `ALLOWED_USER_IDS` in `.env` and restart. Only the users listed there can use the bot.
 
@@ -70,11 +72,13 @@ On 25 December 2026 the bot checked 30 companies: profitable, loss-making, very 
 
 - The bank's and the insurer's balance sheets could not be read, and their reports said so.
 - A report took about 9 seconds, up to 94 for companies with very many court cases, and cost about 1 cent.
+- The imported history was compared with ANAF for 35 companies and the years 2019-2022: 1,547 of 1,547 figures were the same. 3 of 122 balance sheets were missing from the files, so the bot asks ANAF for such a year.
 - This shows that the bot repeats its sources correctly in this sample, not that the sources are right. Public contracts, tenders, EU projects and sanctions matches were not part of it.
 
 ## Limitations
 
 - Balance sheets of banks and insurers use other forms and are not read.
+- ANAF answers only for 2019 and later. Balance sheets of 2008-2018 come from yearly files, could not be compared with ANAF, and can lack one that was filed late.
 - Court cases are matched by company name, so some can be missed or belong to a company with a similar name.
 - Registry data comes from a periodic file, so very recent changes and new companies can be missing.
 - Public contracts don't include small direct purchases. Their values are shown one by one and never added up, because the published data repeats them.
