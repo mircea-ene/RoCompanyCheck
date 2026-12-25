@@ -6,6 +6,7 @@ import pytest
 
 from company_check import db
 from company_check.config import Settings
+from company_check.details import FIGURES
 
 NOW = datetime(2026, 12, 23, 10, tzinfo=UTC)
 
@@ -75,6 +76,27 @@ async def test_init_schema_adds_the_table_of_the_looks_during_an_import(pool):
 
     assert await db.fetch_look(pool, db.CONTRACTS_LOOK) is None
     assert (await db.fetch_look(pool, db.REGISTRY_LOOK))["attempt"] == 2
+
+
+async def test_init_schema_adds_the_tables_of_the_balance_sheets_during_an_import(pool):
+    """To a database from before them."""
+    await pool.execute("DROP TABLE balance_sheet, balance_import")
+    async with pool.acquire() as writer, writer.transaction():
+        await writer.execute("INSERT INTO onrc_company VALUES (1, 'J40/1/2000', NULL)")
+
+        await asyncio.wait_for(db.init_schema(pool), 5)
+
+    columns = await pool.fetch(
+        "SELECT attname, format_type(atttypid, atttypmod) AS kind FROM pg_attribute "
+        "WHERE attrelid = to_regclass('balance_sheet') AND attnum > 0 ORDER BY attnum"
+    )
+    assert [tuple(column) for column in columns] == [
+        ("cui", "integer"),
+        ("year", "smallint"),
+        *((key, "bigint") for key in FIGURES),
+    ]
+    assert await pool.fetchval("SELECT count(*) FROM balance_import") == 0
+    assert await db.fetch_look(pool, db.BALANCES_LOOK) is None
 
 
 async def test_the_released_version_finds_only_the_look_for_the_registry(pool):

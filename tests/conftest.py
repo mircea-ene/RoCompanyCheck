@@ -16,7 +16,7 @@ _TEST_DATABASE = "company_check_test"
 _TABLES = (
     "onrc_company, onrc_name, onrc_representative, onrc_status_name, onrc_import, onrc_look, dataset_look, "
     "seap_contract, seap_import, eu_project, eu_project_import, sanctioned_name, sanctions_import, "
-    "report_cache, daily_checks, watch, user_lang"
+    "balance_sheet, balance_import, report_cache, daily_checks, watch, user_lang"
 )
 # The query options of TEST_DATABASE_URL that are understood, and the asyncpg arguments they set.
 _URL_OPTIONS = {

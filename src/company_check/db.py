@@ -11,9 +11,11 @@ from company_check.config import Settings
 # imports of the same dataset apart.
 _SCHEMA_LOCK = 7_301_001
 REGISTRY_LOCK, CONTRACTS_LOCK, FUNDS_LOCK, SANCTIONS_LOCK = 7_301_002, 7_301_003, 7_301_004, 7_301_005
+BALANCES_LOCK = 7_301_006
 
 # Which look for new files is whose. They are stored, so they must never change.
 REGISTRY_LOOK, CONTRACTS_LOOK, FUNDS_LOOK, SANCTIONS_LOOK = 1, 2, 3, 4
+BALANCES_LOOK = 5
 
 # What finds companies by name. An import builds them on a new table, which then takes the place of the old one.
 NAME_INDEXES = {
@@ -113,13 +115,25 @@ CREATE TABLE IF NOT EXISTS sanctioned_name (search text COLLATE "C" NOT NULL, re
 CREATE TABLE IF NOT EXISTS sanctions_import (
     file_date date NOT NULL, imported_at timestamptz NOT NULL, checked_at timestamptz NOT NULL
 );
+-- The balance sheets of the yearly files, one row for each company and year. The figures are in lei, but `employees` is
+-- a number of people. Null: blank or zero in the file.
+CREATE TABLE IF NOT EXISTS balance_sheet (
+    cui integer, year smallint, net_revenue bigint, total_income bigint, total_expenses bigint, net_profit bigint,
+    net_loss bigint, fixed_assets bigint, current_assets bigint, inventories bigint, receivables bigint, cash bigint,
+    total_equity bigint, total_debt bigint, employees bigint, PRIMARY KEY (cui, year)
+);
+-- One row: the years in the table above. `resources` are the files: the year, the kind, the id and the time of the last
+-- change of each, with spaces between them.
+CREATE TABLE IF NOT EXISTS balance_import (
+    years smallint[] NOT NULL, resources text[] NOT NULL, imported_at timestamptz NOT NULL
+);
 -- One row: when the bot last looked for a new registry file, which attempt of that day it was, and when it looks next.
 -- An earlier version reads the row without asking which, so the looks for other datasets must not be here.
 CREATE TABLE IF NOT EXISTS onrc_look (
     id integer PRIMARY KEY, looked_at timestamptz NOT NULL, attempt integer NOT NULL, next_at timestamptz NOT NULL
 );
--- The same for the other datasets, one row for each: 2 the public contracts, 3 the EU-funded projects and 4 the EU
--- sanctions list.
+-- The same for the other datasets, one row for each: 2 the public contracts, 3 the EU-funded projects, 4 the EU
+-- sanctions list and 5 the balance sheets.
 CREATE TABLE IF NOT EXISTS dataset_look (
     id integer PRIMARY KEY, looked_at timestamptz NOT NULL, attempt integer NOT NULL, next_at timestamptz NOT NULL
 );

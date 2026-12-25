@@ -21,7 +21,7 @@ from test_onrc import STATUS_HEADER, STATUSES, Portal, csv, stored
 from company_check import bot as app
 from company_check import db, updates
 from company_check.presentation import BUCHAREST
-from company_check.sources import funds, onrc, sanctions, seap
+from company_check.sources import balances, funds, onrc, sanctions, seap
 
 NEW, OLDER = date(2026, 12, 3), date(2026, 11, 5)
 
@@ -373,8 +373,14 @@ async def one_tick(monkeypatch, deps) -> None:
 
 
 def test_the_bot_updates_every_dataset_and_each_has_its_own_look():
-    assert updates.DATASETS == (updates.REGISTRY, updates.CONTRACTS, updates.FUNDS, updates.SANCTIONS)
-    assert [dataset.look_id for dataset in updates.DATASETS] == [1, 2, 3, 4]
+    assert updates.DATASETS == (
+        updates.REGISTRY,
+        updates.CONTRACTS,
+        updates.FUNDS,
+        updates.SANCTIONS,
+        updates.BALANCES,
+    )
+    assert [dataset.look_id for dataset in updates.DATASETS] == [1, 2, 3, 4, 5]
 
 
 @pytest.mark.parametrize(
@@ -444,7 +450,13 @@ async def trickle(first: bytes, wait=asyncio.sleep):
 
 def test_each_dataset_has_a_limit():
     hours = {dataset.name: dataset.limit / timedelta(hours=1) for dataset in updates.DATASETS}
-    assert hours == {"registry": 2, "public contracts": 1, "EU-funded projects": 1, "EU sanctions list": 1}
+    assert hours == {
+        "registry": 2,
+        "public contracts": 1,
+        "EU-funded projects": 1,
+        "EU sanctions list": 1,
+        "balance sheets": 2,
+    }
 
 
 @pytest.mark.parametrize("phase", ["download", "reading", "transaction"])
@@ -541,3 +553,17 @@ async def test_a_sanctions_list_that_is_cut_off_is_asked_for_again_on_the_same_d
     error = sanctions.ImportFailedError("no column")
     await updates.look_if_due(bot, updates.SANCTIONS)
     assert (await db.fetch_look(bot.pool, 4))["next_at"].astimezone(BUCHAREST).date() == date(2026, 12, 24)
+
+
+async def test_the_bot_imports_the_balance_sheets(bot, clock, monkeypatch):
+    ran = []
+
+    async def import_latest(pool, client):
+        ran.append(client is bot.http)
+
+    monkeypatch.setattr(balances, "import_latest", import_latest)
+
+    await updates.look_if_due(bot, updates.BALANCES)
+
+    assert ran == [True]
+    assert (await db.fetch_look(bot.pool, 5))["next_at"] > clock.now + timedelta(hours=3)

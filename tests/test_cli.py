@@ -134,6 +134,20 @@ def test_import_sanctions(fakes, monkeypatch, force):
     assert "force" not in fakes
 
 
+@pytest.mark.parametrize("force", [False, True])
+def test_import_balances(fakes, monkeypatch, force):
+    async def import_latest(pool, client, force=False):
+        fakes["balances"] = force
+        return 2023
+
+    monkeypatch.setattr(cli.balances, "import_latest", import_latest)
+
+    cli.main(["import-balances", *(["--force"] if force else [])])
+
+    assert (fakes["schema"], fakes["balances"], fakes["pool"].closed) == (True, force, True)
+    assert "force" not in fakes
+
+
 async def test_import_eu_funds_says_that_the_registry_must_be_imported_first(
     pool, database_arguments, monkeypatch, caplog
 ):
@@ -260,6 +274,7 @@ def test_find_failure_does_not_leak(find, caplog):
         ("import-contracts", "or newer ones"),
         ("import-eu-funds", "cannot be read now"),
         ("import-sanctions", "older or much shorter"),
+        ("import-balances", "much smaller"),
     ],
 )
 def test_the_help_says_all_that_force_accepts(capsys, command, said):

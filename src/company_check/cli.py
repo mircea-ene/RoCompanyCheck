@@ -35,7 +35,7 @@ from company_check.presentation import (
     summary_texts,
 )
 from company_check.report import build_report
-from company_check.sources import funds, sanctions, seap
+from company_check.sources import balances, funds, sanctions, seap
 from company_check.sources.common import ImportFailedError
 from company_check.sources.onrc import import_latest
 from company_check.texts import TEXTS, Lang, format_date, printable
@@ -175,6 +175,14 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="import even if this list is already there, or is older or much shorter than the one that is there",
     )
+    import_balances = commands.add_parser(
+        "import-balances", help="import the balance sheets of 2008-2023 from data.gov.ro"
+    )
+    import_balances.add_argument(
+        "--force",
+        action="store_true",
+        help="import even if these files are already there, or a year imported before has no file or is much smaller",
+    )
     check = commands.add_parser("check", help="check one company and print the report")
     check.add_argument("cui", help="the company's CUI, with or without RO")
     check.add_argument("--lang", choices=("ro", "en"), default="en")
@@ -215,6 +223,8 @@ def main(argv: list[str] | None = None) -> None:
         action, run = "import", _import(funds.import_latest, args.force)
     elif args.command == "import-sanctions":
         action, run = "import", _import(sanctions.import_latest, args.force)
+    elif args.command == "import-balances":
+        action, run = "import", _import(balances.import_latest, args.force)
     else:
         action, run = "import", _import(import_latest, args.force)
     try:

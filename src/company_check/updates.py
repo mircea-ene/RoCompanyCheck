@@ -20,7 +20,7 @@ from company_check.db import create_pool
 from company_check.graph import Deps
 from company_check.logs import kind_of
 from company_check.presentation import BUCHAREST, is_old
-from company_check.sources import funds, sanctions, seap
+from company_check.sources import balances, funds, sanctions, seap
 from company_check.sources.common import ImportFailedError, ImportRunningError, may_be_temporary
 from company_check.sources.onrc import import_latest
 
@@ -74,13 +74,19 @@ async def _update_sanctions(pool: asyncpg.Pool, deps: Deps) -> None:
         raise httpx.RemoteProtocolError("the list was cut off") from None
 
 
+async def _update_balances(pool: asyncpg.Pool, deps: Deps) -> None:
+    await balances.import_latest(pool, deps.http)
+
+
 # Its files have more than 1 GB, and take minutes even when all is well.
 REGISTRY = Dataset(db.REGISTRY_LOOK, "registry", _update_registry, limit=timedelta(hours=2))
 CONTRACTS = Dataset(db.CONTRACTS_LOOK, "public contracts", _update_contracts)
 FUNDS = Dataset(db.FUNDS_LOOK, "EU-funded projects", _update_funds)
 SANCTIONS = Dataset(db.SANCTIONS_LOOK, "EU sanctions list", _update_sanctions)
+# Its files have about 1 GB.
+BALANCES = Dataset(db.BALANCES_LOOK, "balance sheets", _update_balances, limit=timedelta(hours=2))
 # The projects come after the registry, whose names they need.
-DATASETS = (REGISTRY, CONTRACTS, FUNDS, SANCTIONS)
+DATASETS = (REGISTRY, CONTRACTS, FUNDS, SANCTIONS, BALANCES)
 
 
 def _tomorrow(now: datetime) -> datetime:
