@@ -639,3 +639,28 @@ async def test_anaf_is_not_asked_when_the_imported_years_have_rows(pool, portal,
 
     assert anaf.asked == []
     assert revenue_years(older) == [2019, 2020]
+
+
+@pytest.mark.parametrize("answer", ["failed", "partial"])
+async def test_without_any_figures_an_imported_year_proves_nothing(pool, portal, anaf, answer):
+    # As of a bank: the files have only the standard form, and ANAF's answers cannot be read.
+    for year in (*range(2008, 2019), 2023):
+        portal.add(year, f"WEB_UU_AN{year}.txt", table((12, 100)))
+    await run(pool, portal)
+    anaf.answers = dict.fromkeys(range(2019, 2023), "none") | {2021: answer}
+
+    older = await balances.fetch_older(pool, None, 11, 2023)
+
+    assert older.facts == []
+    assert older.missing == [*range(2008, 2019), 2021]
+
+
+async def test_imported_years_are_checked_when_anaf_has_none_for_all_the_others(pool, portal, anaf):
+    for year in (*range(2008, 2019), 2023):
+        portal.add(year, f"WEB_UU_AN{year}.txt", table((12, 100)))
+    await run(pool, portal)
+    anaf.answers = dict.fromkeys(range(2019, 2023), "none")
+
+    older = await balances.fetch_older(pool, None, 11, 2023)
+
+    assert (older.facts, older.missing) == ([], [])

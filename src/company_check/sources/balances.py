@@ -279,6 +279,11 @@ async def fetch_older(
                     facts += result.facts
     except TimeoutError as error:
         log_failure(logger, _FINANCIALS_SOURCE, error)
+    unanswered = [year for year in live if year not in answered]
+    # The files have only the standard form. Of a bank or an insurer, say, they have no row and ANAF's answers cannot be
+    # read, so without any figure the missing rows of the years before ANAF's prove nothing.
+    if unanswered and not facts:
+        missing = list(range(FIRST_YEAR, min(before, FIRST_LIVE_YEAR)))
     # Also an imported year: its file alone cannot show that there is no balance sheet.
-    missing += [year for year in live if year not in answered]
+    missing += unanswered
     return Older(facts=sorted(facts, key=lambda fact: fact.as_of), since=FIRST_YEAR, missing=missing)
