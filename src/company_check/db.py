@@ -10,7 +10,7 @@ from company_check.config import Settings
 _SCHEMA_LOCK = 7_301_001
 
 # Which row of onrc_look is whose.
-REGISTRY_LOOK, CONTRACTS_LOOK, FUNDS_LOOK = 1, 2, 3
+REGISTRY_LOOK, CONTRACTS_LOOK, FUNDS_LOOK, SANCTIONS_LOOK = 1, 2, 3, 4
 
 # What finds companies by name. An import builds them on a new table, which then takes the place of the old one.
 NAME_INDEXES = {
@@ -94,8 +94,14 @@ CREATE TABLE IF NOT EXISTS eu_project_import (
     programme text NOT NULL, file_date date, resource text NOT NULL, dataset_url text NOT NULL,
     imported_at timestamptz NOT NULL, registry_date date NOT NULL
 );
--- One row for each dataset, 1 the registry, 2 the public contracts and 3 the EU-funded projects: when the bot last
--- looked for a new file, which attempt of that day it was, and when it looks next.
+-- The EU sanctions list: each name of an organisation on it, as names.search_name makes it, and the EU reference number
+-- of the organisation. The names of people on the list must never be stored.
+CREATE TABLE IF NOT EXISTS sanctioned_name (search text COLLATE "C" NOT NULL, reference text NOT NULL);
+{_create_index("sanctioned_name_search_idx", "sanctioned_name", "btree (search)")}
+-- One row: the date that the list above gives itself.
+CREATE TABLE IF NOT EXISTS sanctions_import (file_date date NOT NULL, imported_at timestamptz NOT NULL);
+-- One row for each dataset, 1 the registry, 2 the public contracts, 3 the EU-funded projects and 4 the EU sanctions
+-- list: when the bot last looked for a new file, which attempt of that day it was, and when it looks next.
 CREATE TABLE IF NOT EXISTS onrc_look (
     id integer PRIMARY KEY, looked_at timestamptz NOT NULL, attempt integer NOT NULL, next_at timestamptz NOT NULL
 );

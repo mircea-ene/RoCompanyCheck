@@ -12,6 +12,7 @@ from facts import (
     healthy,
     own_case,
     registry,
+    sanctions,
 )
 
 from company_check.models import SourceResult
@@ -236,3 +237,16 @@ def test_a_struck_off_registration_is_not_the_end_when_another_could_not_be_chec
     assert "deregistered" in codes(only_old)
     partly = codes(only_old.model_copy(update={"partial": True}))
     assert "deregistered" not in partly and "insolvency_status" in partly
+
+
+def test_the_name_of_a_sanctioned_organisation_is_a_warning():
+    results = [*healthy()[:-1], sanctions(5)]
+
+    (flag,) = evaluate(results, TODAY)
+
+    assert (flag.code, flag.severity) == ("sanctions_name_match", "warning")
+    assert flag.fact_ids == ["sanctions.matches", *(f"sanctions.reference.{number}" for number in (1, 2, 3))]
+    # An old list still has the name.
+    assert evaluate([*healthy()[:-1], sanctions(1, partial=True)], TODAY)
+    lost = sanctions(1).model_copy(update={"status": "failed"})
+    assert evaluate([*healthy()[:-1], sanctions()], TODAY) == evaluate([*healthy()[:-1], lost], TODAY) == []

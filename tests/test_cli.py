@@ -19,6 +19,7 @@ from facts import (
     company,
     detailed_courts,
     financials,
+    healthy,
     registry,
     registry_of,
     represented,
@@ -116,6 +117,20 @@ def test_import_eu_funds(fakes, monkeypatch, force):
     cli.main(["import-eu-funds", *(["--force"] if force else [])])
 
     assert (fakes["schema"], fakes["funds"], fakes["pool"].closed) == (True, force, True)
+    assert "force" not in fakes
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_import_sanctions(fakes, monkeypatch, force):
+    async def import_latest(pool, client, force=False):
+        fakes["sanctions"] = force
+        return date(2026, 12, 18)
+
+    monkeypatch.setattr(cli.sanctions, "import_latest", import_latest)
+
+    cli.main(["import-sanctions", *(["--force"] if force else [])])
+
+    assert (fakes["schema"], fakes["sanctions"], fakes["pool"].closed) == (True, force, True)
     assert "force" not in fakes
 
 
@@ -377,7 +392,7 @@ def test_check_in_romanian_and_forced(check, capsys):
 
 
 def test_check_without_flags_says_so(check, capsys):
-    check["outcome"] = REPORT.model_copy(update={"flags": [], "results": [company()]})
+    check["outcome"] = REPORT.model_copy(update={"flags": [], "results": healthy()})
     cli.main(["check", "14399840"])
     assert "Flags\n- none\n" in capsys.readouterr().out
 

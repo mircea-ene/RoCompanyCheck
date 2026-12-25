@@ -19,9 +19,11 @@ from facts import (
     eu_award,
     eu_funds,
     financials,
+    healthy,
     project,
     registry,
     represented,
+    sanctions,
     tenders,
     vies,
     won,
@@ -347,7 +349,8 @@ def test_the_tax_status_in_the_command_line(lang):
 
     assert f"- {texts['fact.vat_payer']}: {texts['yes']}\n" in printed(vies())
     assert f"- {texts['fact.valid']}: {texts['yes']}\n" in printed(vies())
-    assert f"- {texts['fact.valid']}: {texts['no']}\n{texts['vies.invalid']}\n" in printed(vies(False))
+    assert f"- {texts['fact.valid']}: {texts['no']}\n" in printed(vies(False))
+    assert f"\n{texts['vies.invalid']}\n" in printed(vies(False))
 
     name = f"{texts['source.vies'][0].upper()}{texts['source.vies'][1:]}"
     # In the section, and among the sources.
@@ -503,3 +506,55 @@ def test_an_amount_in_another_currency_is_never_shown_as_lei():
     assert "COMUNA EXEMPLU: 3 February 2026 · 1,500 EUR" in lines
     assert "COMUNA EXEMPLU: 3 February 2026 · 1,600" in lines
     assert not any("lei" in line for line in lines)
+
+
+# --- The EU sanctions list, and what must be looked up by hand ---
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_sanctions_list_in_the_command_line_and_in_the_pdf(lang):
+    texts, old = TEXTS[lang], make()
+    day = "18.12.2026" if lang == "ro" else "18 December 2026"
+
+    def with_list(*result) -> Report:
+        return old.model_copy(update={"results": [*old.results, *result]})
+
+    said = texts["sanctions.one"].format(date=day)
+    matched = with_list(sanctions(1, partial=True))
+    late = texts["sanctions.old"].format(date=day)
+    for details in (True, False):
+        text = cli._report_text(matched, lang, details)
+        for expected in (said, texts["sanctions.unsure"], texts["sanctions.people"], late):
+            assert text.count(expected) == 1 + details, expected
+    assert f"- {texts['fact.reference']}: EU.1.99\n" in cli._report_text(matched, lang, True)
+    for expected in (said, texts["sanctions.unsure"], texts["sanctions.people"], late, "EU.1.99"):
+        assert squashed(expected) in pdf_text(matched, lang)
+
+    # Neither says anything of the list if it was not checked, but that.
+    name = f"{texts['source.sanctions'][0].upper()}{texts['source.sanctions'][1:]}"
+    for report, status in (
+        (with_list(failed("sanctions")), texts["status.one.failed"]),
+        (with_list(), texts["details.not_in_report"]),
+    ):
+        printed = cli._report_text(report, lang, True)
+        assert printed.count(f"- {name}: {status}\n") == 2 and texts["sanctions.people"] not in printed
+        written = pdf_text(report, lang)
+        assert squashed(f"{name}: {status}") in written and squashed(texts["sanctions.people"]) not in written
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_no_flags_in_a_report_from_before_the_sanctions_list(lang):
+    texts = TEXTS[lang]
+    now = make().model_copy(update={"results": healthy()})
+    old = now.model_copy(update={"results": healthy()[:-1]})
+
+    assert f"\n- {texts['report.no_flags']}\n" in cli._report_text(now, lang, False)
+    assert f"\n- {texts['report.no_flags.gaps']}\n" in cli._report_text(old, lang, False)
+    assert squashed(texts["report.no_flags.gaps"]) in pdf_text(old, lang)
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_register_of_pledges_is_linked_beside_the_tax_debts(lang):
+    note = TEXTS[lang]["details.pledges_note"]
+    assert f"{note}\nhttps://mj.rnpm.ro/\n" in cli._report_text(make(), lang, True)
+    assert squashed(note) + "https://mj.rnpm.ro/" in pdf_text(make(), lang)

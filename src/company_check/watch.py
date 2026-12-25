@@ -152,6 +152,17 @@ def _renamed(old: Report, new: Report) -> bool:
     return name_searched(old.company.name) != name_searched(new.company.name)
 
 
+def first_baseline(report: Report) -> str:
+    """What a new watch stores of the report its user has seen: only what is watched, also of the flags.
+
+    The summary can be about any source, and is not compared.
+    """
+    results = [result for result in report.results if result.source in WATCHED_SOURCES]
+    flags = [flag for flag in report.flags if _sources_of(flag) <= set(WATCHED_SOURCES)]
+    kept = {"results": results, "flags": flags, "sentences": []}
+    return report.model_copy(update=kept).model_dump_json(exclude=DETAILS)
+
+
 def merge(old: Report, new: Report) -> tuple[Report, Report]:
     """The two reports made comparable: what was known, and what is known now, which is the next baseline.
 
@@ -170,7 +181,7 @@ def merge(old: Report, new: Report) -> tuple[Report, Report]:
     day = new.created_at.astimezone(BUCHAREST).date()
     return (
         old.model_copy(update={"results": before, "flags": evaluate(before, day)}),
-        new.model_copy(update={"results": after, "flags": evaluate(after, day)}),
+        new.model_copy(update={"results": after, "flags": evaluate(after, day), "sentences": []}),
     )
 
 

@@ -5,14 +5,14 @@ from datetime import date, datetime
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
-from company_check.models import SOURCES, Company, Fact, Report, SourceResult
+from company_check.models import FLAG_SOURCES, SOURCES, Company, Fact, Report, SourceResult
 from company_check.texts import TEXTS, Lang, format_date, format_quarter
 
 BUCHAREST = ZoneInfo("Europe/Bucharest")
 # The registry's file comes out about monthly, so older data means that something is wrong.
 _OLD_AFTER_DAYS = 60
 # The sources whose name is singular, and feminine in Romanian.
-_SINGULAR = ("anaf_company", "vies")
+_SINGULAR = ("anaf_company", "vies", "sanctions")
 _DATE_KEYS = (
     "registration_date",
     "vat_since",
@@ -68,7 +68,8 @@ def has_gaps(results: Sequence[SourceResult]) -> bool:
 
 
 def no_flags(report: Report, lang: Lang) -> str:
-    return TEXTS[lang]["report.no_flags.gaps" if has_gaps(report.results) else "report.no_flags"]
+    lacking = any(report.result(source) is None for source in FLAG_SOURCES)
+    return TEXTS[lang]["report.no_flags.gaps" if lacking or has_gaps(report.results) else "report.no_flags"]
 
 
 def value_text(fact: Fact, lang: Lang) -> str:
@@ -133,10 +134,28 @@ def old_registry(file_date: date | None, today: date, lang: Lang) -> list[str]:
     return [TEXTS[lang]["registry.old"].format(date=format_date(file_date, lang))]
 
 
+def _sanction_notes(result: SourceResult, lang: Lang) -> list[str]:
+    """What the comparison with the EU sanctions list found, first, and how to read it."""
+    if result.status == "failed":
+        return []
+    texts, listed_on = TEXTS[lang], format_date(result.as_of, lang)
+    matches = next(fact.value for fact in result.facts if fact.key == "matches")
+    key = "none" if not matches else "one" if matches == 1 else "many"
+    return [
+        texts[f"sanctions.{key}"].format(date=listed_on, count=matches),
+        *([texts["sanctions.unsure"]] if matches else []),
+        texts["sanctions.people"],
+        # Nothing else makes the result partial.
+        *([texts["sanctions.old"].format(date=listed_on)] if result.partial else []),
+    ]
+
+
 def result_notes(report: Report, result: SourceResult, lang: Lang) -> list[str]:
     """What the reader must know about a source in this report."""
     if result.source == "registry":
         return old_registry(result.as_of, report.created_at.astimezone(BUCHAREST).date(), lang)
+    if result.source == "sanctions":
+        return _sanction_notes(result, lang)
     if any(fact.id == "vies.valid" and fact.value is False for fact in result.facts):
         return [TEXTS[lang]["vies.invalid"]]
     return source_notes(result.source, lang)

@@ -1,0 +1,227 @@
+"""The names of organisations on the EU list of financial sanctions, imported to be compared with a company's name.
+
+The list also names people. Only rows of the type for enterprises are read, and nothing of the others is stored or
+logged. A list that is cut off must never be stored: a name that is missing would read as "no organisation with this
+name". The server gives no size, and has ended the file early as if it were complete.
+"""
+
+import asyncio
+import csv
+import io
+import logging
+from contextlib import aclosing
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import asyncpg
+import httpx
+
+from company_check.models import Fact, SourceResult
+from company_check.names import search_name
+from company_check.sources.common import ImportFailedError, ImportRunningError, download, log_failure
+
+_SOURCE = "sanctions"
+_HOST = "webgate.ec.europa.eu"
+# The token is public: it is part of the official link.
+LIST_URL = f"https://{_HOST}/fsd/fsf/public/files/csvFullSanctionsList_1_1/content?token=dG9rZW4tMjAxNw"
+# The European Commission's own site for people, where the list can be searched by name.
+PAGE_URL = "https://data.europa.eu/apps/eusanctionstracker/"
+
+_DATE, _ENTITY, _REFERENCE, _TYPE, _NAME = COLUMNS = (
+    "fileGenerationDate",
+    "Entity_LogicalId",
+    "Entity_EU_ReferenceNumber",
+    "Entity_SubjectType",
+    "NameAlias_WholeName",
+)
+_ENTERPRISE = "E"
+
+# The list had 35 MB in December 2026. Far more could use up the memory of the bot.
+MAX_FILE_BYTES = 150 * 10**6
+# It took a minute. A server that sends a little now and then never reaches the timeout for one that sends nothing.
+MAX_DOWNLOAD_SECONDS = 10 * 60
+# A first import fails with fewer names than this: the whole list had 15,985.
+MIN_NAMES = 13_000
+# A later one fails if it has fewer names than this share of the previous import.
+MIN_FRACTION_OF_PREVIOUS = 0.8
+# One letter is too little to compare.
+_MIN_LETTERS = 2
+
+# A list older than this may lack changes.
+_OLD_AFTER_DAYS = 7
+# How many of the organisations with the name are given by their reference.
+_LISTED = 3
+
+# Any fixed number other than those of the other imports and the tables.
+_IMPORT_LOCK = 7_301_005
+
+logger = logging.getLogger(__name__)
+
+
+class CutOffError(ImportFailedError):
+    """The list seems to have ended early. The next download may be whole."""
+
+
+def _today() -> date:
+    return datetime.now(ZoneInfo("Europe/Bucharest")).date()
+
+
+def _file_date(written: set[str]) -> date:
+    try:
+        return min(datetime.strptime(day, "%d/%m/%Y").date() for day in written)
+    except ValueError:
+        raise ImportFailedError("the EU sanctions list has no date that can be read") from None
+
+
+def _read(content: bytes) -> tuple[date, set[tuple[str, str]]]:
+    """The date of the list, and each name of an enterprise with the reference of the enterprise.
+
+    It takes a second, so it must not run in the event loop.
+    """
+    if not content.endswith(b"\n"):
+        raise CutOffError("the EU sanctions list is cut off: its last line has no end")
+    names: set[tuple[str, str]] = set()
+    dates: set[str] = set()
+    total = enterprises = unusable = 0
+    try:
+        text = io.TextIOWrapper(io.BytesIO(content), encoding="utf-8-sig", newline="")
+        rows = csv.reader(text, delimiter=";", strict=True)
+        header = next(rows, [])
+        if missing := [column for column in COLUMNS if column not in header]:
+            raise ImportFailedError(f"the EU sanctions list has no column {', '.join(missing)}")
+        positions = [header.index(column) for column in COLUMNS]
+        for row in rows:
+            total += 1
+            if len(row) != len(header):
+                raise CutOffError(f"the EU sanctions list is cut off or damaged: row {total} is not whole")
+            day, entity, reference, kind, name = (row[position] for position in positions)
+            dates.add(day)
+            # Of an enterprise there are also rows without a name, such as those with an address.
+            if kind != _ENTERPRISE or not name:
+                continue
+            enterprises += 1
+            if len(key := search_name(name)) < _MIN_LETTERS:
+                unusable += 1
+            else:
+                names.add((key, reference or entity))
+    except (csv.Error, UnicodeDecodeError) as error:
+        # Only the kind: the text could quote the list.
+        raise CutOffError(f"the EU sanctions list cannot be read to its end ({type(error).__name__})") from None
+    logger.info(
+        "%d rows read, %d with the name of an enterprise, %d different names; left out: %d too short to compare",
+        total,
+        enterprises,
+        len(names),
+        unusable,
+    )
+    return _file_date(dates), names
+
+
+async def _load(client: httpx.AsyncClient) -> bytes:
+    logger.info("loading the EU sanctions list")
+    async with (
+        asyncio.timeout(MAX_DOWNLOAD_SECONDS),
+        aclosing(download(client, LIST_URL, _HOST, MAX_FILE_BYTES)) as chunks,
+    ):
+        return b"".join([chunk async for chunk in chunks])
+
+
+async def import_latest(
+    pool: asyncpg.Pool, client: httpx.AsyncClient, force: bool = False, today: date | None = None
+) -> date:
+    """Import the list, unless the same one is already imported. Return its date.
+
+    All of it is one transaction: a failed or cancelled import leaves the old data.
+    """
+    async with pool.acquire() as connection, connection.transaction():
+        if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", _IMPORT_LOCK):
+            raise ImportRunningError("another import of the EU sanctions list is running")
+
+        file_date, names = await asyncio.to_thread(_read, await _load(client))
+        # It would never be said to be old, and would keep out every later list.
+        if file_date > (today or _today()) + timedelta(days=1):
+            raise ImportFailedError("the EU sanctions list has a date in the future")
+        before = await connection.fetchval("SELECT file_date FROM sanctions_import")
+        stored = {tuple(row) for row in await connection.fetch("SELECT search, reference FROM sanctioned_name")}
+        if before and not force:
+            if (file_date, names) == (before, stored):
+                logger.info("the EU sanctions list of %s is already imported", file_date)
+                return file_date
+            if file_date < before:
+                raise ImportFailedError(
+                    f"the EU sanctions list found is of {file_date}, but that of {before} is already imported: to go "
+                    "back to the older one, use --force"
+                )
+        if before is None and len(names) < MIN_NAMES:
+            raise CutOffError(f"the EU sanctions list is too small: {len(names)} names, expected {MIN_NAMES}")
+        if len(names) < len(stored) * MIN_FRACTION_OF_PREVIOUS:
+            raise CutOffError(f"the EU sanctions list is too small: {len(names)} names, previously {len(stored)}")
+
+        # DELETE, not TRUNCATE: readers keep seeing the old rows until the commit.
+        await connection.execute("DELETE FROM sanctioned_name")
+        await connection.copy_records_to_table("sanctioned_name", records=list(names))
+        await connection.execute("ANALYZE sanctioned_name")
+        await connection.execute("DELETE FROM sanctions_import")
+        await connection.execute("INSERT INTO sanctions_import VALUES ($1, now())", file_date)
+        # Until the first import, reports say that the list could not be checked. This comes last, to leave as little
+        # time as possible: a report saved from here to the commit says so until it is no longer fresh.
+        if before is None:
+            await connection.execute(
+                """
+                DELETE FROM report_cache WHERE report @> '{"results": [{"source": "sanctions", "status": "failed"}]}'
+                """
+            )
+        logger.info("imported %d names of the EU sanctions list of %s", len(names), file_date)
+        return file_date
+
+
+async def fetch_match(pool: asyncpg.Pool, name: str, today: date | None = None) -> SourceResult:
+    """Return how many organisations on the list have exactly this name, whatever the legal form, and the first few.
+
+    A list that is old makes the result partial.
+    """
+    search = search_name(name)
+    try:
+        # Such names are not stored, so "none" would not be an answer.
+        if len(search) < _MIN_LETTERS:
+            raise LookupError("the name is too short to compare")
+        async with (
+            pool.acquire(timeout=10) as connection,
+            # Both queries see the same data, also if an import finishes meanwhile.
+            connection.transaction(isolation="repeatable_read", readonly=True),
+        ):
+            imported = await connection.fetchrow("SELECT file_date, imported_at FROM sanctions_import", timeout=10)
+            references = await connection.fetch(
+                "SELECT DISTINCT reference FROM sanctioned_name WHERE search = $1 ORDER BY reference",
+                search,
+                timeout=10,
+            )
+        if imported is None:
+            raise LookupError("nothing has been imported")
+    except Exception as error:
+        log_failure(logger, _SOURCE, error)
+        return SourceResult(source=_SOURCE, status="failed", facts=[])
+
+    file_date, imported_at = imported["file_date"], imported["imported_at"]
+
+    def fact(key: str, value: str | int, number: int | None = None) -> Fact:
+        return Fact(
+            id=f"{_SOURCE}.{key}" if number is None else f"{_SOURCE}.{key}.{number}",
+            key=key,
+            value=value,
+            source=_SOURCE,
+            source_url=PAGE_URL,
+            retrieved_at=imported_at,
+            as_of=file_date,
+        )
+
+    listed = [fact("reference", row["reference"], number) for number, row in enumerate(references[:_LISTED], 1)]
+    return SourceResult(
+        source=_SOURCE,
+        status="ok",
+        facts=[fact("matches", len(references)), *listed],
+        partial=((today or _today()) - file_date).days > _OLD_AFTER_DAYS,
+        url=PAGE_URL,
+        retrieved_at=imported_at,
+        as_of=file_date,
+    )

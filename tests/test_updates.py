@@ -19,7 +19,7 @@ from test_onrc import STATUS_HEADER, STATUSES, Portal, csv, stored
 from company_check import bot as app
 from company_check import db, updates
 from company_check.presentation import BUCHAREST
-from company_check.sources import funds, onrc, seap
+from company_check.sources import funds, onrc, sanctions, seap
 
 NEW, OLDER = date(2026, 12, 3), date(2026, 11, 5)
 
@@ -371,8 +371,8 @@ async def one_tick(monkeypatch, deps) -> None:
 
 
 def test_the_bot_updates_every_dataset_and_each_has_its_own_look():
-    assert updates.DATASETS == (updates.REGISTRY, updates.CONTRACTS, updates.FUNDS)
-    assert [dataset.look_id for dataset in updates.DATASETS] == [1, 2, 3]
+    assert updates.DATASETS == (updates.REGISTRY, updates.CONTRACTS, updates.FUNDS, updates.SANCTIONS)
+    assert [dataset.look_id for dataset in updates.DATASETS] == [1, 2, 3, 4]
 
 
 @pytest.mark.parametrize(
@@ -437,3 +437,22 @@ async def test_the_eu_projects_wait_for_the_registry_without_an_error(bot, clock
     assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
     assert await bot.pool.fetchval("SELECT count(*) FROM eu_project_import") == 0
     assert (await db.fetch_look(bot.pool, 3))["next_at"].astimezone(BUCHAREST).date() == date(2026, 12, 24)
+
+
+async def test_a_sanctions_list_that_is_cut_off_is_asked_for_again_on_the_same_day(bot, clock, monkeypatch, caplog):
+    error = sanctions.CutOffError("the EU sanctions list is cut off")
+
+    async def import_latest(pool, client, today):
+        raise error
+
+    monkeypatch.setattr(sanctions, "import_latest", import_latest)
+
+    await updates.look_if_due(bot, updates.SANCTIONS)
+    assert (await db.fetch_look(bot.pool, 4))["next_at"] == clock.now + timedelta(minutes=30)
+    assert "the EU sanctions list is cut off" in caplog.text and "attempt 1 of 3" in caplog.text
+
+    # Another failure would be the same again.
+    clock.now += timedelta(minutes=30)
+    error = sanctions.ImportFailedError("no column")
+    await updates.look_if_due(bot, updates.SANCTIONS)
+    assert (await db.fetch_look(bot.pool, 4))["next_at"].astimezone(BUCHAREST).date() == date(2026, 12, 24)

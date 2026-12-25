@@ -18,6 +18,7 @@ graph TD;
 	contracts(contracts)
 	tenders(tenders)
 	eu_funds(eu_funds)
+	sanctions(sanctions)
 	flags(flags)
 	summarize(summarize)
 	verify(verify)
@@ -30,6 +31,7 @@ graph TD;
 	company -.-> eu_funds;
 	company -.-> financials;
 	company -.-> registry;
+	company -.-> sanctions;
 	company -.-> tenders;
 	company -.-> vies;
 	contracts --> flags;
@@ -38,6 +40,7 @@ graph TD;
 	financials --> flags;
 	flags --> summarize;
 	registry --> flags;
+	sanctions --> flags;
 	summarize -.-> compose;
 	summarize -.-> verify;
 	tenders --> flags;

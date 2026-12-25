@@ -23,12 +23,12 @@ from company_check.models import SOURCES as SOURCES
 from company_check.models import WATCHED_SOURCES as WATCHED_SOURCES
 from company_check.models import Company, Flag, Representatives, Sentence, SourceResult
 from company_check.rules import checked_balance_years, evaluate, facts_by_id
-from company_check.sources import anaf, courts, funds, onrc, seap, ted, vies
+from company_check.sources import anaf, courts, funds, onrc, sanctions, seap, ted, vies
 from company_check.summary import SummaryUnavailable, TooFewFigures, summarize, template_summary, verify
 from company_check.texts import Lang
 
 # The nodes that run at the same time, once the company is known.
-_FETCHING = ("financials", "courts", "registry", "vies", "contracts", "tenders", "eu_funds")
+_FETCHING = ("financials", "courts", "registry", "vies", "contracts", "tenders", "eu_funds", "sanctions")
 # The first summary and one repair.
 _ATTEMPTS = 2
 
@@ -161,6 +161,9 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
     async def eu_projects(state: CheckState) -> dict:
         return await source("eu_funds", funds.fetch_projects(deps.pool, state["cui"], state["company"].name))
 
+    async def sanctions_list(state: CheckState) -> dict:
+        return await source("sanctions", sanctions.fetch_match(deps.pool, state["company"].name, deps.today()))
+
     def flags(state: CheckState) -> dict:
         return {"flags": evaluate(state["results"], deps.today())}
 
@@ -206,6 +209,7 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
         ("contracts", public_contracts),
         ("tenders", eu_tenders),
         ("eu_funds", eu_projects),
+        ("sanctions", sanctions_list),
         ("flags", flags),
         ("summarize", ask_claude),
         ("verify", check_drafts),

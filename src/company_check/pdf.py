@@ -10,6 +10,7 @@ from fpdf.fonts import FontFace
 from company_check.court_names import court_name
 from company_check.details import (
     FIGURES,
+    RNPM_URL,
     TAX_DEBTS_URL,
     Section,
     awards_section,
@@ -315,9 +316,10 @@ def render_pdf(report: Report, lang: Lang) -> bytes:
     for name, text in not_in_report(report, lang):
         document.heading(f"{name}: {text}", size=11, follows=0)
 
-    document.heading(texts["details.taxes"], size=11)
-    document.line_of_text(texts["details.taxes_note"])
-    document.set_text_color(20, 60, 160)
-    document.line_of_text(TAX_DEBTS_URL, size=9, link=TAX_DEBTS_URL)
-    document.set_text_color(0)
+    for key, url in (("details.taxes", TAX_DEBTS_URL), ("details.pledges", RNPM_URL)):
+        document.heading(texts[key], size=11)
+        document.line_of_text(texts[f"{key}_note"])
+        document.set_text_color(20, 60, 160)
+        document.line_of_text(url, size=9, link=url)
+        document.set_text_color(0)
     return bytes(document.output())

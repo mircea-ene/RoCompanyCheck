@@ -150,6 +150,18 @@ def eu_funds(*newest: Project, **values) -> SourceResult:
     )
 
 
+LIST_DATE = date(2026, 12, 18)
+
+
+def sanctions(matches: int = 0, partial: bool = False) -> SourceResult:
+    """The first three of the organisations with the name are given."""
+    facts = [fact("sanctions", "matches", matches, as_of=LIST_DATE)]
+    facts += [
+        fact("sanctions", "reference", f"EU.{number}.99", number, LIST_DATE) for number in range(1, min(matches, 3) + 1)
+    ]
+    return SourceResult(source="sanctions", status="ok", facts=facts, partial=partial, as_of=LIST_DATE)
+
+
 def won(**values) -> SourceResult:
     """Fourteen contracts of three kinds."""
     newest = [award("call_off", value=None), award("framework", signed=date(2026, 1, 9)), award(value=5)]
@@ -288,6 +300,7 @@ def healthy() -> list[SourceResult]:
         contracts(),
         tenders(),
         eu_funds(),
+        sanctions(),
     ]
 
 

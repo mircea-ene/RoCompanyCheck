@@ -49,6 +49,7 @@ async def test_init_schema_does_not_wait_for_a_writer(pool):
         "onrc_name_trgm_idx",
         "onrc_representative_cui_idx",
         "eu_project_search_idx",
+        "sanctioned_name_search_idx",
     ],
 )
 async def test_init_schema_restores_a_missing_index(pool, index):

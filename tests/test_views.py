@@ -28,6 +28,7 @@ from facts import (
     registry,
     registry_of,
     represented,
+    sanctions,
     tenders,
     vies,
     won,
@@ -61,6 +62,7 @@ def make(
     seap=None,
     ted=None,
     funds=None,
+    listed=None,
     **values,
 ) -> Report:
     registered = registered or registry((1048, "funcțiune"))
@@ -73,6 +75,7 @@ def make(
         seap or contracts(),
         ted or tenders(),
         funds or eu_funds(),
+        listed or sanctions(),
     ]
     flags = evaluate(results, TODAY)
     values = {
@@ -505,6 +508,16 @@ def test_tax_debts_are_never_said_to_be_absent(lang, balance):
     assert '<a href="https://www.anaf.ro/restante/">' in text and TEXTS[lang]["tax.note"] in text
 
 
+@pytest.mark.parametrize("lang", ["ro", "en"])
+@pytest.mark.parametrize("balance", [None, failed("anaf_financials")])
+def test_the_register_of_pledges_must_be_searched_by_hand(lang, balance):
+    text = raw(make(balance), "finances", lang)
+
+    assert '<a href="https://mj.rnpm.ro/">mj.rnpm.ro</a>' in text
+    assert TEXTS[lang]["details.pledges"] in text and TEXTS[lang]["pledges.note"] in text
+    assert text.index("anaf.ro/restante") < text.index("mj.rnpm.ro")
+
+
 def test_balance_sheets_that_failed_or_do_not_exist():
     for balance, said in ((failed("anaf_financials"), "could not be checked"), (financials({}), "no data found")):
         text = raw(make(balance), "finances")
@@ -814,7 +827,7 @@ def test_a_page_is_given_once_though_each_fact_has_its_own_time():
     ]
     report = make()
     results = [result.model_copy(update={"facts": facts}), *report.results[1:]]
-    assert raw(report.model_copy(update={"results": results}), "sources").count("<a href=") == 8
+    assert raw(report.model_copy(update={"results": results}), "sources").count("<a href=") == 9
 
 
 # --- The tax status ---
@@ -842,6 +855,9 @@ def test_the_tax_status_in_romanian():
         "Inactivă la ANAF: nu\n"
         "Reactivată la: 06.05.2021\n"
         "Cod de TVA valabil pentru comerțul în UE (VIES): da\n"
+        "Nicio organizație cu acest nume pe lista de sancțiuni a UE din 18.12.2026.\n"
+        "\n"
+        "Proprietarii și administratorii companiei nu sunt căutați în lista de sancțiuni.\n"
         "\n"
         "🔗 source.example · preluat la 23.12.2026\n"
     ) in text
@@ -893,8 +909,82 @@ def test_a_report_from_before_a_source_opens_in_every_section(section, lang):
 
     # Neither an error nor an answer.
     assert (TEXTS[lang]["details.not_in_report"] in text) == (section in ("tax", "contracts", "sources"))
-    assert TEXTS[lang]["fact.valid"] not in text and "⚠️" not in text
+    assert TEXTS[lang]["fact.valid"] not in text and TEXTS[lang]["report.no_flags"] not in text.split("\n")
+    # Of those it lacks, only the sanctions list can raise a flag.
+    missing = TEXTS[lang]["gaps.missing"].format(sources=TEXTS[lang]["source.sanctions"])
+    assert text.count("⚠️") == (2 if section == "brief" else 0) and (f"\n⚠️ {missing}\n" in text) == (section == "brief")
     assert views.keyboard(old, lang, watched=False, opened=section)
+
+
+# --- The EU sanctions list ---
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_a_name_that_is_not_on_the_sanctions_list(lang):
+    """It is never said that the company is not sanctioned."""
+    texts, day = TEXTS[lang], "18.12.2026" if lang == "ro" else "18 December 2026"
+    report = make(lang=lang)
+
+    for section in ("tax", "sources"):
+        text = read(report, section, lang)
+        assert texts["sanctions.none"].format(date=day) in text and texts["sanctions.people"] in text
+        assert texts["sanctions.unsure"] not in text and texts["sanctions.old"][:20] not in text
+    assert "sanc" not in read(report, "brief", lang).lower()
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_a_name_that_is_on_the_sanctions_list_may_be_another_companys(lang):
+    texts, day = TEXTS[lang], "18.12.2026" if lang == "ro" else "18 December 2026"
+    one, many = make(listed=sanctions(1), lang=lang), make(listed=sanctions(5), lang=lang)
+
+    brief = read(one, "brief", lang)
+    assert f"🟠 {texts['flag.sanctions_name_match.title']}\n" in brief
+    assert texts["summary.sanctions_name_match"] in brief
+    for text in (texts["flag.sanctions_name_match.title"], texts["summary.sanctions_name_match"]):
+        assert ("another company" if lang == "en" else "altă companie") in text
+    for section in ("tax", "sources"):
+        assert texts["sanctions.one"].format(date=day) in read(one, section, lang)
+        assert texts["sanctions.many"].format(date=day, count=5) in read(many, section, lang)
+        assert texts["sanctions.unsure"] in read(one, section, lang)
+    assert f"\n{texts['fact.reference']}: EU.1.99\n\n" in read(one, "tax", lang)
+    listed = f"\n{texts['fact.reference']}: EU.1.99, EU.2.99, EU.3.99\n{texts['awards.more'].format(count=2)}\n"
+    assert listed in read(many, "tax", lang)
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_a_sanctions_list_that_is_old_or_was_not_checked(lang):
+    texts, day = TEXTS[lang], "18.12.2026" if lang == "ro" else "18 December 2026"
+    old, lost = make(listed=sanctions(partial=True), lang=lang), make(listed=failed("sanctions"), lang=lang)
+
+    for section in ("tax", "sources"):
+        said = read(old, section, lang)
+        assert texts["sanctions.old"].format(date=day) in said and texts["status.one.partial"] in said
+        said = read(lost, section, lang)
+        assert texts["status.one.failed"] in said and texts["sanctions.none"][:15] not in said
+        assert texts["sanctions.people"] not in said
+    for report, gap in ((old, "gaps.partial"), (lost, "gaps.failed")):
+        brief = read(report, "brief", lang)
+        assert texts["report.no_flags.gaps"] in brief and "✅" not in brief
+        assert f"⚠️ {texts[gap].format(sources=texts['source.sanctions'])}\n" in brief
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_no_flags_claims_nothing_of_a_source_that_the_report_lacks(lang):
+    """A report from before the sanctions list, which can raise a flag. The other sources that came later cannot."""
+    texts, report = TEXTS[lang], make(lang=lang)
+
+    def without(source: str) -> str:
+        results = [result for result in report.results if result.source != source]
+        return read(
+            Report.model_validate_json(report.model_copy(update={"results": results}).model_dump_json()), "brief", lang
+        )
+
+    assert (
+        f"⚠️ {texts['report.flags']}: {texts['report.no_flags.gaps']}\n"
+        f"⚠️ {texts['gaps.missing'].format(sources=texts['source.sanctions'])}\n"
+    ) in without("sanctions")
+    for source in ("vies", "contracts", "tenders", "eu_funds"):
+        assert f"✅ {texts['report.flags']}: {texts['report.no_flags']}\n" in without(source)
 
 
 # --- Public contracts ---
@@ -1176,7 +1266,9 @@ REPORTS = {
         "seap": failed("contracts"),
         "ted": failed("tenders"),
         "funds": failed("eu_funds"),
+        "listed": failed("sanctions"),
     },
+    "matched": {"listed": sanctions(5, partial=True), "vat": vies(False)},
     "empty": {"balance": financials({}), "people": represented(people=[])},
 }
 
@@ -1211,8 +1303,20 @@ def test_text_from_a_source_is_escaped_and_links_nothing(section):
     seap = won(newest=[award(buyer=HOSTILE)])
     ted = tenders(contracts=1, newest=[eu_award(buyer=HOSTILE)])
     funds = eu_funds(project(title=HOSTILE, programme=HOSTILE, stage=HOSTILE))
+    listed = sanctions(1)
+    listed = listed.model_copy(
+        update={"facts": [listed.facts[0], listed.facts[1].model_copy(update={"value": HOSTILE})]}
+    )
     report = make(
-        cases=cases, people=people, registered=registered, tax=tax, seap=seap, ted=ted, funds=funds, name=HOSTILE
+        cases=cases,
+        people=people,
+        registered=registered,
+        tax=tax,
+        seap=seap,
+        ted=ted,
+        funds=funds,
+        listed=listed,
+        name=HOSTILE,
     )
     text = raw(report, section)
 
@@ -1236,8 +1340,13 @@ def test_the_longest_texts_still_make_one_message(section):
     ted = tenders(partial=True, more=True, contracts=250, newest=[eu_award(buyer=long)] * 10)
     listed = [project(title=long, value=10**18, programme="POAD", stage="terminating")] * 10
     funds = eu_funds(*listed, total=40, missing=["POIM", "POR", "POCU"])
+    on_list = sanctions(5, partial=True)
+    on_list = on_list.model_copy(
+        update={"facts": [f.model_copy(update={"value": long}) if f.key == "reference" else f for f in on_list.facts]}
+    )
+    given = {"cases": cases, "people": people, "tax": tax, "seap": seap, "ted": ted, "funds": funds, "listed": on_list}
     for lang in ("ro", "en"):
-        report = make(cases=cases, people=people, tax=tax, seap=seap, ted=ted, funds=funds, name=long, lang=lang)
+        report = make(**given, vat=vies(False), name=long, lang=lang)
         assert len(shown(raw(report, section, lang)).encode("utf-16-le")) // 2 <= 4096
 
 

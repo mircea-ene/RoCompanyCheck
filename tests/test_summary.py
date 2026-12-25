@@ -18,6 +18,7 @@ from facts import (
     healthy,
     own_case,
     registry,
+    sanctions,
 )
 
 from company_check.models import Fact, FlagCode, Sentence, SourceResult
@@ -482,6 +483,7 @@ def flagged_results(values: random.Random) -> list[SourceResult]:
         financials({year: old, year + 1: new}),
         courts(own_case(day.isoformat(), f"{values.randrange(1, 9999)}/3/{day.year}"), unclear_insolvencies=7),
         registry((1048, "funcțiune"), (1107, "insolvență"), (1052, "lichidare")),
+        sanctions(1),
     ]
 
 

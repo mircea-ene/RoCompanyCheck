@@ -26,6 +26,7 @@ from facts import (
     registry,
     registry_of,
     represented,
+    sanctions,
     vies,
 )
 from fakes import CUI, NOW, RISE, fake_bot, settings
@@ -1034,3 +1035,43 @@ async def test_a_stored_watch_from_before_a_source_is_not_alerted(work, answer):
 
     assert work.told() == []
     assert (await work.baseline(1)).created_at == NEXT_SLOT
+
+
+SANCTIONS = [None, sanctions(), sanctions(1), sanctions(1, partial=True), failed("sanctions")]
+
+
+@pytest.mark.parametrize("before", SANCTIONS)
+@pytest.mark.parametrize("after", SANCTIONS[1:])
+def test_a_name_on_the_sanctions_list_is_never_told_or_kept_by_a_watch(before, after):
+    """Also not when it appears, disappears or cannot be checked, or if a baseline has it."""
+    old = make(healthy_results(**({"sanctions": before} if before else {})))
+    watched = Watched(old, begin(old, NOW.date()))
+
+    for days in range(1, 10):
+        now = NOW + timedelta(days=days)
+        changes, watched = follow(watched, make(healthy_results(sanctions=after), created_at=now), now.date())
+        assert changes == []
+        assert "sanctions" not in watched.baseline.model_dump_json() + watched.memory.model_dump_json()
+
+
+@pytest.mark.parametrize("result", SANCTIONS)
+def test_a_new_watch_keeps_only_what_is_watched(result):
+    loss = HEALTHY_YEAR | {"net_profit": 0, "net_loss": 5}
+    seen = make(healthy_results(anaf_financials=financials({2025: loss}), **({"sanctions": result} if result else {})))
+
+    stored = watch.first_baseline(seen)
+
+    assert "sanctions" not in stored
+    baseline = Report.model_validate_json(stored)
+    assert [flag.code for flag in baseline.flags] == ["net_loss"]
+    assert [found.source for found in baseline.results] == list(watch.WATCHED_SOURCES)
+
+
+async def test_a_watch_is_not_alerted_when_the_name_gets_on_the_sanctions_list_or_off_it(work):
+    await work.add(1)
+
+    for days, matches in enumerate((1, 0)):
+        work.sources.results["sanctions"] = sanctions(matches)
+        await work.run(NEXT_SLOT + timedelta(days=days))
+        assert work.told() == []
+        assert "sanctions" not in (await work.baseline(1)).model_dump_json()

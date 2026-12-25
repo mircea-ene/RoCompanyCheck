@@ -7,9 +7,11 @@ from pydantic import BaseModel, ConfigDict
 
 # The sources that watches follow, and all that a report has, in its order. A stored report can lack the later ones.
 WATCHED_SOURCES = ("anaf_company", "anaf_financials", "courts", "registry")
-SOURCES = (*WATCHED_SOURCES, "vies", "contracts", "tenders", "eu_funds")
+SOURCES = (*WATCHED_SOURCES, "vies", "contracts", "tenders", "eu_funds", "sanctions")
 # Later sources that are read from an import: what is missing there stays so until the next one.
-IMPORTED_SOURCES = ("contracts", "eu_funds")
+IMPORTED_SOURCES = ("contracts", "eu_funds", "sanctions")
+# Those that can raise a flag. Without one of them, "no flags" says less.
+FLAG_SOURCES = (*WATCHED_SOURCES, "sanctions")
 
 
 class _Frozen(BaseModel):
@@ -222,6 +224,7 @@ FlagCode = Literal[
     "net_loss",
     "revenue_drop",
     "no_recent_balance_sheet",
+    "sanctions_name_match",
 ]
 
 

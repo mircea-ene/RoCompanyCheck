@@ -12,7 +12,7 @@ from company_check.bot import run_bot
 from company_check.config import LogSettings, Settings
 from company_check.cui import InvalidCui, parse_cui
 from company_check.db import SchemaError, create_pool, init_schema
-from company_check.details import TAX_DEBTS_URL, sections
+from company_check.details import RNPM_URL, TAX_DEBTS_URL, sections
 from company_check.find import InvalidName, find_companies
 from company_check.graph import Progress, bucharest_today, mermaid_document, open_deps
 from company_check.logs import configure, kind_of
@@ -32,7 +32,7 @@ from company_check.presentation import (
     status_of,
 )
 from company_check.report import build_report
-from company_check.sources import funds, seap
+from company_check.sources import funds, sanctions, seap
 from company_check.sources.common import ImportFailedError
 from company_check.sources.onrc import import_latest
 from company_check.texts import TEXTS, Lang, format_date, printable
@@ -80,10 +80,10 @@ def _source_lines(report: Report, result: SourceResult, lang: Lang) -> list[str]
     """A source's status, then each page it was checked at, with the dates."""
     links = []
     for page in pages(result):
-        # The registry and the public contracts are files, so their own date matters too.
-        as_of = page.as_of if result.source in ("registry", "contracts") else None
+        # These are files, so their own date matters too.
+        as_of = page.as_of if result.source in ("registry", "contracts", "sanctions") else None
         links.append(f"  {page.url} ({dates(page.retrieved_at, as_of, lang)})")
-    noted = result.source in ("registry", "vies")
+    noted = result.source in ("registry", "vies", "sanctions")
     notes = [f"  {note}" for note in result_notes(report, result, lang)] if noted else []
     about = [*missing_quarters(result, lang), *project_dates(result, lang), *project_gaps(result, lang)]
     notes += [f"  {text}" for text in about]
@@ -99,7 +99,8 @@ def _details_lines(report: Report, lang: Lang) -> list[str]:
         lines += section.notes
         lines += [f"  {page.url} ({dates(page.retrieved_at, page.as_of, lang)})" for page in section.pages]
     texts = TEXTS[lang]
-    return [*lines, "", texts["details.taxes"], texts["details.taxes_note"], TAX_DEBTS_URL]
+    by_hand = (("details.taxes", TAX_DEBTS_URL), ("details.pledges", RNPM_URL))
+    return [*lines, *(line for key, url in by_hand for line in ("", texts[key], texts[f"{key}_note"], url))]
 
 
 def _report_text(report: Report, lang: Lang, details: bool) -> str:
@@ -154,6 +155,8 @@ def main(argv: list[str] | None = None) -> None:
         "import-eu-funds", help="import the EU-funded projects from data.gov.ro, after the trade registry"
     )
     import_funds.add_argument("--force", action="store_true", help="import even if these files are already there")
+    import_sanctions = commands.add_parser("import-sanctions", help="import the EU sanctions list")
+    import_sanctions.add_argument("--force", action="store_true", help="import even if this list is already there")
     check = commands.add_parser("check", help="check one company and print the report")
     check.add_argument("cui", help="the company's CUI, with or without RO")
     check.add_argument("--lang", choices=("ro", "en"), default="en")
@@ -192,6 +195,8 @@ def main(argv: list[str] | None = None) -> None:
         action, run = "import", _import(seap.import_latest, args.force)
     elif args.command == "import-eu-funds":
         action, run = "import", _import(funds.import_latest, args.force)
+    elif args.command == "import-sanctions":
+        action, run = "import", _import(sanctions.import_latest, args.force)
     else:
         action, run = "import", _import(import_latest, args.force)
     try:

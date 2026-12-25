@@ -36,6 +36,8 @@ from company_check.texts import (
 
 # ANAF's list of companies with tax debts. A CAPTCHA protects it, so it can only be linked.
 TAX_DEBTS_URL = "https://www.anaf.ro/restante/"
+# The register of security over movable assets. It too can only be linked, because of a CAPTCHA.
+RNPM_URL = "https://mj.rnpm.ro/"
 FIGURES = (
     "net_revenue",
     "total_income",
@@ -188,15 +190,32 @@ def _fact_lines(result: SourceResult, keys: Sequence[str], lang: Lang) -> list[L
     return [*ended, *lines]
 
 
+def _sanction_lines(result: SourceResult, found: Sequence[str], lang: Lang) -> list[Line]:
+    """What the comparison with the EU sanctions list `found`, and the references of the organisations."""
+    texts, status = TEXTS[lang], status_of(result)
+    lines = [] if status == "ok" else [source_line(result.source, status, lang)]
+    lines += found
+    if references := [str(fact.value) for fact in result.facts if fact.key == "reference"]:
+        lines.append(f"{texts['fact.reference']}: {', '.join(references)}")
+        more = next(fact.value for fact in result.facts if fact.key == "matches") - len(references)
+        lines += [texts["awards.more"].format(count=more)] if more else []
+    return [Line(line) for line in lines]
+
+
 def tax_section(report: Report, lang: Lang) -> Section:
-    """The company's status at ANAF, and its VAT number in VIES."""
+    """The company's status at ANAF, its VAT number in VIES, and its name on the EU sanctions list."""
     lines, notes, found = [], [], []
-    for source, keys in (("anaf_company", _TAX_FACTS), ("vies", ("valid",))):
+    for source, keys in (("anaf_company", _TAX_FACTS), ("vies", ("valid",)), ("sanctions", ())):
         lines += [Line(f"{name}: {text}") for name, text in not_in_report(report, lang, [source])]
         if (result := report.result(source)) is None:
             continue
-        lines += _fact_lines(result, keys, lang)
-        notes += result_notes(report, result, lang)
+        about = result_notes(report, result, lang)
+        if source == "sanctions":
+            lines += _sanction_lines(result, about[:1], lang)
+            about = about[1:]
+        else:
+            lines += _fact_lines(result, keys, lang)
+        notes += about
         found += pages(result)
     return Section(TEXTS[lang]["section.tax"], lines, notes, found)
 

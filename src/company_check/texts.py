@@ -40,6 +40,11 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "flag.no_recent_balance_sheet.title": "No recent balance sheet",
         "flag.no_recent_balance_sheet.explanation": "ANAF has no balance sheet for the latest year "
         "that should be available by now.",
+        "flag.sanctions_name_match.title": "Same name as an organisation on the EU sanctions list, may be another "
+        "company",
+        "flag.sanctions_name_match.explanation": "The company's name is the same as that of an organisation on the EU "
+        "sanctions list. It may be another company: compare the address and the registration number with the official "
+        "list before deciding.",
         "summary.inactive_anaf": "ANAF lists the company as inactive.",
         "summary.inactive_anaf.since": "ANAF lists the company as inactive since {inactive_since}.",
         "summary.deregistered": "{source} shows the company as deregistered.",
@@ -59,6 +64,9 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "summary.no_recent_balance_sheet": "No recent balance sheet was found at ANAF.",
         "summary.no_recent_balance_sheet.year": "The newest balance sheet found at ANAF is for {year}, "
         "older than expected by now.",
+        "summary.sanctions_name_match": "The company's name is the same as that of an organisation on the EU sanctions "
+        "list. It may be another company: compare the address and the registration number with the official list "
+        "before deciding.",
         "summary.no_flags": "None of the automatic checks raised a flag.",
         "summary.no_flags.gaps": "The checks that could be made raised no flag, but not everything could be checked.",
         "summary.other_statuses": "The trade registry also lists the following, which did not raise a flag: "
@@ -81,6 +89,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "source.contracts": "public contracts in SEAP",
         "source.tenders": "EU tenders in TED",
         "source.eu_funds": "EU-funded projects",
+        "source.sanctions": "EU sanctions list",
         "financial.net_revenue": "Net revenue was {value}.",
         "financial.net_profit": "Net profit was {value}.",
         "financial.net_loss": "Net loss was {value}.",
@@ -122,6 +131,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "fact.inactive_since": "Inactive since",
         "fact.reactivated_on": "Reactivated on",
         "fact.deregistered_on": "Deregistered on",
+        "fact.matches": "Organisations with this name on the EU sanctions list",
+        "fact.reference": "EU reference",
         "fact.address": "Address",
         "fact.caen_code": "CAEN activity code",
         "fact.net_revenue": "Net revenue",
@@ -172,6 +183,10 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "details.taxes": "Tax debts",
         "details.taxes_note": "The bot does not check tax debts. ANAF publishes a list of companies that have them, "
         "where you can look the company up:",
+        "details.pledges": "Security over movable assets",
+        "details.pledges_note": "The bot does not check pledges and other security over the company's movable assets. "
+        "They are in the public register RNPM, where you must search yourself, because the site checks that a person "
+        "is searching:",
         "details.tenders": "EU tenders",
         "details.eu_funds": "EU-funded projects",
         "details.not_in_report": "Not in this report. Check the company again to see it.",
@@ -291,6 +306,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "key.frameworks": "framework agreements: {count}",
         "gaps.failed": "Could not be checked: {sources}",
         "gaps.partial": "Checked only in part: {sources}",
+        "gaps.missing": "Not in this report: {sources}. Check the company again to see it.",
         "years.one": "The balance sheet for {years} could not be checked.",
         "years.many": "At least one of these years could not be checked: {years}.",
         "years.some": "Not every year could be checked.",
@@ -336,6 +352,17 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "finances.no_debt": "no debt",
         "finances.zeros": "All the figures are zero.",
         "tax.note": "Not checked by this bot. Look the company up in ANAF's list:",
+        "pledges.note": "Pledges and other security are not checked by this bot. Search RNPM, the public register, "
+        "yourself: the site checks that a person is searching.",
+        "sanctions.none": "No organisation with this name on the EU sanctions list of {date}.",
+        "sanctions.one": "The company's name is the same as that of an organisation on the EU sanctions list of "
+        "{date}.",
+        "sanctions.many": "Organisations with the company's name on the EU sanctions list of {date}: {count}.",
+        "sanctions.unsure": "The name alone does not show whether it is this company: it may be another one. Compare "
+        "the address and the registration number with the official list before deciding.",
+        "sanctions.people": "The company's owners and managers are not checked against the sanctions list.",
+        "sanctions.old": "The sanctions list used is more than 7 days old, of {date}. Later changes, if any, are "
+        "missing.",
         "vies.invalid": "The VAT number is not valid in VIES. A company has to ask to be registered there, so this is "
         "not a problem in itself.",
         "bot.start": "👋 <b>I check Romanian companies</b>\n\n"
@@ -466,6 +493,11 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "flag.no_recent_balance_sheet.title": "Fără bilanț recent",
         "flag.no_recent_balance_sheet.explanation": "La ANAF nu există bilanț pentru cel mai recent an "
         "care ar trebui să fie deja disponibil.",
+        "flag.sanctions_name_match.title": "Același nume ca o organizație de pe lista de sancțiuni a UE, poate fi altă "
+        "companie",
+        "flag.sanctions_name_match.explanation": "Numele companiei este același cu al unei organizații de pe lista de "
+        "sancțiuni a UE. Poate fi o altă companie: comparați adresa și numărul de înregistrare cu lista oficială "
+        "înainte de a decide.",
         "summary.inactive_anaf": "ANAF menționează compania ca inactivă.",
         "summary.inactive_anaf.since": "ANAF menționează compania ca inactivă din {inactive_since}.",
         "summary.deregistered": "{source} arată compania ca radiată.",
@@ -486,6 +518,9 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "summary.no_recent_balance_sheet": "La ANAF nu a fost găsit un bilanț recent.",
         "summary.no_recent_balance_sheet.year": "Cel mai nou bilanț găsit la ANAF este pentru anul {year}, "
         "mai vechi decât era de așteptat.",
+        "summary.sanctions_name_match": "Numele companiei este același cu al unei organizații de pe lista de "
+        "sancțiuni a UE. Poate fi o altă companie: comparați adresa și numărul de înregistrare cu lista oficială "
+        "înainte de a decide.",
         "summary.no_flags": "Niciuna dintre verificările automate nu a ridicat un semnal.",
         "summary.no_flags.gaps": "Verificările care s-au putut face nu au ridicat niciun semnal, dar nu totul a putut "
         "fi verificat.",
@@ -509,6 +544,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "source.contracts": "contractele publice din SEAP",
         "source.tenders": "licitațiile europene din TED",
         "source.eu_funds": "proiectele cu fonduri europene",
+        "source.sanctions": "lista de sancțiuni a UE",
         "financial.net_revenue": "Cifra de afaceri netă a fost de {value}.",
         "financial.net_profit": "Profitul net a fost de {value}.",
         "financial.net_loss": "Pierderea netă a fost de {value}.",
@@ -551,6 +587,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "fact.inactive_since": "Inactivă din",
         "fact.reactivated_on": "Reactivată la",
         "fact.deregistered_on": "Radiată la",
+        "fact.matches": "Organizații cu acest nume pe lista de sancțiuni a UE",
+        "fact.reference": "Referință UE",
         "fact.address": "Adresa",
         "fact.caen_code": "Cod CAEN",
         "fact.net_revenue": "Cifra de afaceri netă",
@@ -602,6 +640,10 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "details.taxes": "Datorii la buget",
         "details.taxes_note": "Botul nu verifică datoriile la buget. ANAF publică o listă a companiilor care au astfel "
         "de datorii, unde puteți căuta compania:",
+        "details.pledges": "Garanții reale mobiliare",
+        "details.pledges_note": "Botul nu verifică gajurile și alte garanții asupra bunurilor mobile ale companiei. "
+        "Ele sunt înscrise în registrul public RNPM, unde trebuie să căutați dumneavoastră, pentru că site-ul verifică "
+        "dacă cel care caută este o persoană:",
         "details.tenders": "Licitații europene",
         "details.eu_funds": "Proiecte cu fonduri europene",
         "details.not_in_report": "Nu apare în acest raport. Verificați din nou compania pentru a vedea.",
@@ -724,6 +766,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "key.frameworks": "acorduri-cadru: {count}",
         "gaps.failed": "Nu s-au putut verifica: {sources}",
         "gaps.partial": "Verificate doar parțial: {sources}",
+        "gaps.missing": "Nu apar în acest raport: {sources}. Verificați din nou compania pentru a vedea.",
         "years.one": "Bilanțul din {years} nu s-a putut verifica.",
         "years.many": "Cel puțin unul dintre acești ani nu s-a putut verifica: {years}.",
         "years.some": "Nu toți anii s-au putut verifica.",
@@ -769,6 +812,17 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "finances.no_debt": "fără datorii",
         "finances.zeros": "Toate cifrele sunt zero.",
         "tax.note": "Neverificate de acest bot. Căutați compania în lista ANAF:",
+        "pledges.note": "Gajurile și alte garanții nu sunt verificate de acest bot. Căutați dumneavoastră în RNPM, "
+        "registrul public: site-ul verifică dacă cel care caută este o persoană.",
+        "sanctions.none": "Nicio organizație cu acest nume pe lista de sancțiuni a UE din {date}.",
+        "sanctions.one": "Numele companiei este același cu al unei organizații de pe lista de sancțiuni a UE din "
+        "{date}.",
+        "sanctions.many": "Organizații cu numele companiei pe lista de sancțiuni a UE din {date}: {count}.",
+        "sanctions.unsure": "Numele singur nu arată dacă este vorba de această companie: poate fi alta. Comparați "
+        "adresa și numărul de înregistrare cu lista oficială înainte de a decide.",
+        "sanctions.people": "Proprietarii și administratorii companiei nu sunt căutați în lista de sancțiuni.",
+        "sanctions.old": "Lista de sancțiuni folosită este mai veche de 7 zile, din {date}. Schimbările ulterioare, "
+        "dacă există, lipsesc.",
         "vies.invalid": "Codul de TVA nu este valabil în VIES. Înregistrarea acolo se face la cerere, deci lipsa ei nu "
         "este o problemă în sine.",
         "bot.start": "👋 <b>Verific companii din România</b>\n\n"

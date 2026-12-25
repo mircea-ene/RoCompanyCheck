@@ -49,7 +49,7 @@ from company_check.presentation import BUCHAREST, source_line
 from company_check.report import build_report, load_latest
 from company_check.texts import TEXTS, Lang, printable
 from company_check.updates import update_forever
-from company_check.watch import DETAILS, watch_forever
+from company_check.watch import first_baseline, watch_forever
 
 # A public company, offered on /start for a quick look.
 _SAMPLE_CUI = 14399840
@@ -595,9 +595,7 @@ class _Handlers:
         if messages.stamp(report) != button.stamp:
             # The stored report is not the one the button was under, so the user sees it first.
             shown = await self._show_current(query, bot, button)
-        await db.save_watch(
-            self.deps.pool, user_id, cui, lang, report.model_dump_json(exclude=DETAILS), self.deps.now()
-        )
+        await db.save_watch(self.deps.pool, user_id, cui, lang, first_baseline(report), self.deps.now())
         await self._refresh(bot, user_id, query.message, button)
         if shown is not query.message:
             await self._refresh(bot, user_id, shown, button)

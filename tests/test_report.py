@@ -26,6 +26,7 @@ from facts import (
     project,
     registry,
     represented,
+    sanctions,
     tenders,
     vies,
     won,
@@ -39,7 +40,17 @@ from company_check import graph, report
 from company_check.models import Company, Refusal, Report, SourceResult
 from company_check.summary import SummaryUnavailable
 
-SOURCES = ["anaf_company", "anaf_financials", "courts", "registry", "vies", "contracts", "tenders", "eu_funds"]
+SOURCES = [
+    "anaf_company",
+    "anaf_financials",
+    "courts",
+    "registry",
+    "vies",
+    "contracts",
+    "tenders",
+    "eu_funds",
+    "sanctions",
+]
 EQUITY = "Total equity was {anaf_financials.total_equity.2025}."
 DEBT = "Total debt was {anaf_financials.total_debt.2025}."
 BAD = "The company is excellent."
@@ -61,6 +72,7 @@ class FakeSources:
             "contracts": contracts(),
             "tenders": tenders(),
             "eu_funds": eu_funds(),
+            "sanctions": sanctions(),
         }
         self.behaviour = {}
         self.calls = []
@@ -96,6 +108,9 @@ class FakeSources:
     async def fetch_projects(self, pool, cui, name):
         return await self._fetch("eu_funds", cui, name)
 
+    async def fetch_match(self, pool, name, today):
+        return await self._fetch("sanctions", name, today)
+
     async def fetch_representatives(self, pool, cui):
         return represented()
 
@@ -130,6 +145,7 @@ def sources(monkeypatch):
     monkeypatch.setattr(graph.seap, "fetch_contracts", sources.fetch_contracts)
     monkeypatch.setattr(graph.ted, "fetch_tenders", sources.fetch_tenders)
     monkeypatch.setattr(graph.funds, "fetch_projects", sources.fetch_projects)
+    monkeypatch.setattr(graph.sanctions, "fetch_match", sources.fetch_match)
     monkeypatch.setattr(graph.onrc, "fetch_representatives", sources.fetch_representatives)
     return sources
 
@@ -358,6 +374,7 @@ async def test_progress_arrives_once_per_source_as_each_finishes(deps, sources):
         ("contracts", "not_found"),
         ("eu_funds", "not_found"),
         ("registry", "not_found"),
+        ("sanctions", "ok"),
         ("tenders", "not_found"),
         ("vies", "ok"),
     ]
@@ -681,6 +698,8 @@ async def test_the_factory_cleans_up_when_the_tables_cannot_be_created(monkeypat
         (courts(), eu_funds(unclear=2), 23 * 60, True),
         (courts(), eu_funds(unlisted=True), 23 * 60, True),
         (courts(), eu_funds(unclear=2), 24 * 60, False),
+        (courts(), sanctions(partial=True), 23 * 60, True),
+        (courts(), failed("sanctions"), 6 * 60, False),
         (courts(partial=True), eu_funds(unclear=2), 6 * 60, False),
         (courts(), failed("contracts"), 6 * 60, False),
         (courts(), tenders(partial=True, more=True), 6 * 60, False),
@@ -947,3 +966,32 @@ async def test_contracts_that_could_not_be_checked_are_named_in_the_summary(deps
     assert "These sources could not be checked: public contracts in SEAP." in said
     assert "These sources were checked only in part: EU tenders in TED." in said
     assert "None of the automatic checks raised a flag." not in said
+
+
+async def test_a_match_on_the_sanctions_list_is_a_flag_and_never_reaches_claude(deps, sources, claude, caplog):
+    caplog.set_level("DEBUG")
+    sources.results["sanctions"] = sanctions(1)
+    claude.answers = [[RISE, BAD], [RISE]]
+
+    built = await build(deps)
+
+    assert [flag.code for flag in built.flags] == ["sanctions_name_match"]
+    assert "It may be another company" in built.sentences[0].text
+    assert Report.model_validate_json(built.model_dump_json()) == built
+    # By the name that ANAF has.
+    assert ("sanctions", "EXEMPLU SRL", TODAY) in sources.calls
+    assert len(claude.requests) == 2
+    for request in claude.requests:
+        for part in ("sanction", "EU.1", "matches"):
+            assert part not in str(request), part
+    assert "EU.1" not in caplog.text
+
+
+async def test_a_sanctions_list_that_could_not_be_checked_is_named_in_the_summary(deps, sources):
+    sources.results["sanctions"] = failed("sanctions")
+
+    built = await build(deps)
+
+    said = [sentence.text for sentence in built.sentences]
+    assert "These sources could not be checked: EU sanctions list." in said
+    assert built.flags == [] and "None of the automatic checks raised a flag." not in said

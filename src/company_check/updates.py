@@ -20,7 +20,7 @@ from company_check.db import create_pool
 from company_check.graph import Deps
 from company_check.logs import kind_of
 from company_check.presentation import BUCHAREST, is_old
-from company_check.sources import funds, seap
+from company_check.sources import funds, sanctions, seap
 from company_check.sources.common import ImportFailedError, ImportRunningError, may_be_temporary
 from company_check.sources.onrc import import_latest
 
@@ -63,11 +63,21 @@ async def _update_funds(pool: asyncpg.Pool, deps: Deps) -> None:
         logger.info("%s", error)
 
 
+async def _update_sanctions(pool: asyncpg.Pool, deps: Deps) -> None:
+    try:
+        await sanctions.import_latest(pool, deps.http, today=deps.today())
+    except sanctions.CutOffError as error:
+        # As a download that broke off, which is tried again on the same day.
+        logger.warning("%s", error)
+        raise httpx.RemoteProtocolError("the list was cut off") from None
+
+
 REGISTRY = Dataset(db.REGISTRY_LOOK, "registry", _update_registry)
 CONTRACTS = Dataset(db.CONTRACTS_LOOK, "public contracts", _update_contracts)
 FUNDS = Dataset(db.FUNDS_LOOK, "EU-funded projects", _update_funds)
+SANCTIONS = Dataset(db.SANCTIONS_LOOK, "EU sanctions list", _update_sanctions)
 # The projects come after the registry, whose names they need.
-DATASETS = (REGISTRY, CONTRACTS, FUNDS)
+DATASETS = (REGISTRY, CONTRACTS, FUNDS, SANCTIONS)
 
 
 def _tomorrow(now: datetime) -> datetime:

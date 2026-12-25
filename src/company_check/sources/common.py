@@ -136,17 +136,22 @@ async def download(
     client: httpx.AsyncClient, url: str, host: str, max_bytes: int | None = None
 ) -> AsyncIterator[bytes]:
     """Yield a file from this host as it downloads. One that is cut short, or larger than `max_bytes`, is an error."""
+    name = url.partition("?")[0].rpartition("/")[2]
     async with _open(client, url, host) as response:
         received = 0
         async for chunk in response.aiter_bytes():
             received += len(chunk)
             if max_bytes is not None and received > max_bytes:
-                raise ImportFailedError(f"{url.rpartition('/')[2]}: more than {max_bytes} bytes")
+                raise ImportFailedError(f"{name}: more than {max_bytes} bytes")
             yield chunk
         # A server that fails can end a file early as if it were complete. data.gov.ro gives the size only here.
         size = response.headers.get("content-range", "").rpartition("/")[2]
         if size.isdecimal() and received < int(size):
-            raise httpx.RemoteProtocolError(f"{url.rpartition('/')[2]}: {received} bytes of {size}")
+            raise httpx.RemoteProtocolError(f"{name}: {received} bytes of {size}")
+        # Of what was sent, which can be packed.
+        size = response.headers.get("content-length", "")
+        if size.isdecimal() and response.num_bytes_downloaded < int(size):
+            raise httpx.RemoteProtocolError(f"{name}: {response.num_bytes_downloaded} bytes of {size}")
 
 
 def check_unpacked_size(content: bytes, what: str, max_bytes: int, max_members: int) -> None:

@@ -95,6 +95,15 @@ def _court_flags(facts: dict[str, Fact], today: date) -> list[Flag]:
     return flags
 
 
+def _sanction_flags(facts: dict[str, Fact]) -> list[Flag]:
+    matches = facts.get("sanctions.matches")
+    if not matches or matches.value == 0:
+        return []
+    ids = [fact.id for fact in facts.values() if fact.source == "sanctions"]
+    # Only the name is the same, which most often is a coincidence.
+    return [Flag(code="sanctions_name_match", severity="warning", fact_ids=ids)]
+
+
 def _figures(facts: dict[str, Fact]) -> dict[int, dict[str, Fact]]:
     """The balance sheet facts by year and key."""
     years: dict[int, dict[str, Fact]] = {}
@@ -158,6 +167,7 @@ def evaluate(results: list[SourceResult], today: date) -> list[Flag]:
         if ids:
             flags.append(Flag(code=code, severity="serious", fact_ids=ids))
     flags += _court_flags(facts, today)
+    flags += _sanction_flags(facts)
     flags += _financial_flags(years)
     checked = any(r.source == "anaf_financials" and r.status != "failed" and not r.partial for r in results)
     if checked and not deregistration:

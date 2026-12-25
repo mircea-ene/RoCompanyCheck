@@ -13,6 +13,7 @@ from aiogram.types import InlineKeyboardMarkup
 from company_check.details import (
     AWARD_TITLES,
     COURT_GROUPS,
+    RNPM_URL,
     TAX_DEBTS_URL,
     Line,
     awards_section,
@@ -37,7 +38,7 @@ from company_check.messages import (
     stamp,
     visible_length,
 )
-from company_check.models import CourtParty, Report, SourceResult
+from company_check.models import FLAG_SOURCES, CourtParty, Report, SourceResult
 from company_check.presentation import (
     BUCHAREST,
     Page,
@@ -160,7 +161,8 @@ def _gaps(report: Report, results: dict[str, SourceResult], lang: Lang) -> list[
     people = results["registry"].representatives
     if people and people.status in ("failed", "not_imported"):
         failed.append(texts["gaps.people"])
-    named = (("gaps.failed", failed), ("gaps.partial", partial))
+    missing = [texts[f"source.{source}"] for source in FLAG_SOURCES if source not in results]
+    named = (("gaps.failed", failed), ("gaps.partial", partial), ("gaps.missing", missing))
     return [f"⚠️ {texts[key].format(sources=', '.join(sources))}" for key, sources in named if sources]
 
 
@@ -370,9 +372,17 @@ def _figures(result: SourceResult, lang: Lang) -> str:
     return f"<table bordered striped compact>\n{'\n'.join(lines)}\n</table>"
 
 
-def _taxes(lang: Lang) -> list[str]:
-    tax_link = f'<a href="{TAX_DEBTS_URL}">{TAX_DEBTS_URL.removeprefix("https://www.").rstrip("/")}</a>'
-    return [heading("🏛", TEXTS[lang]["details.taxes"]), TEXTS[lang]["tax.note"], tax_link]
+def _by_hand(lang: Lang) -> list[list[str]]:
+    """What the user must look up, with the address of each: the tax debts, and the pledges."""
+    texts = TEXTS[lang]
+
+    def link(url: str) -> str:
+        return f'<a href="{url}">{url.removeprefix("https://").removeprefix("www.").rstrip("/")}</a>'
+
+    return [
+        [heading("🏛", texts["details.taxes"]), texts["tax.note"], link(TAX_DEBTS_URL)],
+        [heading("🔒", texts["details.pledges"]), texts["pledges.note"], link(RNPM_URL)],
+    ]
 
 
 def _finances_table(report: Report, result: SourceResult, lang: Lang) -> Rich:
@@ -387,7 +397,7 @@ def _finances_table(report: Report, result: SourceResult, lang: Lang) -> Rich:
                 paragraph(report_company_lines(report)),
                 paragraph([heading("📊", TEXTS[lang]["section.finances"]), *_unchecked_years(report, result, lang)]),
                 _figures(result, lang),
-                paragraph(_taxes(lang)),
+                *map(paragraph, _by_hand(lang)),
                 paragraph(_origin(pages(result), lang)),
                 paragraph([closing_line(report, lang)]),
             ]
@@ -401,8 +411,7 @@ def _finances(result: SourceResult, lang: Lang) -> list[str]:
     return [
         heading("📊", TEXTS[lang]["section.finances"]),
         _source_line(result, lang),
-        "",
-        *_taxes(lang),
+        *(line for block in _by_hand(lang) for line in ("", *block)),
         *(["", *origin] if origin else []),
     ]
 

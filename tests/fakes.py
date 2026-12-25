@@ -9,7 +9,19 @@ from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.methods import GetMe, GetUpdates, SendDocument, SendMessage, SendRichMessage, TelegramMethod
 from aiogram.types import Chat, Message, User
-from facts import HEALTHY_YEAR, TODAY, company, contracts, courts, eu_funds, financials, registry, tenders, vies
+from facts import (
+    HEALTHY_YEAR,
+    TODAY,
+    company,
+    contracts,
+    courts,
+    eu_funds,
+    financials,
+    registry,
+    sanctions,
+    tenders,
+    vies,
+)
 
 from company_check import graph
 from company_check.config import Settings
@@ -72,6 +84,7 @@ class FakeSources:
             "contracts": contracts(),
             "tenders": tenders(),
             "eu_funds": eu_funds(),
+            "sanctions": sanctions(),
         }
         self.behaviour = {}
         self.calls = []
@@ -107,6 +120,9 @@ class FakeSources:
     async def fetch_projects(self, pool, cui, name):
         return await self._fetch("eu_funds", cui, name)
 
+    async def fetch_match(self, pool, name, today):
+        return await self._fetch("sanctions", name, today)
+
     def called(self):
         return [call[0] for call in self.calls]
 
@@ -138,6 +154,7 @@ def sources(monkeypatch):
     monkeypatch.setattr(graph.seap, "fetch_contracts", sources.fetch_contracts)
     monkeypatch.setattr(graph.ted, "fetch_tenders", sources.fetch_tenders)
     monkeypatch.setattr(graph.funds, "fetch_projects", sources.fetch_projects)
+    monkeypatch.setattr(graph.sanctions, "fetch_match", sources.fetch_match)
     return sources
 
 
