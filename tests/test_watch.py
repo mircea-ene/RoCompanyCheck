@@ -414,6 +414,23 @@ async def test_a_baseline_keeps_no_names(work, sources):
     assert not [name for name in (SUING, SUING_PERSON, CREDITOR, PERSON) if name in stored]
 
 
+async def test_a_baseline_keeps_no_older_years(work, sources):
+    sources.older = Older(facts=financials({2015: HEALTHY_YEAR}).facts, since=2008)
+
+    async def stored() -> str:
+        return await work.deps.pool.fetchval("SELECT baseline::text FROM watch")
+
+    await work.add(1)
+    built = await report.load_latest(work.deps.pool, CUI, "en")
+    assert built.result("anaf_financials").older == sources.older
+    assert '"older"' not in watch.first_baseline(built)
+
+    await work.run()
+
+    assert (await work.baseline(1)).created_at == NEXT_SLOT
+    assert '"older"' not in await stored()
+
+
 def test_vat_inactivity_and_name():
     new = make(healthy_results(anaf_company=company(vat_payer=False, inactive=True)), name="ALT SRL")
 

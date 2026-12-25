@@ -412,17 +412,22 @@ async def test_a_year_without_a_file_is_logged(pool, portal, caplog):
 
 
 class Anaf:
-    """Answers each year as `answers` says: with a balance sheet, or "failed", "partial" or "none"."""
+    """Answers each year as `answers` says: with a balance sheet, or "failed", "partial", "none" or "hang": never."""
 
     def __init__(self, monkeypatch) -> None:
         self.answers: dict[int, str] = {}
         self.asked: list[list[int]] = []
+        # Set once a request hangs.
+        self.hanging = asyncio.Event()
         monkeypatch.setattr(balances.anaf, "fetch_financials", self.fetch_financials)
 
     async def fetch_financials(self, client, cui, years):
         self.asked.append(years)
         (year,) = years
         answer = self.answers.get(year, "ok")
+        if answer == "hang":
+            self.hanging.set()
+            await asyncio.Event().wait()
         facts = [] if answer in ("failed", "none") else [anaf_fact(year)]
         status = {"failed": "failed", "none": "not_found"}.get(answer, "ok")
         return SourceResult(source="anaf_financials", status=status, facts=facts, partial=answer == "partial")
@@ -545,3 +550,36 @@ async def test_anaf_is_asked_for_older_years_only_after_the_newer_ones(pool, ana
     await asyncio.wait_for(task, 5)
 
     assert anaf.asked == [[2019], [2020]]
+
+
+async def test_older_years_not_answered_in_time_are_missing(pool, anaf, monkeypatch, caplog):
+    monkeypatch.setattr(balances, "LIVE_TIMEOUT_SECONDS", 0.2)
+    anaf.answers = {2020: "hang"}
+
+    older = await asyncio.wait_for(balances.fetch_older(pool, None, 11, 2023), 5)
+
+    assert revenue_years(older) == [2019]
+    assert older.missing == [*range(2008, 2019), 2020, 2021, 2022]
+    # One limit for all of them, so no more are asked after it.
+    assert anaf.asked == [[2019], [2020]]
+    assert "TimeoutError" in caplog.text
+
+
+async def test_the_time_limit_starts_after_the_newer_years(pool, anaf, monkeypatch):
+    monkeypatch.setattr(balances, "LIVE_TIMEOUT_SECONDS", 0.2)
+
+    older = await balances.fetch_older(pool, None, 11, 2021, after=asyncio.sleep(0.4))
+
+    assert revenue_years(older) == [2019, 2020]
+
+
+async def test_a_cancelled_check_stops_asking_for_older_years(pool, anaf):
+    anaf.answers = {2019: "hang"}
+    task = asyncio.create_task(balances.fetch_older(pool, None, 11, 2021))
+    await asyncio.wait_for(anaf.hanging.wait(), 5)
+
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert anaf.asked == [[2019]]

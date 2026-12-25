@@ -4,6 +4,7 @@ A file has a CUI and figures for each company, and no names. A report reads the 
 for anyway.
 """
 
+import asyncio
 import logging
 import re
 from collections.abc import AsyncIterator, Awaitable
@@ -21,6 +22,7 @@ from company_check.sources import anaf
 from company_check.sources.common import (
     DATA_GOV_RO,
     DATASET_URL,
+    LIVE_TIMEOUT_SECONDS,
     ImportFailedError,
     ImportRunningError,
     Resource,
@@ -248,7 +250,8 @@ async def fetch_older(
     """The company's balance sheets of the years from FIRST_YEAR to `before`, which is not one of them.
 
     An imported year is read from the table. ANAF is asked for a later one that is not imported, once `after` is done:
-    it allows one request a second, and the newer years must not wait for these.
+    it allows one request a second, and the newer years must not wait for these. All of them have one time limit: the
+    report waits for these years, which are only for the user.
     """
     imported, facts = set(), []
     try:
@@ -260,15 +263,19 @@ async def fetch_older(
     if live and after:
         await after
     # One year at a time, because the answer for several does not say which of them failed.
-    for year in live:
-        try:
-            result = await anaf.fetch_financials(client, cui, [year])
-        except Exception as error:
-            logger.error("an older balance sheet could not be fetched: %s", kind_of(error))
-            missing.append(year)
-            continue
-        if result.status == "failed" or result.partial:
-            missing.append(year)
-        else:
-            facts += result.facts
+    answered = set()
+    try:
+        async with asyncio.timeout(LIVE_TIMEOUT_SECONDS):
+            for year in live:
+                try:
+                    result = await anaf.fetch_financials(client, cui, [year])
+                except Exception as error:
+                    logger.error("an older balance sheet could not be fetched: %s", kind_of(error))
+                    continue
+                if result.status != "failed" and not result.partial:
+                    answered.add(year)
+                    facts += result.facts
+    except TimeoutError as error:
+        log_failure(logger, _FINANCIALS_SOURCE, error)
+    missing += [year for year in live if year not in answered]
     return Older(facts=sorted(facts, key=lambda fact: fact.as_of), since=FIRST_YEAR, missing=missing)
