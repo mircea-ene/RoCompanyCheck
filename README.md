@@ -4,10 +4,13 @@ A Telegram bot that checks **Romanian companies**. Send a name or a tax ID (CUI)
 
 ## What you get
 
-- **Status:** active, inactive, struck off, insolvent, VAT registration
+- **Status:** active, inactive, struck off, insolvent
+- **Tax status:** VAT registration and since when, e-Factura, and whether the VAT number is valid in the EU
 - **Finances:** revenue, profit, debt, equity and simple ratios from the yearly balance sheets
 - **Court cases:** how many, who started them, who is suing the company, and its creditors if it is insolvent
 - **People:** administrators and other legal representatives
+- **Public money:** public contracts, large EU tenders and EU-funded projects
+- **EU sanctions list:** a warning if an organisation on it has the same name
 - **Warning flags** for things worth a closer look
 - **PDF report**, in Romanian or English
 - **Alerts** when something changes at a company you watch
@@ -26,6 +29,11 @@ If a source doesn't answer, the report says so instead of treating the company a
 | [ANAF](https://www.anaf.ro) | Tax status, VAT, balance sheets |
 | [ONRC, on data.gov.ro](https://data.gov.ro/organization/onrc) | Names, registry status, legal representatives ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) |
 | [portal.just.ro](http://portal.just.ro) | Court cases |
+| [VIES](https://ec.europa.eu/taxation_customs/vies/) | Whether the VAT number is valid in the EU |
+| [SEAP, on data.gov.ro](https://data.gov.ro/dataset/achizitii-publice-2026) | Public contracts since October 2024 ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) |
+| [TED](https://ted.europa.eu) | Large tenders published in the EU |
+| [EU-funded projects, on data.gov.ro](https://data.gov.ro/dataset/proiecte-contractate) | Projects of the 2014-2020 programmes |
+| [EU sanctions list](https://data.europa.eu/data/datasets/consolidated-list-of-persons-groups-and-entities-subject-to-eu-financial-sanctions) | Names of sanctioned organisations |
 
 Built with Python, LangGraph, aiogram, Postgres and Claude on Amazon Bedrock.
 
@@ -40,6 +48,7 @@ pip install -e .
 company-check import-onrc       # trade registry, about 6 minutes and 1.1 GB
 company-check import-contracts  # public contracts, about 130 MB
 company-check import-eu-funds   # EU-funded projects, after the registry, about 12 MB
+company-check import-sanctions  # EU sanctions list, about 35 MB
 company-check bot
 ```
 
@@ -53,7 +62,11 @@ A new check costs about 1 cent in Claude usage. The public data is free.
 
 - Court cases are matched by company name, so some can be missed or belong to a company with a similar name.
 - Registry data comes from a periodic file, so very recent changes and new companies can be missing.
-- Shareholders and tax debts are not included. The report links to ANAF's public list of tax debts.
+- Public contracts don't include small direct purchases. Their values are shown one by one and never added up, because the published data repeats them.
+- EU-funded projects are matched by company name and don't cover PNRR or the 2021-2027 programmes.
+- The sanctions check compares only the company's name, not its owners or managers. A match can be another company with the same name.
+- Alerts don't cover VIES, contracts, tenders, EU projects or the sanctions list.
+- Shareholders, tax debts and pledged assets (RNPM) are not included. The report links to the public pages for tax debts and RNPM.
 - Reports contain names of real people from public records. If you host the bot or share its reports, you are responsible for how that data is used.
 - Informational only, not legal or financial advice.
 

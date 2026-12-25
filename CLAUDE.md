@@ -22,6 +22,7 @@ company-check check CUI --details        # one report in the terminal; --lang ro
 company-check import-onrc                # trade registry, about 6 minutes and 1.1 GB
 company-check import-contracts           # public contracts (SEAP) since Q4 2024, about 130 MB
 company-check import-eu-funds            # EU-funded projects of 2014-2020, about 12 MB; needs the registry
+company-check import-sanctions           # EU sanctions list, about 35 MB
 company-check graph > docs/graph.md      # after any change to the workflow in graph.py
 ```
 
@@ -32,12 +33,13 @@ company-check graph > docs/graph.md      # after any change to the workflow in g
 
 ## Architecture
 
-One check is a LangGraph workflow (`graph.py`, drawn in `docs/graph.md`): `company` looks the CUI up at ANAF and ends early if there is no such legal entity; `financials`, `courts` and `registry` run in parallel; `flags` applies the fixed rules; `summarize` and `verify` loop at most twice; `compose` joins the sentences.
+One check is a LangGraph workflow (`graph.py`, drawn in `docs/graph.md`): `company` looks the CUI up at ANAF and ends early if there is no such legal entity; all the other sources run in parallel; `flags` applies the fixed rules; `summarize` and `verify` loop at most twice; `compose` joins the sentences.
 
 - **Always run it through `report.build_report`**, which handles the cache, the daily limit and saving, and keeps LangSmith tracing off. Invoking the graph directly could send report data to a third party.
 - `Deps` (`graph.py`) carries the HTTP client, pool, Claude client, settings and clock. Tests replace them there.
 - Sources (`sources/`) return a `SourceResult` made of `Fact`s with stable IDs, a URL and dates. They report failure as `status="failed"` or `partial=True` rather than raising. `rules.py` turns facts into flags.
-- `sources/onrc.py`, `sources/seap.py` and `sources/funds.py` are different: they import published files into Postgres, each in one transaction that replaces the old data at the end. `updates.py` does this in the background of the running bot, on a schedule for each dataset, and an advisory lock for each keeps two imports apart.
+- `models.py` lists the sources: `SOURCES` (all), `WATCHED_SOURCES` (followed by watches), `IMPORTED_SOURCES` (read from imported tables) and `FLAG_SOURCES` (can raise a flag). Add a new source to each list it belongs to. A stored report that lacks a source says so and is not reused.
+- `sources/onrc.py`, `sources/seap.py`, `sources/funds.py` and `sources/sanctions.py` are different: they import published files into Postgres, each in one transaction that replaces the old data at the end. `updates.py` does this in the background of the running bot, on a schedule for each dataset, and an advisory lock for each keeps two imports apart.
 - The value of a public contract must never be added up: each partner has the full value, and a framework states a maximum that its later contracts repeat.
 - `watch.py` rechecks watched companies daily. It compares with its own stored baseline and its memory of court cases, not with the report cache.
 - Presentation is shared by three outputs: `presentation.py` and `details.py` feed the command line, the PDF (`pdf.py`) and the chat (`views.py` for reports, `messages.py` for everything else and for sending). All user-facing text is in `texts.py`, in Romanian and English.
@@ -53,6 +55,10 @@ One check is a LangGraph workflow (`graph.py`, drawn in `docs/graph.md`): `compa
 - Amounts are integers or `Decimal`, never floats.
 - Stored data outlives code versions: `Report` JSON in `report_cache` and `watch.baseline` must still parse, so new model fields need defaults. `db.init_schema` upgrades existing databases, and it must check before altering, because `ALTER TABLE` and `CREATE INDEX` would wait for a running import.
 - Court cases can only be searched by company name, so matches are uncertain and the texts say so.
+- EU projects and the sanctions list are also matched by name. A project that may be another company's is counted as unclear, never attributed. A sanctions match means only the same name, and no match is never worded as "not sanctioned".
+- ANAF can write a company's state into its name ("... SRL - ÎN INSOLVENȚĂ"). Use the helpers in `names.py` before comparing it with a stored name.
+- People on the sanctions list and sole traders in the lists of EU projects are dropped at the import: never stored, never logged.
+- An imported list that is cut off or much shorter than the last one is refused, and the old data stays.
 
 ## Working mode
 
