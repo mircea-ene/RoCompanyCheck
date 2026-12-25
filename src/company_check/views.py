@@ -57,6 +57,7 @@ from company_check.presentation import (
     summary_texts,
 )
 from company_check.rules import checked_balance_years
+from company_check.sources.common import DATASET_URL
 from company_check.texts import TEXTS, Lang, format_date, format_quarter, lei, percent_change, signed_amount
 
 _MARKS = {"serious": "🔴", "warning": "🟠", "info": "🔵"}
@@ -457,10 +458,8 @@ def _period_notes(
     if any(floor <= year <= ceiling for year in asked):
         notes += _missing_runs(asked, lang) if result.status == "failed" else _unchecked_years(report, result, lang)
     missing = [year for year in result.older.missing if floor <= year <= ceiling]
-    if inside := [year for year in missing if first <= year <= last]:
-        key = "years.one" if len(inside) == 1 else "years.many"
-        notes.append(f"⚠️ {TEXTS[lang][key].format(years=', '.join(map(str, inside)))}")
-    notes += _missing_runs([year for year in missing if not first <= year <= last], lang)
+    # None of the imported years that are missing was checked, so each is named.
+    notes += _missing_runs(missing, lang)
     if none := [year for year in range(first, last + 1) if year not in {*there, *missing, *unknown}]:
         notes.append(TEXTS[lang]["finances.no_sheet"].format(years=", ".join(map(str, none))))
     return notes
@@ -681,6 +680,16 @@ def _people(result: SourceResult, lang: Lang, most: int) -> list[str]:
     return [heading("👥", section.title), *lines, *(["", *notes] if notes else [])]
 
 
+def _imported_origin(result: SourceResult, lang: Lang) -> list[str]:
+    """Where the imported balance sheets are from: one link, to the newest year's files, and the date of the import."""
+    older = result.older.facts if result.older else []
+    imported = [fact for fact in older if fact.source_url.startswith(DATASET_URL)]
+    if not imported:
+        return []
+    newest = max(imported, key=lambda fact: fact.as_of)
+    return _origin([Page(newest.source_url, newest.retrieved_at, None, [])], lang)
+
+
 def _sources(report: Report, lang: Lang) -> list[str]:
     texts = TEXTS[lang]
     lines = [heading("🔗", texts["report.sources"])]
@@ -695,6 +704,7 @@ def _sources(report: Report, lang: Lang) -> list[str]:
         lines += project_dates(result, lang)
         lines += [f"⚠️ {text}" for text in [*missing_quarters(result, lang), *project_gaps(result, lang)]]
         lines += _origin(pages(result), lang, dated=result.source == "registry")
+        lines += _imported_origin(result, lang)
     for name, text in not_in_report(report, lang):
         lines += ["", f"<b>{name}:</b> {text}"]
     return lines

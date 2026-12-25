@@ -1591,3 +1591,81 @@ def test_every_period_fits_a_message(lang):
     for section in ("finances", *(f"finances{number}" for number in range(2, 8))):
         text = raw(report, section, lang)
         assert messages.visible_length(text) <= messages.MESSAGE_LIMIT and len(text) <= 32768
+
+
+def test_two_separate_missing_years_of_a_period_are_each_named():
+    report = history((2017, 2021), live=(2025,), missing=(2020, 2022))
+    assert years_of(report, "finances2") == ["2021"]
+    assert title_and_notes(report, "finances2")[1:] == [
+        "⚠️ The balance sheet for 2020 could not be checked.",
+        "⚠️ The balance sheet for 2022 could not be checked.",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("older", "live", "missing", "section", "said"),
+    [
+        # Two inside the period of 2020-2022.
+        ((2017, 2022), (2025,), (2020, 2021), "finances2", "2020–2021"),
+        # Three at once: a period with no other year has no table, so the one with figures next to them names them.
+        ((2023,), (), (2020, 2021, 2022), "finances", "2020–2022"),
+    ],
+)
+def test_a_run_of_missing_years_is_named_as_one(older, live, missing, section, said):
+    report = history(older, live=live, missing=missing)
+    assert title_and_notes(report, section)[1:] == [f"⚠️ The years {said} could not be checked."]
+
+
+# --- The sources of the older balance sheets ---
+
+IMPORTED = datetime(2026, 11, 5, 10, tzinfo=UTC)
+
+
+def imported(*years: int, live=(2023, 2024, 2025), status=None, lang="en", **values) -> Report:
+    """A report whose older balance sheets are from the files of data.gov.ro, one for each year."""
+    facts = [
+        f.model_copy(
+            update={"source_url": f"https://data.gov.ro/dataset/bilant_{f.as_of.year}", "retrieved_at": IMPORTED}
+        )
+        for f in financials(dict.fromkeys(years, YEAR)).facts
+    ]
+    result = financials(dict.fromkeys(live, YEAR)).model_copy(update={"older": Older(facts=facts, since=2008)})
+    if status:
+        result = result.model_copy(update={"status": status})
+    return make(result, lang=lang, **values)
+
+
+def balance_source(report: Report, lang="en") -> str:
+    """What the sources say of the balance sheets."""
+    name = TEXTS[lang]["source.anaf_financials"][1:]
+    (block,) = [part for part in raw(report, "sources", lang).split("\n\n") if name in part]
+    return block
+
+
+@pytest.mark.parametrize(("lang", "said"), [("en", "retrieved 5 November 2026"), ("ro", "preluat la 05.11.2026")])
+def test_the_sources_name_where_the_imported_years_are_from(lang, said):
+    block = balance_source(imported(2012, 2022, lang=lang), lang)
+    assert block.splitlines()[-1] == f'🔗 <a href="https://data.gov.ro/dataset/bilant_2022">data.gov.ro</a> · {said}'
+    assert block.count("data.gov.ro/") == 1 and "source.example" in block
+    # One imported year is no different.
+    assert balance_source(imported(2012, lang=lang), lang).endswith(f"data.gov.ro</a> · {said}")
+
+
+def test_the_imported_years_have_their_source_when_anaf_failed():
+    block = balance_source(imported(2021, live=(), status="failed"))
+    assert "could not be checked" in block and block.endswith("data.gov.ro</a> · retrieved 5 November 2026")
+
+
+@pytest.mark.parametrize("older", [None, Older(facts=[], since=2008), "anaf"])
+def test_the_sources_without_imported_years_are_as_before(older):
+    result = financials({2024: YEAR, 2025: YEAR})
+    if older == "anaf":
+        older = Older(facts=financials({2019: YEAR}).facts, since=2008)
+    before = raw(make(result), "sources")
+    assert raw(make(result.model_copy(update={"older": older})), "sources") == before
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_sources_with_imported_years_fit_a_message(lang):
+    report = imported(*range(2008, 2023), name=HOSTILE, lang=lang, cases=detailed_courts(), seap=won())
+    assert messages.visible_length(raw(report, "sources", lang)) <= messages.MESSAGE_LIMIT

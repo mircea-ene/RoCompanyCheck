@@ -778,7 +778,8 @@ async def test_the_pdf_button(chat, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("action", "title"), [("details", "📊 <b>Finanțe"), ("src", "🔗 <b>Surse</b>"), ("report", "📝 <b>Rezumat</b>")]
+    ("action", "title"),
+    [("details", "📊 <b>Finanțe · 2024–2025</b>"), ("src", "🔗 <b>Surse</b>"), ("report", "📝 <b>Rezumat</b>")],
 )
 async def test_the_buttons_of_earlier_messages_and_of_alerts(chat, action, title):
     await chat.say(str(CUI), language="ro")
@@ -795,7 +796,7 @@ async def test_the_buttons_of_earlier_messages_and_of_alerts(chat, action, title
 # --- Sections ---
 
 SECTIONS = {
-    "finances": "📊 <b>Finances",
+    "finances": "📊 <b>Finances · 2024–2025</b>",
     "tax": "🏛 <b>Tax status</b>",
     "courts": "⚖️ <b>Court cases</b>",
     "suing": "👤 <b>Who is suing the company</b>",
@@ -1497,7 +1498,8 @@ async def test_watching_from_an_older_period_keeps_it_open(chat, sources):
     await chat.tap(f"open:{CUI}:en:finances2", message_id=SHOWN)
 
     (edit,) = chat.session.of(EditMessageText)
-    assert "<b>Finances · 2021–2022</b>" in text_of(edit) and state(chat) == ("finances", "finances")
+    assert "<b>Finances · 2021–2022</b>" in text_of(edit)
+    assert "▾ 📊 Finances" in [b.text for row in edit.reply_markup.inline_keyboard for b in row]
     newer = f"open:{CUI}:en:finances"
     assert edit.reply_markup.inline_keyboard[0][0].callback_data == newer
 
