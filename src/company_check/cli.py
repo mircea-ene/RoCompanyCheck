@@ -24,15 +24,16 @@ from company_check.presentation import (
     identifiers,
     imported_pages,
     missing_quarters,
+    missing_years,
     no_flags,
     not_in_report,
     old_registry,
     pages,
     project_dates,
     project_gaps,
+    result_line,
     result_notes,
     source_line,
-    status_of,
     summary_texts,
 )
 from company_check.report import build_report
@@ -91,8 +92,8 @@ def _source_lines(report: Report, result: SourceResult, lang: Lang) -> list[str]
         links.append(f"  {page.url} ({dates(page.retrieved_at, as_of, lang)})")
     notes = [f"  {note}" for note in result_notes(report, result, lang)] if result.source in NOTED_SOURCES else []
     about = [*missing_quarters(result, lang), *project_dates(result, lang), *project_gaps(result, lang)]
-    notes += [f"  {text}" for text in about]
-    return [f"- {source_line(result.source, status_of(result), lang)}", *links, *notes]
+    notes += [f"  {text}" for text in [*about, *missing_years(result, lang)]]
+    return [f"- {result_line(report, result, lang)}", *links, *notes]
 
 
 def _details_lines(report: Report, lang: Lang) -> list[str]:
@@ -138,7 +139,7 @@ async def _check(cui: int, lang: Lang, force: bool, details: bool) -> bool:
     """Print the progress and the report, or why there is none. Return whether there is a report."""
 
     async def on_progress(event: Progress) -> None:
-        print(source_line(event.source, event.status, lang), flush=True)
+        print(source_line(event.source, event.status, lang, event.older), flush=True)
 
     async with open_deps() as deps:
         outcome = await build_report(cui, lang, deps, on_progress, force=force)

@@ -28,12 +28,12 @@ from company_check.presentation import (
     day,
     identifiers,
     imported_pages,
+    missing_years,
     no_flags,
     not_in_report,
     pages,
+    result_line,
     result_notes,
-    source_line,
-    status_of,
     summary_texts,
     value_text,
 )
@@ -273,12 +273,14 @@ def _first_block(result: SourceResult, notes: int) -> int:
 
 def _write_source(document: _Document, report: Report, result: SourceResult, lang: Lang) -> None:
     notes = result_notes(report, result, lang)
-    title = source_line(result.source, status_of(result), lang)
+    title = result_line(report, result, lang)
     document.heading(title, size=11, follows=_first_block(result, len(notes)))
     for note in notes:
         document.line_of_text(note)
     if result.source == "anaf_financials":
         _write_balance(document, result, lang)
+        for text in missing_years(result, lang):
+            document.line_of_text(text)
         return
     for page in pages(result):
         _write_page(document, result.source, page, lang)

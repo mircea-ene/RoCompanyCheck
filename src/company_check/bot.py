@@ -209,7 +209,7 @@ class _Progress:
         self.paused_until = 0.0
 
     async def __call__(self, event: Progress) -> None:
-        self.lines.append(f"• {source_line(event.source, event.status, self.lang)}")
+        self.lines.append(f"• {source_line(event.source, event.status, self.lang, event.older)}")
         now = asyncio.get_running_loop().time()
         if now < self.paused_until:
             return

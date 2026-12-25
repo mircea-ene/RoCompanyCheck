@@ -6,6 +6,7 @@ from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from company_check.models import FLAG_SOURCES, SOURCES, Company, Fact, Report, SourceResult
+from company_check.rules import checked_balance_years
 from company_check.sources.common import DATASET_URL
 from company_check.sources.sanctions import OLD_AFTER
 from company_check.texts import TEXTS, Lang, format_date, format_quarter
@@ -50,6 +51,20 @@ def year_runs(years: Sequence[int]) -> list[tuple[int, int]]:
     return runs
 
 
+def missing_runs(years: Sequence[int], lang: Lang) -> list[str]:
+    """That these years, in order, could not be checked: a sentence for each run of years that follow each other."""
+    texts = TEXTS[lang]
+    return [
+        texts["years.one"].format(years=first) if first == last else texts["years.range"].format(first=first, last=last)
+        for first, last in year_runs(years)
+    ]
+
+
+def missing_years(result: SourceResult, lang: Lang) -> list[str]:
+    """The older balance sheets of a source that could not be checked."""
+    return missing_runs(result.older.missing if result.older else [], lang)
+
+
 def number_of(source: str) -> str:
     """Whether the name of the source is singular or plural, which decides the words about it in Romanian."""
     return "one" if source in _SINGULAR else "many"
@@ -60,13 +75,43 @@ def _name(source: str, lang: Lang) -> str:
     return f"{name[0].upper()}{name[1:]}"
 
 
-def status_text(source: str, status: str, lang: Lang) -> tuple[str, str]:
+class OlderOnly(NamedTuple):
+    """Balance sheets that are only from older years: the live years, which have none, and the newest that was found."""
+
+    first: int
+    last: int
+    newest: int
+
+
+def older_only(result: SourceResult, checked: date) -> OlderOnly | None:
+    """ "No data found" would be wrong above the older balance sheets of a source checked on `checked`."""
+    if result.status != "not_found" or result.partial or not result.older:
+        return None
+    years = [fact.as_of.year for fact in result.older.facts if fact.value is not None and fact.as_of]
+    if not years:
+        return None
+    live = checked_balance_years(checked)
+    return OlderOnly(live[0], live[-1], max(years))
+
+
+def status_text(source: str, status: str, lang: Lang, older: OlderOnly | None = None) -> tuple[str, str]:
     """The name of a source and how well it was checked."""
-    return _name(source, lang), TEXTS[lang][f"status.{number_of(source)}.{status}"]
+    text = TEXTS[lang][f"status.{number_of(source)}.{'older' if older else status}"]
+    return _name(source, lang), text.format(**older._asdict()) if older else text
 
 
-def source_line(source: str, status: str, lang: Lang) -> str:
-    return ": ".join(status_text(source, status, lang))
+def source_line(source: str, status: str, lang: Lang, older: OlderOnly | None = None) -> str:
+    return ": ".join(status_text(source, status, lang, older))
+
+
+def result_status(report: Report, result: SourceResult, lang: Lang) -> tuple[str, str]:
+    """`status_text` of a source of this report."""
+    older = older_only(result, report.created_at.astimezone(BUCHAREST).date())
+    return status_text(result.source, status_of(result), lang, older)
+
+
+def result_line(report: Report, result: SourceResult, lang: Lang) -> str:
+    return ": ".join(result_status(report, result, lang))
 
 
 def not_in_report(report: Report, lang: Lang, sources: Sequence[str] = SOURCES) -> list[tuple[str, str]]:

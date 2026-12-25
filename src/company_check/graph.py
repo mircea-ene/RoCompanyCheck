@@ -21,7 +21,7 @@ from company_check.config import Settings
 from company_check.db import create_pool, init_schema
 from company_check.logs import kind_of
 from company_check.models import Company, Flag, Representatives, Sentence, SourceResult
-from company_check.presentation import status_of
+from company_check.presentation import OlderOnly, older_only, status_of
 from company_check.rules import checked_balance_years, evaluate, facts_by_id
 from company_check.sources import anaf, balances, courts, funds, onrc, sanctions, seap, ted, vies
 from company_check.summary import SummaryUnavailable, TooFewFigures, summarize, template_summary, verify
@@ -74,6 +74,8 @@ class Progress(NamedTuple):
     source: str
     # As in `presentation.status_of`.
     status: str
+    # As in `presentation.older_only`.
+    older: OlderOnly | None = None
 
 
 class CheckState(TypedDict):
@@ -103,8 +105,8 @@ async def _checked[T](source: str, fetch: Awaitable[T], failed: Callable[[Source
         return failed(SourceResult(source=source, status="failed", facts=[]))
 
 
-def _finished(result: SourceResult) -> dict:
-    get_stream_writer()(Progress(result.source, status_of(result)))
+def _finished(result: SourceResult, older: OlderOnly | None = None) -> dict:
+    get_stream_writer()(Progress(result.source, status_of(result), older))
     return {"results": [result]}
 
 
@@ -136,7 +138,8 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
         # The older years are for the user only, and are there also when the live ones failed.
         history = balances.fetch_older(deps.pool, deps.http, state["cui"], years[0], after=live)
         result, older = await asyncio.gather(live, history)
-        return _finished(result.model_copy(update={"older": older}))
+        result = result.model_copy(update={"older": older})
+        return _finished(result, older_only(result, deps.today()))
 
     async def court_cases(state: CheckState) -> dict:
         return await source("courts", courts.fetch_cases(deps.http, state["company"].name))

@@ -1669,3 +1669,51 @@ def test_the_sources_without_imported_years_are_as_before(older):
 def test_the_sources_with_imported_years_fit_a_message(lang):
     report = imported(*range(2008, 2023), name=HOSTILE, lang=lang, cases=detailed_courts(), seap=won())
     assert messages.visible_length(raw(report, "sources", lang)) <= messages.MESSAGE_LIMIT
+
+
+# --- Balance sheets only from before the live years ---
+
+ONLY_OLDER = {
+    "en": "ANAF balance sheets: none found for 2023–2025, the newest one found is from 2019",
+    "ro": "Bilanțurile de la ANAF: niciunul găsit pentru 2023–2025, cel mai nou găsit este din 2019",
+}
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_balance_sheets_only_from_older_years_are_not_called_no_data(lang):
+    report = history((2015, 2019), live=(), lang=lang)
+
+    brief, sources = read(report, "brief", lang), read(report, "sources", lang)
+
+    name, said = ONLY_OLDER[lang].split(": ")
+    assert f"📊 {name}: {said}" in brief
+    assert f"{name}: {said}" in sources
+    for text in (brief, sources):
+        assert TEXTS[lang]["status.many.not_found"] not in text.split(name)[1].split("\n")[0]
+
+
+def test_no_balance_sheet_at_all_is_still_no_data():
+    assert "ANAF balance sheets: no data found" in read(history((), live=()), "brief")
+
+
+@pytest.mark.parametrize(
+    ("lang", "said"),
+    [
+        ("en", ["The years 2008–2010 could not be checked.", "The balance sheet for 2015 could not be checked."]),
+        ("ro", ["Anii 2008–2010 nu s-au putut verifica.", "Bilanțul din 2015 nu s-a putut verifica."]),
+    ],
+)
+def test_the_sources_name_the_older_years_that_could_not_be_checked(lang, said):
+    block = balance_source(history((2019,), missing=(2008, 2009, 2010, 2015), lang=lang), lang)
+    assert all(f"⚠️ {line}" in block.splitlines() for line in said)
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_sources_with_many_unchecked_years_fit_a_message(lang):
+    report = imported(*range(2009, 2023, 2), name=HOSTILE, lang=lang, cases=detailed_courts(), seap=won())
+    sheets = report.result("anaf_financials")
+    older = sheets.older.model_copy(update={"missing": list(range(2008, 2024, 2))})
+    changed = sheets.model_copy(update={"older": older})
+    results = [changed if r.source == sheets.source else r for r in report.results]
+    report = report.model_copy(update={"results": results})
+    assert messages.visible_length(raw(report, "sources", lang)) <= messages.MESSAGE_LIMIT

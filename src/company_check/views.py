@@ -46,17 +46,18 @@ from company_check.presentation import (
     day,
     imported_pages,
     missing_quarters,
+    missing_runs,
     not_in_report,
     pages,
     project_dates,
     project_gaps,
+    result_line,
     result_notes,
+    result_status,
     source_line,
     source_notes,
     status_of,
-    status_text,
     summary_texts,
-    year_runs,
 )
 from company_check.rules import checked_balance_years
 from company_check.texts import TEXTS, Lang, format_date, format_quarter, lei, percent_change, signed_amount
@@ -209,7 +210,7 @@ def _key_figures(report: Report, result: SourceResult, lang: Lang) -> list[str]:
     """The newest revenue, profit or loss, equity and debt, each with its change from the year before."""
     texts = TEXTS[lang]
     if result.status == "not_found":
-        return [f"📊 {_source_line(result, lang)}"]
+        return [f"📊 {result_line(report, result, lang)}"]
     values = figures_by_year(result)
     keys = ("net_revenue", "net_profit", "net_loss", "total_equity", "total_debt")
     years = [year for key in keys for year in values.get(key, {})]
@@ -426,13 +427,7 @@ def _by_hand(lang: Lang) -> list[list[str]]:
 
 def _missing_runs(years: Sequence[int], lang: Lang) -> list[str]:
     """That these years, in order, could not be checked: a line for each run of years that follow each other."""
-    texts = TEXTS[lang]
-    return [
-        f"⚠️ {texts['years.one'].format(years=first)}"
-        if first == last
-        else f"⚠️ {texts['years.range'].format(first=first, last=last)}"
-        for first, last in year_runs(years)
-    ]
+    return [f"⚠️ {text}" for text in missing_runs(years, lang)]
 
 
 def _period_notes(
@@ -679,7 +674,7 @@ def _sources(report: Report, lang: Lang) -> list[str]:
     texts = TEXTS[lang]
     lines = [heading("🔗", texts["report.sources"])]
     for result in report.results:
-        name, status = status_text(result.source, status_of(result), lang)
+        name, status = result_status(report, result, lang)
         mark = "⚠️ " if result.partial or result.status == "failed" else ""
         lines += ["", f"{mark}<b>{name}:</b> {status}"]
         if result.source in ("registry", "tenders"):
@@ -689,6 +684,7 @@ def _sources(report: Report, lang: Lang) -> list[str]:
         lines += project_dates(result, lang)
         lines += [f"⚠️ {text}" for text in [*missing_quarters(result, lang), *project_gaps(result, lang)]]
         lines += _origin(pages(result), lang, dated=result.source == "registry")
+        lines += _missing_runs(result.older.missing if result.older else [], lang)
         lines += _origin(imported_pages(result), lang)
     for name, text in not_in_report(report, lang):
         lines += ["", f"<b>{name}:</b> {text}"]

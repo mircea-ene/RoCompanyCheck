@@ -17,6 +17,7 @@ from facts import (
     SUING,
     TODAY,
     company,
+    courts,
     detailed_courts,
     financials,
     healthy,
@@ -31,6 +32,7 @@ from company_check.db import SchemaError
 from company_check.find import Found, InvalidName, Match
 from company_check.graph import Progress, mermaid_document
 from company_check.models import Company, Flag, Refusal, Report, Sentence, SourceResult
+from company_check.presentation import OlderOnly
 from company_check.sources import funds
 
 
@@ -533,6 +535,52 @@ def test_check_without_imported_years_is_as_before(check, capsys, older):
         printed.append(capsys.readouterr().out)
 
     assert printed[0] == printed[1]
+
+
+ONLY_OLDER = {
+    "en": "ANAF balance sheets: none found for 2023–2025, the newest one found is from 2019",
+    "ro": "Bilanțurile de la ANAF: niciunul găsit pentru 2023–2025, cel mai nou găsit este din 2019",
+}
+
+
+@pytest.mark.parametrize("details", [[], ["--details"]])
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_check_does_not_call_older_balance_sheets_no_data(check, capsys, lang, details):
+    sheets = with_older(financials({}), asked=(2019,))
+    check["outcome"] = REPORT.model_copy(update={"results": [company(), sheets, courts(), registry((1048, "a"))]})
+
+    cli.main(["check", "14399840", "--lang", lang, *details])
+
+    out = capsys.readouterr().out
+    assert f"- {ONLY_OLDER[lang]}\n" in out
+    assert cli.TEXTS[lang]["status.many.not_found"] not in out
+    if details:
+        # Under the balance sheets and the ratios too.
+        assert out.count(ONLY_OLDER[lang]) == 3
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_check_progress_does_not_call_older_balance_sheets_no_data(check, capsys, monkeypatch, lang):
+    async def build_report(cui, lang, deps, on_progress, force=False):
+        await on_progress(Progress("anaf_financials", "not_found", OlderOnly(2023, 2025, 2019)))
+        return REPORT
+
+    monkeypatch.setattr(cli, "build_report", build_report)
+
+    cli.main(["check", "14399840", "--lang", lang])
+
+    assert capsys.readouterr().out.startswith(f"{ONLY_OLDER[lang]}\n")
+
+
+def test_check_names_the_older_years_that_could_not_be_checked(check, capsys):
+    sheets = with_older(financials({2025: HEALTHY_YEAR}), asked=(2019,))
+    sheets = sheets.model_copy(update={"older": sheets.older.model_copy(update={"missing": [2008, 2009, 2015]})})
+    check["outcome"] = REPORT.model_copy(update={"results": [company(), sheets]})
+
+    cli.main(["check", "14399840"])
+
+    out = capsys.readouterr().out
+    assert "  The years 2008–2009 could not be checked.\n  The balance sheet for 2015 could not be checked.\n" in out
 
 
 @pytest.mark.parametrize("lang", ["ro", "en"])

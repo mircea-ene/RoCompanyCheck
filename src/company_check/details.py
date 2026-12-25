@@ -16,6 +16,7 @@ from company_check.presentation import (
     pages,
     project_dates,
     project_gaps,
+    result_line,
     result_notes,
     source_line,
     source_notes,
@@ -446,7 +447,7 @@ def sections(report: Report, lang: Lang) -> list[Section]:
         ratios = _by_year(rows.years, rows.ratios) or [Line(texts["ratio.none"])]
         found.append(Section(texts["details.ratios"], ratios, [], pages(sheets)))
     else:
-        line = source_line(sheets.source, status_of(sheets), lang)
+        line = result_line(report, sheets, lang)
         found += [without(title, sheets, line) for title in ("details.balance", "details.ratios")]
 
     found.append(tax_section(report, lang))

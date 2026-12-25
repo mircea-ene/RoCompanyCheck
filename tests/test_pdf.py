@@ -150,6 +150,35 @@ def test_the_pdf_without_imported_years_is_as_before(older):
     assert pages(render_pdf(changed, "ro")) == pages(render_pdf(report, "ro"))
 
 
+@pytest.mark.parametrize(
+    ("lang", "said"),
+    [
+        ("en", "ANAF balance sheets: none found for 2023–2025, the newest one found is from 2019"),
+        ("ro", "Bilanțurile de la ANAF: niciunul găsit pentru 2023–2025, cel mai nou găsit este din 2019"),
+    ],
+)
+def test_the_pdf_does_not_call_older_balance_sheets_no_data(lang, said):
+    sheets = with_older(financials({}), asked=(2019,))
+    report = make_report([company(), sheets, courts(), registry((1048, "funcțiune"))], lang=lang)
+
+    text = squashed(" ".join(pages(render_pdf(report, lang))))
+
+    assert squashed(said) in text
+    assert squashed(TEXTS[lang]["status.many.not_found"]) not in text
+
+
+def test_the_pdf_names_the_older_years_that_could_not_be_checked():
+    sheets = with_older(financials({2025: HEALTHY_YEAR}), asked=(2019,))
+    sheets = sheets.model_copy(update={"older": sheets.older.model_copy(update={"missing": [2008, 2009, 2015]})})
+    report = make_report([company(), sheets, courts(), registry((1048, "funcțiune"))], lang="en")
+
+    text = squashed(" ".join(pages(render_pdf(report, "en"))))
+
+    # In the summary with other words.
+    assert squashed("The years 2008–2009 could not be checked.") in text
+    assert squashed("The balance sheet for 2015 could not be checked.") in text
+
+
 def test_the_disclaimer_is_on_every_page_and_long_texts_wrap():
     name = "A" * 400
     statuses = [(2000 + n, f"stare {n} " + "cuvânt " * 40) for n in range(40)]
