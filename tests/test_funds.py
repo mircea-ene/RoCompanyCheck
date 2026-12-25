@@ -2,6 +2,7 @@ import asyncio
 import logging
 import threading
 from datetime import UTC, date, datetime, time
+from time import monotonic
 
 import httpx
 import pytest
@@ -832,6 +833,10 @@ async def test_beneficiaries_of_one_project_with_different_forms_are_two(registe
         ("EXEMPLU PROIECTE RA/Serviciul X", "EXEMPLU PROIECTE RA"),
         ("CABINET EXEMPLU SRL CLUJ", "CABINET EXEMPLU SRL"),
         (f"L: EXEMPLU PROIECTE SRL Cluj CUI {OWN} ; PARTENERI:- 1-ALTA COMPANIE SA", NAME),
+        # The hyphen is no part of a word here.
+        ("EXEMPLU PROIECTE SRL-Cluj", NAME),
+        ("EXEMPLU PROIECTE - SA Buzău", "EXEMPLU PROIECTE SA"),
+        ("EXEMPLU PROIECTE SA - Buzău", "EXEMPLU PROIECTE SA"),
         # No name comes before the first form.
         ("SRL EXEMPLU SRL CLUJ", "SRL EXEMPLU SRL"),
     ],
@@ -862,6 +867,11 @@ async def test_words_after_the_legal_form_do_not_hide_the_company(registered, po
         ("SC EXEMPLU PROIECTE CLUJ", "EXEMPLU PROIECTE SRL"),
         ("SRL EXEMPLU CLUJ", "EXEMPLU SRL"),
         ("SC SRL CLUJ", "CLUJ SRL"),
+        # A part of a word with a hyphen.
+        ("MA-RA EXEMPLU", "MA RA"),
+        ("EXEMPLU-SA CONSTRUCT", "EXEMPLU SA"),
+        ("EXEMPLU RA-DU CONSTRUCT", "EXEMPLU RA"),
+        ("EXEMPLU SA\u2011RO CONSTRUCT", "EXEMPLU SA"),
     ],
 )
 async def test_words_that_only_look_like_a_legal_form_are_no_end_of_a_name(registered, portal, written, company):
@@ -911,6 +921,22 @@ async def test_a_project_listed_with_and_without_the_place_is_counted_once(regis
     await run(registered, portal)
 
     assert await stored(registered, "programme, value, stage") == [("POC", 1000, "finished"), ("POR", 9, "terminated")]
+
+
+@pytest.mark.parametrize("start", ["", "L: "])
+def test_a_beneficiary_that_is_far_too_long_is_unreadable_and_takes_no_time(caplog, start):
+    caplog.set_level(logging.INFO)
+    longest = f"{start}EXEMPLU LUNG SRL {'x ' * 1800}"
+    endless = f"{start}{'SECRET SRL ' * 20_000}"
+    rows = [row(code=code) for code in range(200)]
+    content = workbook(*rows, row(longest, code=998), row(endless, code=999))
+
+    began = monotonic()
+    found = funds._read(content, "POR")
+
+    assert monotonic() - began < 5
+    assert len(found) == 201 and any(project.cut == (" EXEMPLU LUNG ", "SRL") for project in found)
+    assert "1 unreadable rows" in caplog.text and "SECRET" not in caplog.text
 
 
 SOLE_TRADERS = [

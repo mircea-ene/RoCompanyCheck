@@ -78,13 +78,17 @@ _LEADER = re.compile(r"\s*L\s*:\s*(.+?)(?:\s*\bCUI\b\s*\d*)?\s*(?:;\s*PARTENERI\
 
 # A legal form that a place or a remark can follow, at the end of the part of a name before those. "sa" and "să" are
 # also words and "s.a." means "and others", so the short forms count only in capitals. SCS and SCA are left out: they
-# cannot be told from "S.C." and an initial. Nor is a form what follows an initial with a dot, as in "C.A.S.A.".
+# cannot be told from "S.C." and an initial. Nor is a form what follows an initial with a dot, as in "C.A.S.A.", or a
+# hyphen in a word, as in "MA-RA".
 _FORM_WRITTEN = re.compile(
-    r"(?<![^\W_])(?<!\b[^\W_]\.)"
+    r"(?<![^\W_])(?<!\b[^\W_]\.)(?<![^\W_][-\u2010\u2011])"
     r"(?:(?i:S\W{0,2}R\W{0,2}L|LIMITAT\w|AC[TȚŢ]IUNI)|S\W{0,2}A|S\W{0,2}N\W{0,2}C|R\W{0,2}A)$"
 )
 # More initials after it, as in "S.A.R.L.".
 _MORE_INITIALS = re.compile(r"\.[^\W\d_]\b")
+# The short forms can also start a word with a hyphen. SRL cannot, and has "-D" after it.
+_SHORT_FORMS = ("SA", "SNC", "RA")
+_JOINED = re.compile(r"[-\u2010\u2011][^\W_]")
 
 # How the lists write sole traders, family businesses and the practices of doctors, lawyers and notaries. For a
 # normalised name.
@@ -97,6 +101,9 @@ _SOLE_TRADER = re.compile(
 MAX_BAD_FRACTION = 0.01
 # or if it has fewer projects than this share of the previous import.
 MIN_FRACTION_OF_PREVIOUS = 0.8
+
+# The most characters of a beneficiary. The longest had 3,622. Reading a far longer one would take very long.
+MAX_BENEFICIARY = 5_000
 
 # How many projects are kept in a report, and the most of the title of one.
 _NEWEST = 10
@@ -238,6 +245,7 @@ def _cut(name: str) -> tuple[str, str] | None:
             _FORM_WRITTEN.search(start)
             and not _MORE_INITIALS.match(name, word.end())
             and (form := _form(start))
+            and not (form in _SHORT_FORMS and _JOINED.match(name, word.end()))
             and (key := search_name(start))
         ):
             return f" {key} ", form
@@ -298,6 +306,8 @@ def _read(content: bytes, programme: str) -> list[_Listed]:
                 beneficiary = cell_text(cells["beneficiary"])
                 title = " ".join(cell_text(cells["title"]).split())
                 code = cell_text(cells.get("code", ""))
+                if len(beneficiary) > MAX_BENEFICIARY:
+                    raise ValueError
             except ValueError:
                 bad += 1
                 continue
