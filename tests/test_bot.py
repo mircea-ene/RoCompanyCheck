@@ -14,6 +14,7 @@ from aiogram.exceptions import (
     TelegramConflictError,
     TelegramNetworkError,
     TelegramRetryAfter,
+    TelegramServerError,
 )
 from aiogram.methods import (
     AnswerCallbackQuery,
@@ -1565,13 +1566,14 @@ async def test_the_preliminary_report_takes_the_place_of_the_list_too(chat, slow
     assert f"list:{CUI}:en" in chat.buttons() and state(chat) == ("brief", "brief")
 
 
-@pytest.mark.parametrize("error", ["network", "bad request", "flood"])
+@pytest.mark.parametrize("error", ["network", "server", "bad request", "flood"])
 async def test_a_preliminary_report_that_cannot_be_sent(chat, slow_courts, caplog, error):
     def fail(method):
         if isinstance(method, EditMessageText) and PENDING in method.text:
             slow_courts.set()
             return {
                 "network": TelegramNetworkError(method, "secret"),
+                "server": TelegramServerError(method, "secret"),
                 "bad request": TelegramBadRequest(method, "secret"),
                 "flood": TelegramRetryAfter(method, "secret", 30),
             }[error]
@@ -1581,7 +1583,10 @@ async def test_a_preliminary_report_that_cannot_be_sent(chat, slow_courts, caplo
     requests = await asyncio.wait_for(chat.say(str(CUI)), 10)
 
     assert "EXEMPLU SRL" in requests[-1].text and PENDING not in requests[-1].text
-    assert requests[-1].reply_markup and len(chat.session.of(SendMessage)) == 1
+    # After a network error Telegram may still apply the edit, so only a new message is safe.
+    assert requests[-1].reply_markup and len(chat.session.of(SendMessage)) == (
+        2 if error in ("network", "server") else 1
+    )
     assert "the preliminary report could not be shown: Telegram" in caplog.text
     assert "secret" not in caplog.text
 
@@ -1725,3 +1730,102 @@ async def test_no_preliminary_report_while_telegram_asks_to_wait(chat, slow_cour
     requests = await check
 
     assert not any(PENDING in (getattr(request, "text", None) or "") for request in requests)
+
+
+def unanswered(chat, release, also=lambda method: None):
+    """The edit of the preliminary report gets no answer. `also` fails other requests."""
+
+    def fail(method):
+        if isinstance(method, EditMessageText) and PENDING in method.text:
+            release.set()
+            return TelegramNetworkError(method, "secret")
+        return also(method)
+
+    chat.session.fail = fail
+
+
+async def test_stopping_the_bot_after_an_unanswered_preliminary_edit(chat, sources, slow_courts):
+    unanswered(chat, asyncio.Event())
+    check = asyncio.create_task(chat.dispatcher.feed_update(chat.bot, message(USER, str(CUI))))
+    await until(lambda: any(PENDING in text for text in chat.texts()))
+
+    check.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await check
+
+    assert chat.texts()[-1] == said("bot.interrupted") and isinstance(chat.session.requests[-1], SendMessage)
+
+
+def fails_the_report(times, attempts: list):
+    """The new message with the final report does not get through the first `times` times."""
+
+    def fail(method):
+        if isinstance(method, SendMessage) and "EXEMPLU" in method.text:
+            attempts.append(method)
+            if len(attempts) <= times:
+                return TelegramNetworkError(method, "secret")
+
+    return fail
+
+
+@pytest.mark.parametrize(("times", "made"), [(1, 2), (99, 2)])
+async def test_the_report_sent_anew_is_retried_like_an_edit(chat, slow_courts, times, made):
+    attempts = []
+    unanswered(chat, slow_courts, fails_the_report(times, attempts))
+    before = asyncio.all_tasks()
+
+    await asyncio.wait_for(chat.say(str(CUI)), 10)
+
+    assert len(attempts) == made
+    assert asyncio.all_tasks() <= before
+
+
+async def test_a_report_that_cannot_be_sent_anew_leaves_no_edit_behind(chat, slow_courts, limit):
+    screen = Screen(chat, slow_courts, None)
+    chat.session.fail = fails_the_report(99, [])
+    before = asyncio.all_tasks()
+
+    await asyncio.wait_for(chat.say(str(CUI)), 10)
+    await asyncio.sleep(0.05)
+
+    assert screen.started and asyncio.all_tasks() <= before
+
+
+async def waiting_for_the_edit(chat, check):
+    """Return once the report is built and stored, and the check waits for the preliminary edit."""
+    async with asyncio.timeout(5):
+        while not await chat.deps.pool.fetchval("SELECT count(*) FROM report_cache"):  # noqa: ASYNC110 - no event
+            await asyncio.sleep(0.01)
+    await asyncio.sleep(0.1)
+    assert not check.done()
+
+
+@pytest.mark.parametrize("picked", [False, True])
+@pytest.mark.parametrize("sent", [True, False])
+async def test_stopping_the_bot_once_the_report_is_built(chat, slow_courts, monkeypatch, picked, sent):
+    monkeypatch.setattr(app, "_SHUTDOWN_SECONDS", 1)
+    reply = await listed(chat) if picked else None
+    Screen(chat, slow_courts, None)
+    if not sent:
+        chat.session.fail = fails_the_report(99, [])
+    before = asyncio.all_tasks()
+    check = asyncio.create_task(pick(chat, reply) if picked else chat.say(str(CUI)))
+    await waiting_for_the_edit(chat, check)
+
+    check.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(check, 3)
+    await asyncio.sleep(0.05)
+
+    last = chat.session.requests[-1]
+    buttons = [b.callback_data for row in last.reply_markup.inline_keyboard for b in row] if last.reply_markup else []
+    assert isinstance(last, SendMessage)
+    if sent:
+        assert "EXEMPLU SRL" in last.text and f"pdf:{CUI}:en" in buttons
+        assert said("bot.interrupted") not in chat.texts()
+    else:
+        assert last.text == said("bot.interrupted")
+        assert buttons == (
+            [b.callback_data for row in reply.reply_markup.inline_keyboard for b in row] if picked else []
+        )
+    assert asyncio.all_tasks() <= before

@@ -225,12 +225,15 @@ class _Progress:
         # Cancelling this call must not cancel the edit: Telegram may still apply one that has been sent.
         await asyncio.shield(self.edit)
 
-    async def _edit_preliminary(self, text: str) -> None:
+    async def _edit_preliminary(self, text: str) -> bool:
+        """Show the text. Say whether Telegram may still apply it later: it did not say what became of it."""
         # Caught here: when the check no longer waits for this edit, nobody else is left to log it by its kind.
         try:
             await _edit(self.bot, self.message, text)
         except Exception as error:
             logger.warning("the preliminary report could not be shown: %s", kind_of(error))
+            return isinstance(error, (TelegramNetworkError, TelegramServerError))
+        return False
 
     async def __call__(self, event: Progress) -> None:
         self.lines.append(f"• {source_line(event.source, event.status, self.lang, event.older)}")
@@ -246,10 +249,23 @@ class _Progress:
             logger.info("progress could not be shown: %s", kind_of(error))
 
 
-async def _ended(task: asyncio.Task, seconds: float) -> bool:
-    """Wait for the task, at most this long and without cancelling it, and say whether it has ended."""
-    done, _ = await asyncio.wait([task], timeout=seconds)
-    return bool(done)
+async def _may_still_apply(edit: asyncio.Task, seconds: float) -> bool:
+    """Whether the edit of the preliminary report could still cover a later one, after waiting at most this long for it.
+
+    The wait does not cancel it.
+    """
+    done, _ = await asyncio.wait([edit], timeout=seconds)
+    return not done or edit.result()
+
+
+async def _send_anew(
+    bot: Bot, chat_id: int, lines: list[str], keyboard: InlineKeyboardMarkup | None
+) -> MaybeInaccessibleMessageUnion:
+    """Send the lines as a new message, trying again as `_replace` does."""
+    try:
+        return await messages.send(bot, chat_id, lines, keyboard)
+    except (TelegramNetworkError, TelegramServerError):
+        return await messages.send(bot, chat_id, lines, keyboard)
 
 
 async def _say_interrupted(
@@ -257,13 +273,55 @@ async def _say_interrupted(
     message: MaybeInaccessibleMessageUnion,
     edit: asyncio.Task | None,
     keyboard: InlineKeyboardMarkup | None,
-    text: str,
+    lang: Lang,
+    seconds: float,
 ) -> None:
     """Where the progress is, or in a new message if an edit of the preliminary report could still cover it."""
-    if edit and not await _ended(edit, _SHUTDOWN_SECONDS / 2):
-        await messages.send(bot, message.chat.id, [text], keyboard)
-    else:
-        await _edit(bot, message, text, keyboard)
+    text = messages.notice(TEXTS[lang]["bot.interrupted"])
+
+    async def say() -> None:
+        if edit and await _may_still_apply(edit, seconds / 2):
+            await messages.send(bot, message.chat.id, [text], keyboard)
+        else:
+            await _edit(bot, message, text, keyboard)
+
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(say(), seconds)
+
+
+async def _send_final(
+    bot: Bot,
+    message: MaybeInaccessibleMessageUnion,
+    edit: asyncio.Task | None,
+    lines: list[str],
+    keyboard: InlineKeyboardMarkup | None,
+    before: InlineKeyboardMarkup | None,
+    lang: Lang,
+) -> MaybeInaccessibleMessageUnion:
+    """Put the outcome of a check where its progress is, or in a new message if the preliminary report could cover it.
+
+    Return the message that shows it. `before`: the keyboard to leave if the bot stops and the outcome cannot be sent.
+    If this does not return, the edit of the preliminary report is cancelled.
+    """
+    try:
+        try:
+            late = edit is not None and await _may_still_apply(edit, _PRELIMINARY_EDIT_SECONDS)
+        except asyncio.CancelledError:
+            # The bot is shutting down during the wait. The report is there, so it is sent rather than called off.
+            half = _SHUTDOWN_SECONDS / 2
+            try:
+                await asyncio.wait_for(_send_anew(bot, message.chat.id, lines, keyboard), half)
+            except Exception as error:
+                logger.info("a report could not be sent while stopping: %s", kind_of(error))
+                await _say_interrupted(bot, message, edit, before, lang, half)
+            raise
+        if late:
+            return await _send_anew(bot, message.chat.id, lines, keyboard)
+        return await _replace(bot, message, lines, keyboard)
+    except BaseException:
+        if edit:
+            edit.cancel()
+        raise
 
 
 class _Choices(NamedTuple):
@@ -389,41 +447,27 @@ class _Handlers:
         message = await self._start_check(bot, user_id, text, listed)
         progress = _Progress(bot, message, cui, lang)
         # If there is no report, the buttons of the list let the user try again or choose another company.
-        keyboard, section = choices and choices.keyboard, _LIST if choices else ""
+        before = choices and choices.keyboard
+        keyboard, section = before, _LIST if choices else ""
         try:
-            try:
-                outcome = await build_report(cui, lang, self.deps, progress, on_preliminary=progress.show_preliminary)
-                if isinstance(outcome, Report):
-                    lines = views.view(outcome, "brief", lang)
-                    watched = await db.is_watched(self.deps.pool, user_id, cui)
-                    keyboard = views.keyboard(outcome, lang, watched, chosen=choices is not None)
-                    section = "brief"
-                else:
-                    lines = [messages.notice(TEXTS[lang][f"refusal.{outcome.reason}"])]
-            except Exception as error:
-                logger.error("the check of %d failed: %s", cui, kind_of(error))
-                lines = [messages.notice(TEXTS[lang]["bot.failed"])]
-            late = progress.edit is not None and not await _ended(progress.edit, _PRELIMINARY_EDIT_SECONDS)
+            outcome = await build_report(cui, lang, self.deps, progress, on_preliminary=progress.show_preliminary)
+            if isinstance(outcome, Report):
+                lines = views.view(outcome, "brief", lang)
+                watched = await db.is_watched(self.deps.pool, user_id, cui)
+                keyboard = views.keyboard(outcome, lang, watched, chosen=choices is not None)
+                section = "brief"
+            else:
+                lines = [messages.notice(TEXTS[lang][f"refusal.{outcome.reason}"])]
         except asyncio.CancelledError:
             # The bot is shutting down, and the request will not come again.
-            interrupted = messages.notice(TEXTS[lang]["bot.interrupted"])
-            with contextlib.suppress(Exception):
-                said = _say_interrupted(bot, message, progress.edit, keyboard, interrupted)
-                await asyncio.wait_for(said, _SHUTDOWN_SECONDS)
+            await _say_interrupted(bot, message, progress.edit, before, lang, _SHUTDOWN_SECONDS)
             if progress.edit:
                 progress.edit.cancel()
             raise
-        try:
-            if late:
-                # An edit could be overtaken by the preliminary one, a new message cannot.
-                shown = await messages.send(bot, message.chat.id, lines, keyboard)
-            else:
-                shown = await _replace(bot, message, lines, keyboard)
-        except asyncio.CancelledError:
-            if progress.edit:
-                progress.edit.cancel()
-            raise
-        opened = self._opened(shown)
+        except Exception as error:
+            logger.error("the check of %d failed: %s", cui, kind_of(error))
+            lines = [messages.notice(TEXTS[lang]["bot.failed"])]
+        opened = self._opened(await _send_final(bot, message, progress.edit, lines, keyboard, before, lang))
         opened.section, opened.choices = section, choices
         return progress.edit
 
