@@ -6,7 +6,7 @@ A Telegram bot that checks **Romanian companies**. Send a name or a tax ID (CUI)
 
 - **Status:** active, inactive, struck off, insolvent
 - **Tax status:** VAT registration and since when, e-Factura, and whether the VAT number is valid in the EU
-- **Finances:** revenue, profit, debt, equity and simple ratios from the yearly balance sheets, back to 2008, three years at a time
+- **Finances:** revenue, profit, debt, equity and simple ratios from the yearly balance sheets; in the chat back to 2008, three years at a time
 - **Court cases:** how many, who started them, who is suing the company, and its creditors if it is insolvent
 - **People:** administrators and other legal representatives
 - **Public money:** public contracts, large EU tenders and EU-funded projects
@@ -54,7 +54,7 @@ company-check import-balances   # balance sheets of 2008-2023, about 6 minutes a
 company-check bot
 ```
 
-The imported data takes about 3 GB of disk. While it runs, the bot looks for new files once a day and imports them by itself.
+The imported data takes about 3 GB of disk, and up to 5 GB during an update. While it runs, the bot looks for new files once a day and imports them by itself.
 
 Send `/start` to your bot. It replies with your Telegram ID: add it to `ALLOWED_USER_IDS` in `.env` and restart. Only the users listed there can use the bot.
 
