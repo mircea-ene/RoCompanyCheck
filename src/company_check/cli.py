@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> None:
         help="import even if this list is already there, or is older or much shorter than the one that is there",
     )
     import_balances = commands.add_parser(
-        "import-balances", help="import the balance sheets of 2008-2023 from data.gov.ro"
+        "import-balances", help="import the balance sheets of 2008-2025 from data.gov.ro"
     )
     import_balances.add_argument(
         "--force",

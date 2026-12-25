@@ -50,6 +50,9 @@ _FIRMS_FILE = "od_firme.csv"
 _STATUS_FILE = "od_stare_firma.csv"
 _NAMES_FILE = "n_stare_firma.csv"
 _PEOPLE_FILE = "od_reprezentanti_legali.csv"
+_ACTIVITIES_FILE = "n_caen.csv"
+# The editions of CAEN that companies use.
+_CAEN_EDITIONS = ("2", "3")
 
 # Forms of a natural person trading under their own name.
 _NATURAL_PERSON_FORMS = frozenset({"PF", "PFA", "II", "IF", "AF"})
@@ -266,6 +269,30 @@ def _representative(reg_no: str, name: str, role: str) -> tuple | None:
     if not name.strip() or reg_no.strip().upper().startswith("F"):
         return None
     return reg_no.strip(), name.strip(), role.strip()
+
+
+def _activity(code: str, name: str, edition: str) -> tuple | None:
+    """A code of four digits and its name, not the levels above them."""
+    code, name = code.strip(), name.strip()
+    if not re.fullmatch(r"\d{4}", code) or not name or edition.strip() not in _CAEN_EDITIONS:
+        return None
+    return int(code), name
+
+
+async def fetch_activity_names(client: httpx.AsyncClient) -> dict[int, str]:
+    """The name of each CAEN code, from the newest list of ONRC. A code with two names is left out."""
+    today = datetime.now(ZoneInfo("Europe/Bucharest")).date()
+    _, codes = await _find_dataset(client, _CODES_QUERY, _CODES_TITLE, today)
+    url = _file_url(codes, _ACTIVITIES_FILE)
+    names: dict[int, set[str]] = {}
+    columns = ("CLASA", "DENUMIRE", "VERSIUNE_CAEN")
+    async with aclosing(_records(client, url, _ACTIVITIES_FILE, columns, _activity)) as records:
+        async for code, name in records:
+            names.setdefault(code, set()).add(name)
+    found = {code: written.pop() for code, written in names.items() if len(written) == 1}
+    if not found:
+        raise ImportFailedError(f"{_ACTIVITIES_FILE} has no names")
+    return found
 
 
 async def _counts(connection: asyncpg.Connection, name_table: str = "onrc_name") -> dict[str, int]:

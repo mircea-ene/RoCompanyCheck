@@ -190,6 +190,33 @@ class Older(_Frozen):
     missing: list[int] = []
 
 
+class Measure(NamedTuple):
+    """A figure of a company and the quartiles of its industry. In thousandths, but revenue per employee in lei."""
+
+    value: int
+    low: int
+    middle: int
+    high: int
+
+
+class Industry(_Frozen):
+    """How a company compares with those of the same activity, in one year."""
+
+    year: int
+    # The company's CAEN code, four digits, and its name, None if it is not known.
+    caen: str
+    name: str | None = None
+    # How many digits of the code the companies compared with share, and how many they are. Those of the margin: another
+    # measure, which fewer companies have, can be compared with a wider group. None and 0: too few even with two digits.
+    level: int | None = None
+    companies: int = 0
+    # None: the company has no value, or there is no comparison.
+    margin: Measure | None = None
+    growth: Measure | None = None
+    debt_ratio: Measure | None = None
+    revenue_per_employee: Measure | None = None
+
+
 class SourceResult(_Frozen):
     source: str
     status: Literal["ok", "not_found", "failed"]

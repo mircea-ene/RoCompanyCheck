@@ -120,8 +120,28 @@ CREATE TABLE IF NOT EXISTS sanctions_import (
 CREATE TABLE IF NOT EXISTS balance_sheet (
     cui integer, year smallint, net_revenue bigint, total_income bigint, total_expenses bigint, net_profit bigint,
     net_loss bigint, fixed_assets bigint, current_assets bigint, inventories bigint, receivables bigint, cash bigint,
-    total_equity bigint, total_debt bigint, employees bigint, PRIMARY KEY (cui, year)
+    total_equity bigint, total_debt bigint, employees bigint, caen smallint, PRIMARY KEY (cui, year)
 );
+-- The code of the company's activity, CAEN, null if the file has none. Added after the table.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT FROM pg_attribute
+        WHERE attrelid = to_regclass('balance_sheet') AND attname = 'caen' AND NOT attisdropped
+    ) THEN
+        ALTER TABLE balance_sheet ADD COLUMN caen smallint;
+    END IF;
+END
+$$;
+-- The quartiles of each measure for the companies of an industry. `caen` is the four digits of a code, or the first
+-- three or two, for the codes under them; only groups with enough companies are here. In thousandths, but
+-- revenue_per_employee in lei.
+CREATE TABLE IF NOT EXISTS industry (
+    year smallint, caen text, measure text, companies integer NOT NULL, low bigint NOT NULL, middle bigint NOT NULL,
+    high bigint NOT NULL, PRIMARY KEY (year, caen, measure)
+);
+-- The names of the activities with a code of four digits, from the trade registry.
+CREATE TABLE IF NOT EXISTS caen_name (caen smallint PRIMARY KEY, name text NOT NULL);
 -- One row: the years in the table above. `resources` are the files: the year, the kind, the id and the time of the last
 -- change of each, with spaces between them.
 CREATE TABLE IF NOT EXISTS balance_import (

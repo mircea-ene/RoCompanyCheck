@@ -94,9 +94,26 @@ async def test_init_schema_adds_the_tables_of_the_balance_sheets_during_an_impor
         ("cui", "integer"),
         ("year", "smallint"),
         *((key, "bigint") for key in FIGURES),
+        ("caen", "smallint"),
     ]
     assert await pool.fetchval("SELECT count(*) FROM balance_import") == 0
     assert await db.fetch_look(pool, db.BALANCES_LOOK) is None
+
+
+async def test_init_schema_adds_the_caen_code_to_the_balance_sheets(pool):
+    """To a database from before the industries, whose rows stay."""
+    await pool.execute("ALTER TABLE balance_sheet DROP COLUMN caen")
+    await pool.execute("DROP TABLE industry, caen_name")
+    await pool.execute("INSERT INTO balance_sheet (cui, year) VALUES (11, 2023)")
+
+    await db.init_schema(pool)
+
+    assert [tuple(row) for row in await pool.fetch("SELECT cui, caen FROM balance_sheet")] == [(11, None)]
+    assert await pool.fetchval("SELECT count(*) FROM industry") == 0
+    # Once it is there, an import that writes to the table is not waited for.
+    async with pool.acquire() as writer, writer.transaction():
+        await writer.execute("DELETE FROM balance_sheet")
+        await asyncio.wait_for(db.init_schema(pool), 5)
 
 
 async def test_the_released_version_finds_only_the_look_for_the_registry(pool):

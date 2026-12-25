@@ -9,11 +9,17 @@ import pytest
 
 from company_check import db
 from company_check.details import FIGURES
-from company_check.models import Fact, SourceResult
+from company_check.models import Fact, Industry, Measure, SourceResult
 from company_check.sources import balances
 from company_check.sources.common import ImportFailedError, ImportRunningError
 
 PUBLISHER = "f62a6d6d-677e-4815-8b68-56ebc559d6fc"
+ONRC = "16c83dbe-5a2b-466b-abda-7722354b665c"
+CODES_TITLE = (
+    "Nomenclatoare utilizate în decodificarea stării firmei, a obiectului de activitate și a versiunii CAEN"
+    " - 03.12.2024"
+)
+CAEN_HEADER = "SECTIUNEA^SUBSECTIUNEA^DIVIZIUNEA^GRUPA^CLASA^DENUMIRE^VERSIUNE_CAEN"
 # Where each key stands among the I columns, by the number of columns of the file.
 NUMBERS = {
     23: (14, 15, 16, 19, 20, 1, 2, 3, 4, 5, 10, 7, 21),
@@ -27,14 +33,15 @@ def values(base: int) -> dict:
 
 
 def table(*companies, width: int = 22) -> bytes:
-    """A file of so many columns. A company is a CUI and the figure its keys count up from, or a dict of figures."""
+    """A file of so many columns. A company is a CUI and the figure its keys count up from, or a dict of figures, and
+    perhaps its CAEN code."""
     lines = [",".join(["CUI", "CAEN", *(f"I{number}" for number in range(1, width - 1))])]
-    for cui, figures in companies:
+    for cui, figures, *caen in companies:
         figures = values(figures) if isinstance(figures, int) else figures
         cells = ["999"] * (width - 2)
         for key, number in zip(FIGURES, NUMBERS[width], strict=True):
             cells[number - 1] = str(figures.get(key, ""))
-        lines.append(",".join([str(cui), "6201", *cells]))
+        lines.append(",".join([str(cui), caen[0] if caen else "6201", *cells]))
     return "".join(f"{line}\r\n" for line in lines).encode()
 
 
@@ -42,6 +49,16 @@ async def in_pieces(content: bytes, size: int = 2**16):
     """As a download, which comes in parts."""
     for start in range(0, len(content), size):
         yield content[start : start + size]
+
+
+TITLES = {2023: "situatii_financiare2023", 2024: "situatii_financiare_2024_actualizat", 2025: "sitfin2025_act2026"}
+
+
+def activity_names(*rows: tuple[str, str, str]) -> bytes:
+    """N_CAEN.CSV with a row for each code, name and edition, after one for a division."""
+    lines = [CAEN_HEADER, "A^  ^01^   ^    ^Agricultură^2"]
+    lines += [f"A^  ^{code[:2]}^{code[:3]}^{code}^{name}^{edition}" for code, name, edition in rows]
+    return ("\ufeff" + "".join(f"{line}\r\n" for line in lines)).encode()
 
 
 class Portal:
@@ -52,16 +69,25 @@ class Portal:
         self.files: dict[str, bytes] = {}
         self.publisher = PUBLISHER
         self.downloaded: list[str] = []
+        # The names of the activities, of the trade registry. None: its search finds nothing.
+        self.names: bytes | None = activity_names(("6201", "Activități de test", "2"))
 
     def add(self, dataset: int, name: str, content: bytes, changed: str = "2024-01-01T00:00:00") -> str:
         file = f"{dataset}-{len(self.files)}.txt"
         self.files[file] = content
-        title = "situatii_financiare2023" if dataset == 2023 else f"situatii_financiare_{dataset}"
+        title = TITLES.get(dataset, f"situatii_financiare_{dataset}")
         url = f"https://data.gov.ro/dataset/x/{file}"
         self.datasets.setdefault(title, []).append({"id": file, "name": name, "url": url, "created": changed})
         return file
 
     def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("package_search"):
+            resources = [{"name": "N_CAEN.CSV", "url": "https://data.gov.ro/dataset/x/n_caen.csv"}]
+            found = {"name": "coduri", "title": CODES_TITLE, "resources": resources, "organization": {"id": ONRC}}
+            results = [] if self.names is None else [found]
+            return httpx.Response(200, json={"result": {"results": results}})
+        if request.url.path.endswith("n_caen.csv"):
+            return httpx.Response(200, content=in_pieces(self.names))
         if request.url.path.endswith("package_show"):
             resources = self.datasets.get(request.url.params["id"])
             if resources is None:
@@ -405,7 +431,283 @@ async def test_a_year_without_a_file_is_logged(pool, portal, caplog):
     await run(pool, portal)
 
     (warning,) = [record for record in caplog.records if record.levelno == logging.WARNING]
-    assert "2008" in warning.getMessage() and "2023" in warning.getMessage()
+    assert "2008" in warning.getMessage() and "2025" in warning.getMessage()
+
+
+# --- The industry of a company ---
+
+
+async def codes(pool) -> dict[int, int | None]:
+    return {row["cui"]: row["caen"] for row in await pool.fetch("SELECT cui, caen FROM balance_sheet")}
+
+
+async def industries(pool) -> dict[tuple[int, str, str], tuple]:
+    rows = await pool.fetch("SELECT * FROM industry")
+    return {
+        (row["year"], row["caen"], row["measure"]): (row["companies"], row["low"], row["middle"], row["high"])
+        for row in rows
+    }
+
+
+async def names(pool) -> dict[int, str]:
+    return {row["caen"]: row["name"] for row in await pool.fetch("SELECT * FROM caen_name")}
+
+
+async def test_the_files_of_2024_and_2025_are_read(pool, portal):
+    first = portal.add(2024, "WEB_UU_AN2024.txt", table((11, 100)))
+    second = portal.add(2025, "WEB_IR_AN2025.txt", table((11, 200)))
+    # Not wanted: the earlier edition of 2024, and what else the datasets hold.
+    portal.datasets["situatii_financiare_2024"] = [
+        {"id": "old", "name": "WEB_UU_AN2024.txt", "url": "https://data.gov.ro/x/old", "created": "2025-01-01"}
+    ]
+    for name in ("", "WEB_ONG_AN2024.txt", "WEB_UU_AN2024.csv"):
+        portal.add(2024, name, b"not read")
+
+    assert await run(pool, portal) == 2025
+
+    assert portal.downloaded == [first, second]
+    assert await revenues(pool) == {(11, 2024): 100, (11, 2025): 200}
+
+
+async def test_the_caen_code_is_stored_and_an_odd_one_is_null(pool, portal):
+    written = ["6201", "111", "0111", "", "62", "62011", "abcd", "-111", " 6201"]
+    portal.add(2019, "WEB_UU_AN2019.txt", table(*((cui, 100, code) for cui, code in enumerate(written, start=11))))
+
+    await run(pool, portal)
+
+    assert await codes(pool) == {11: 6201, 12: 111, 13: 111} | dict.fromkeys(range(14, 20))
+
+
+async def test_copies_that_differ_only_in_the_code_keep_the_figures(pool, portal):
+    portal.add(2019, "WEB_UU_AN2019.txt", table((11, 100, "6201"), (11, 100, "6202"), (12, 100, ""), (12, 100, "6201")))
+
+    await run(pool, portal)
+
+    assert await revenues(pool) == {(11, 2019): 100, (12, 2019): 100}
+    assert await codes(pool) == {11: None, 12: 6201}
+
+
+def sheet(profit=0, loss=0, debt="", fixed="", current="", employees="", revenue=1000) -> dict:
+    return {
+        "net_revenue": revenue,
+        "net_profit": profit,
+        "net_loss": loss,
+        "total_debt": debt,
+        "fixed_assets": fixed,
+        "current_assets": current,
+        "employees": employees,
+    }
+
+
+async def five_companies(pool, portal) -> None:
+    """Five with revenue and one without it in the code 0111, and their revenue of the year before."""
+    before = {11: 800, 12: 500, 13: 2000, 15: 3000, 16: 1000}
+    portal.add(2024, "WEB_UU_AN2024.txt", table(*((cui, {"net_revenue": value}, "") for cui, value in before.items())))
+    now = {
+        11: sheet(profit=100, debt=100, fixed=300, current=100, employees=3),
+        12: sheet(profit=200, current=100, employees=1),
+        13: sheet(loss=50, debt=2000, fixed=1000, employees=2),
+        14: sheet(profit=300, debt=1, current=3, employees=7),
+        15: sheet(profit=400, debt=500),
+        16: sheet(revenue="", debt=1, current=1, employees=1),
+    }
+    portal.add(2025, "WEB_UU_AN2025.txt", table(*((cui, figures, "111") for cui, figures in now.items())))
+    portal.names = activity_names(("0111", "Cultivarea cerealelor", "2"))
+    await run(pool, portal)
+
+
+async def test_the_quartiles_and_the_values_of_a_company(pool, portal, monkeypatch):
+    monkeypatch.setattr(balances, "MIN_PEERS", 4)
+    await five_companies(pool, portal)
+
+    assert await balances.fetch_industry(pool, 11) == Industry(
+        year=2025,
+        caen="0111",
+        name="Cultivarea cerealelor",
+        level=4,
+        companies=5,
+        margin=Measure(100, 100, 200, 300),
+        growth=Measure(250, -667, -500, 250),
+        debt_ratio=Measure(250, 0, 250, 333),
+        revenue_per_employee=Measure(333, 143, 333, 500),
+    )
+    assert (await industries(pool))[2025, "0111", "margin"] == (5, 100, 200, 300)
+    # A loss, and no year before for the next one.
+    assert (await balances.fetch_industry(pool, 13)).margin.value == -50
+    assert (await balances.fetch_industry(pool, 14)).growth is None
+    assert (await balances.fetch_industry(pool, 15)).debt_ratio is None
+    assert (await balances.fetch_industry(pool, 15)).revenue_per_employee is None
+
+
+async def test_a_company_without_revenue_has_no_values(pool, portal, monkeypatch):
+    monkeypatch.setattr(balances, "MIN_PEERS", 4)
+    await five_companies(pool, portal)
+
+    industry = await balances.fetch_industry(pool, 16)
+
+    assert industry == Industry(year=2025, caen="0111", name="Cultivarea cerealelor", level=4, companies=5)
+
+
+async def test_ratios_are_rounded_and_cannot_fail_the_import(pool, portal, monkeypatch):
+    monkeypatch.setattr(balances, "MIN_PEERS", 1)
+    huge = 10**18 - 1
+    portal.add(
+        2025,
+        "WEB_UU_AN2025.txt",
+        table(
+            (11, sheet(profit=1, revenue=2000), "1011"),
+            (12, sheet(loss=1, revenue=2000), "2022"),
+            (13, sheet(loss=huge, revenue=1, debt=huge, current=1), "3033"),
+        ),
+    )
+
+    await run(pool, portal)
+
+    assert (await balances.fetch_industry(pool, 11)).margin.value == 1
+    assert (await balances.fetch_industry(pool, 12)).margin.value == -1
+    worst = await balances.fetch_industry(pool, 13)
+    assert (worst.margin.value, worst.debt_ratio.value) == (-(2**63 - 1), 2**63 - 1)
+
+
+async def test_a_small_code_is_compared_with_its_first_digits(pool, portal, monkeypatch):
+    monkeypatch.setattr(balances, "MIN_PEERS", 3)
+    written = {11: "6201", 12: "6202", 13: "6202", 14: "6311", 15: "6399", 16: "6399", 17: "7010", 18: "7010"}
+    portal.add(2025, "WEB_UU_AN2025.txt", table(*((cui, sheet(profit=cui), code) for cui, code in written.items())))
+
+    await run(pool, portal)
+
+    found = {cui: await balances.fetch_industry(pool, cui) for cui in (11, 14, 17)}
+    assert {cui: (i.caen, i.level, i.companies) for cui, i in found.items()} == {
+        11: ("6201", 3, 3),
+        14: ("6311", 2, 3),
+        17: ("7010", None, 0),
+    }
+    assert found[11].margin == Measure(11, 11, 12, 13)
+    assert found[17].margin is None
+    stored_codes = {code for _, code, _ in await industries(pool)}
+    assert stored_codes == {"620", "62", "63"}
+
+
+async def test_each_measure_falls_back_by_itself(pool, portal, monkeypatch):
+    monkeypatch.setattr(balances, "MIN_PEERS", 3)
+    # All have a margin, but only two of the code 6201 have employees.
+    companies = [(cui, sheet(employees=1), "6201") for cui in (11, 12)] + [(13, sheet(), "6201")]
+    companies.append((14, sheet(employees=2), "6209"))
+    portal.add(2025, "WEB_UU_AN2025.txt", table(*companies))
+
+    await run(pool, portal)
+
+    industry = await balances.fetch_industry(pool, 11)
+    assert (industry.level, industry.companies) == (4, 3)
+    assert industry.revenue_per_employee == Measure(1000, 500, 1000, 1000)
+
+
+@pytest.mark.parametrize(("own", "level"), [(30, 4), (29, 3)])
+async def test_thirty_companies_are_enough(pool, portal, own, level):
+    companies = [(cui, 100, "6201" if cui < 100 + own else "6202") for cui in range(100, 130)]
+    portal.add(2025, "WEB_UU_AN2025.txt", table(*companies))
+
+    await run(pool, portal)
+
+    industry = await balances.fetch_industry(pool, 100)
+    assert (industry.level, industry.companies) == (level, 30)
+
+
+async def test_a_code_with_a_leading_zero_is_not_that_of_three_digits(pool, portal, monkeypatch):
+    monkeypatch.setattr(balances, "MIN_PEERS", 2)
+    companies = [(11, sheet(profit=1), "111"), (12, sheet(profit=2), "1110"), (13, sheet(profit=3), "1112")]
+    portal.add(2025, "WEB_UU_AN2025.txt", table(*companies))
+
+    await run(pool, portal)
+
+    assert (await balances.fetch_industry(pool, 11)).margin is None
+    assert (await balances.fetch_industry(pool, 12)).level == 3
+
+
+async def test_only_the_three_newest_years_are_compared(pool, portal, monkeypatch):
+    monkeypatch.setattr(balances, "MIN_PEERS", 1)
+    for year, cui in ((2021, 12), (2022, 13), (2023, 14), (2025, 15)):
+        portal.add(year, f"WEB_UU_AN{year}.txt", table((cui, 100), (11, 100) if year < 2025 else (16, 100)))
+
+    await run(pool, portal)
+
+    # 2023 is the third newest imported year, and 2025 - 2: no file of 2024 here.
+    assert {year for year, _, _ in await industries(pool)} == {2023, 2025}
+    # The company's newest year among them, and growth over the year before it.
+    industry = await balances.fetch_industry(pool, 11)
+    assert (industry.year, industry.growth.value) == (2023, 0)
+    assert await balances.fetch_industry(pool, 13) is None
+    assert await balances.fetch_industry(pool, 999) is None
+
+
+async def test_without_an_import_or_a_code_there_is_no_industry(pool, portal):
+    assert await balances.fetch_industry(pool, 11) is None
+
+    portal.add(2025, "WEB_UU_AN2025.txt", table((11, 100, "")))
+    await run(pool, portal)
+
+    assert await balances.fetch_industry(pool, 11) is None
+
+
+async def test_the_names_of_the_two_editions(pool, portal):
+    portal.add(2025, "WEB_UU_AN2025.txt", table((11, 100)))
+    portal.names = activity_names(
+        ("0111", "Cereale", "2"),
+        ("0111", "Cereale", "3"),
+        ("4120", "Construcții", "2"),
+        ("6201", "Programare", "2"),
+        ("6201", "Altceva", "3"),
+        ("6210", "Software", "3"),
+        ("9999", "Veche", "1"),
+    )
+
+    await run(pool, portal)
+
+    assert await names(pool) == {111: "Cereale", 4120: "Construcții", 6210: "Software"}
+    assert (await balances.fetch_industry(pool, 11)).name is None
+
+
+@pytest.mark.parametrize("content", [None, b"COD^NUME\r\n", activity_names()])
+async def test_without_the_list_of_names_the_old_ones_stay(pool, portal, caplog, content):
+    portal.add(2025, "WEB_UU_AN2025.txt", table((11, 100)))
+    await run(pool, portal)
+    portal.names = content
+
+    await run(pool, portal, force=True)
+
+    assert await names(pool) == {6201: "Activități de test"}
+    assert "ImportFailedError" in caplog.text
+
+
+async def test_an_import_from_before_the_industries_is_made_again(pool, portal):
+    await imported(pool, portal)
+    # As an earlier version of the code left it.
+    await pool.execute(
+        "UPDATE balance_import SET resources = ARRAY(SELECT regexp_replace(r, ' caen$', '') FROM unnest(resources) r)"
+    )
+    await pool.execute("UPDATE balance_sheet SET caen = NULL; DELETE FROM industry")
+    portal.downloaded.clear()
+
+    await run(pool, portal)
+
+    assert len(portal.downloaded) == 2
+    assert set((await codes(pool)).values()) == {6201}
+    portal.downloaded.clear()
+    await run(pool, portal)
+    assert portal.downloaded == []
+
+
+async def test_a_failed_import_keeps_the_industries(pool, portal, monkeypatch):
+    monkeypatch.setattr(balances, "MIN_PEERS", 1)
+    await imported(pool, portal)
+    before = await industries(pool)
+    change(portal, 2019, table((11, 100))[:-2])
+
+    with pytest.raises(ImportFailedError, match="cut off"):
+        await run(pool, portal)
+
+    assert before and await industries(pool) == before
+    assert await names(pool) == {6201: "Activități de test"}
 
 
 # --- The older years of a report ---

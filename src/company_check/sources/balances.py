@@ -1,7 +1,7 @@
-"""Balance sheets of 2008-2023: the yearly files of the Ministry of Finance, imported from data.gov.ro.
+"""Balance sheets of 2008-2025: the yearly files of the Ministry of Finance, imported from data.gov.ro.
 
-A file has a CUI and figures for each company, and no names. A report reads the years before those that it asks ANAF
-for anyway.
+A file has a CUI, the code of its activity and figures for each company, and no names. A report reads the years before
+those that it asks ANAF for anyway. The newest years also tell how the companies of each activity did.
 """
 
 import asyncio
@@ -17,7 +17,7 @@ import httpx
 from company_check.db import BALANCES_LOCK
 from company_check.details import FIGURES as KEYS
 from company_check.logs import kind_of
-from company_check.models import Fact, Older
+from company_check.models import Fact, Industry, Measure, Older
 from company_check.sources import anaf
 from company_check.sources.common import (
     DATA_GOV_RO,
@@ -30,15 +30,16 @@ from company_check.sources.common import (
     fetch_resources,
     log_failure,
 )
+from company_check.sources.onrc import fetch_activity_names
 
-FIRST_YEAR, LAST_YEAR = 2008, 2023
+FIRST_YEAR, LAST_YEAR = 2008, 2025
 # ANAF's service has nothing for the years before.
 FIRST_LIVE_YEAR = 2019
 # The older figures are those of ANAF, from its own yearly files, so their facts are named as ANAF's are.
 _FINANCIALS_SOURCE = "anaf_financials"
-# The name of the dataset of 2023 is written in another way.
-_DATASETS = {year: f"situatii_financiare_{year}" for year in range(FIRST_YEAR, LAST_YEAR)}
-_DATASETS[LAST_YEAR] = f"situatii_financiare{LAST_YEAR}"
+# The names of the datasets from 2023 on are written in other ways. There is also an earlier edition of 2024.
+_DATASETS = {year: f"situatii_financiare_{year}" for year in range(FIRST_YEAR, 2023)}
+_DATASETS |= {2023: "situatii_financiare2023", 2024: "situatii_financiare_2024_actualizat", 2025: "sitfin2025_act2026"}
 # Anyone who publishes on data.gov.ro can choose a name, so only this publisher's datasets count.
 _PUBLISHER_ID = "f62a6d6d-677e-4815-8b68-56ebc559d6fc"
 # The names vary: "WEB_BL_BS_SL_AN2019.txt", "web_uu_2015.txt", "web_2008.txt", "WEB_UU_AN2023 - actualizat". The files
@@ -60,6 +61,10 @@ _LAYOUTS = {
 # A CUI, the CAEN code and whole numbers or blanks, which all fit the columns of the database.
 _ROWS = {width: re.compile(rb"\d{1,10},[^,]*(?:,(?:-?\d{1,18})?){%d}" % (width - 2)) for width in _LAYOUTS}
 _MAX_CUI = 2**31 - 1
+# 111 stands for 0111. Older years can have something else, or nothing.
+_CAEN = re.compile(rb"\d{3,4}")
+# Stored after each file of an import. Without it the import lacks what this version keeps, and is made again.
+_KEPT = "caen"
 
 # The largest file had 80 MB, and a line has about 100 bytes.
 MAX_FILE_BYTES = 300 * 10**6
@@ -68,6 +73,12 @@ _MAX_LINE_BYTES = 10_000
 MIN_COMPANIES = 400_000
 # An import fails if a year has fewer companies than this share of what the previous import had.
 MIN_FRACTION_OF_PREVIOUS = 0.8
+
+# A company is compared with the others of its code if at least this many have the measure, or else with those that
+# share its first three digits, or two.
+MIN_PEERS = 30
+# The newest imported year and the two before it have industries.
+_INDUSTRY_YEARS = 3
 
 logger = logging.getLogger(__name__)
 
@@ -108,13 +119,14 @@ def _width(header: bytes, what: str) -> int:
 
 
 def _record(line: bytes, width: int, what: str) -> tuple:
-    """The CUI and the figures in the order of KEYS, None for a blank or zero one."""
+    """The CUI, the figures in the order of KEYS, None for a blank or zero one, and the CAEN code."""
     fields = line.split(b",")
     if len(fields) != width:
         raise ImportFailedError(f"{what}: a row has another number of columns")
     if not _ROWS[width].fullmatch(line) or (cui := int(fields[0])) > _MAX_CUI:
         raise ImportFailedError(f"{what}: a row has a CUI or a figure that is not a whole number, or is too large")
-    return cui, *(int(fields[number + 1] or 0) or None for number in _LAYOUTS[width])
+    caen = int(fields[1]) if _CAEN.fullmatch(fields[1]) else None
+    return cui, *(int(fields[number + 1] or 0) or None for number in _LAYOUTS[width]), caen
 
 
 async def _records(client: httpx.AsyncClient, url: str, year: int, kind: int) -> AsyncIterator[tuple]:
@@ -131,24 +143,86 @@ async def _records(client: httpx.AsyncClient, url: str, year: int, kind: int) ->
                 if width is None:
                     width = _width(line, what)
                     continue
-                cui, *figures = _record(line, width, what)
-                yield cui, year, *figures, kind
+                cui, *figures, caen = _record(line, width, what)
+                yield cui, year, *figures, caen, kind
     # A file that was cut off can end in the middle of a figure, which still looks like a row.
     if rest or width is None:
         raise ImportFailedError(f"{what}: the file is cut off")
 
 
 _COLUMNS = ", ".join(("cui", "year", *KEYS))
-# A company can stand twice in a file. Equal rows count once, and if they differ, none of them can be trusted.
+# A company can stand twice in a file. Equal rows count once, and if their figures differ, none of them can be trusted.
+# If only their codes differ, the figures count and the code is not known.
 _STORE_QUERY = f"""
-INSERT INTO balance_sheet ({_COLUMNS})
-    SELECT DISTINCT ON (cui) {_COLUMNS}
+INSERT INTO balance_sheet ({_COLUMNS}, caen)
+    SELECT DISTINCT ON (cui) {_COLUMNS}, caen
     FROM (
-        SELECT *, count(*) OVER (PARTITION BY cui, kind) AS copies FROM (SELECT DISTINCT * FROM balance_stage) AS once
+        SELECT {_COLUMNS}, kind, CASE WHEN min(caen) = max(caen) THEN min(caen) END AS caen,
+            count(*) OVER (PARTITION BY cui, kind) AS copies
+        FROM balance_stage GROUP BY {_COLUMNS}, kind
     ) AS counted
     WHERE copies = 1
     ORDER BY cui, kind
 """
+
+
+def _ratio(top: str, bottom: str, scale: int = 1000) -> str:
+    """Rounded, as a whole number. A tiny divisor can give one that is too large for the column: it is cut there."""
+    largest = 2**63 - 1
+    return f"greatest(least(round({scale}::numeric * ({top}) / ({bottom})), {largest}), -{largest})::bigint"
+
+
+_ASSETS = "coalesce(b.fixed_assets, 0) + coalesce(b.current_assets, 0)"
+# What each measure is, and when a company has it, apart from having revenue. `p` is the year before.
+_MEASURES = {
+    "margin": (_ratio("coalesce(b.net_profit, 0) - coalesce(b.net_loss, 0)", "b.net_revenue"), "true"),
+    "growth": (_ratio("b.net_revenue - p.net_revenue", "p.net_revenue"), "p.net_revenue > 0"),
+    "debt_ratio": (_ratio("coalesce(b.total_debt, 0)", _ASSETS), f"{_ASSETS} > 0"),
+    "revenue_per_employee": (_ratio("b.net_revenue", "b.employees", scale=1), "b.employees > 0"),
+}
+_MEASURE_COLUMNS = ", ".join(
+    f"CASE WHEN b.net_revenue > 0 AND {when} THEN {value} END AS {measure}"
+    for measure, (value, when) in _MEASURES.items()
+)
+_MEASURED = f"""
+SELECT b.cui, b.year, lpad(b.caen::text, 4, '0') AS code, {_MEASURE_COLUMNS}
+FROM balance_sheet AS b LEFT JOIN balance_sheet AS p ON p.cui = b.cui AND p.year = b.year - 1
+"""
+# The quartiles of one year, of every code and of its first three and two digits.
+_INDUSTRY_QUERY = f"""
+WITH company AS ({_MEASURED} WHERE b.year = $1::smallint AND b.caen IS NOT NULL AND b.net_revenue > 0)
+INSERT INTO industry (year, caen, measure, companies, low, middle, high)
+    SELECT $1, code, measure, companies, quartiles[1], quartiles[2], quartiles[3]
+    FROM (
+        SELECT left(c.code, l.digits) AS code, m.measure, count(*) AS companies,
+            percentile_disc(ARRAY[0.25, 0.5, 0.75]) WITHIN GROUP (ORDER BY m.value) AS quartiles
+        FROM company AS c
+            CROSS JOIN generate_series(2, 4) AS l (digits)
+            CROSS JOIN LATERAL (VALUES {", ".join(f"('{m}', c.{m})" for m in _MEASURES)}) AS m (measure, value)
+        WHERE m.value IS NOT NULL
+        GROUP BY 1, 2
+        HAVING count(*) >= $2::int
+    ) AS grouped
+"""
+
+
+async def _store_industries(connection: asyncpg.Connection, years: list[int]) -> None:
+    await connection.execute("DELETE FROM industry")
+    # The sorting is much faster in memory.
+    await connection.execute("SET LOCAL work_mem = '256MB'")
+    for year in years:
+        if year > years[-1] - _INDUSTRY_YEARS:
+            logger.info("comparing the industries of %d", year)
+            await connection.execute(_INDUSTRY_QUERY, year, MIN_PEERS)
+
+
+async def _fetch_names(client: httpx.AsyncClient) -> dict[int, str]:
+    """The names of the activities, or none if they cannot be read: they are not worth failing the import for."""
+    try:
+        return await fetch_activity_names(client)
+    except Exception as error:
+        logger.warning("the names of the activities could not be read: %s", kind_of(error))
+        return {}
 
 
 async def import_latest(pool: asyncpg.Pool, client: httpx.AsyncClient, force: bool = False) -> int:
@@ -164,7 +238,7 @@ async def import_latest(pool: asyncpg.Pool, client: httpx.AsyncClient, force: bo
         years = sorted({year for year, _ in files})
         if missing := sorted(_DATASETS.keys() - set(years)):
             logger.warning("no file of balance sheets was found for %s", ", ".join(map(str, missing)))
-        resources = [f"{year} {kind} {file.id} {file.modified}" for (year, kind), file in files.items()]
+        resources = [f"{year} {kind} {file.id} {file.modified} {_KEPT}" for (year, kind), file in files.items()]
         imported = await connection.fetchrow("SELECT resources FROM balance_import")
         if imported and not force:
             if imported["resources"] == resources:
@@ -194,7 +268,7 @@ async def import_latest(pool: asyncpg.Pool, client: httpx.AsyncClient, force: bo
                     await connection.copy_records_to_table(
                         "balance_stage",
                         records=_records(client, file.url, year, kind),
-                        columns=("cui", "year", *KEYS, "kind"),
+                        columns=("cui", "year", *KEYS, "caen", "kind"),
                     )
             count = int((await connection.execute(_STORE_QUERY)).rpartition(" ")[2])
             await connection.execute("TRUNCATE balance_stage")
@@ -205,6 +279,10 @@ async def import_latest(pool: asyncpg.Pool, client: httpx.AsyncClient, force: bo
             total += count
 
         await connection.execute("ANALYZE balance_sheet")
+        await _store_industries(connection, years)
+        if names := await _fetch_names(client):
+            await connection.execute("DELETE FROM caen_name")
+            await connection.copy_records_to_table("caen_name", records=names.items(), columns=("caen", "name"))
         await connection.execute("DELETE FROM balance_import")
         await connection.execute("INSERT INTO balance_import VALUES ($1, $2, now())", years, resources)
     logger.info("imported %d balance sheets, from %d to %d", total, years[0], years[-1])
@@ -287,3 +365,47 @@ async def fetch_older(
     # Also an imported year: its file alone cannot show that there is no balance sheet.
     missing += unanswered
     return Older(facts=sorted(facts, key=lambda fact: fact.as_of), since=FIRST_YEAR, missing=missing)
+
+
+# The company's newest year of those with industries, with each group it belongs to. One statement, so that all is of
+# the same import.
+_INDUSTRY_OF_QUERY = f"""
+WITH company AS (
+    {_MEASURED}
+    WHERE b.cui = $1 AND b.year > (SELECT years[cardinality(years)] FROM balance_import) - {_INDUSTRY_YEARS}
+    ORDER BY b.year DESC LIMIT 1
+)
+SELECT c.*, n.name, i.caen AS compared, i.measure, i.companies, i.low, i.middle, i.high
+FROM company AS c
+    LEFT JOIN caen_name AS n ON n.caen = c.code::smallint
+    LEFT JOIN industry AS i ON i.year = c.year AND i.caen IN (c.code, left(c.code, 3), left(c.code, 2))
+ORDER BY length(i.caen)
+"""
+
+
+async def fetch_industry(pool: asyncpg.Pool, cui: int) -> Industry | None:
+    """How the company compares in its newest imported year, if that is one with industries.
+
+    None: it has no balance sheet in such a year, or the newest one has no CAEN code.
+    """
+    async with pool.acquire(timeout=10) as connection:
+        rows = await connection.fetch(_INDUSTRY_OF_QUERY, cui, timeout=10)
+    if not rows or rows[0]["code"] is None:
+        return None
+    company = rows[0]
+    # The rows go from the widest group to the narrowest, which counts.
+    groups = {row["measure"]: row for row in rows if row["measure"] is not None}
+    measures = {
+        measure: Measure(company[measure], group["low"], group["middle"], group["high"])
+        for measure, group in groups.items()
+        if company[measure] is not None
+    }
+    margin = groups.get("margin")
+    return Industry(
+        year=company["year"],
+        caen=company["code"],
+        name=company["name"],
+        level=margin and len(margin["compared"]),
+        companies=margin["companies"] if margin else 0,
+        **measures,
+    )
