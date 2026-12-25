@@ -482,6 +482,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "bot.check_usage": "Write the CUI or the name after the command, for example: /check 14399840",
         "bot.hint": "Send a CUI or a company name, or use /check, /compare, /watches or /start.",
         "bot.compare_usage": "Write two or three CUIs after the command, for example: /compare 14399840 1590082",
+        "bot.compare_check_digit": "CUI {cui} is mistyped. Its check digit is wrong.",
         "bot.compare_many": "At most three companies can be compared. Send two or three CUIs.",
         "bot.compare_ask": "⚖️ <b>Compare</b> CUI {cui}\n"
         "Send the CUI or the name of the other company, within 10 minutes.",
@@ -1065,13 +1066,14 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "📊 bilanțurile\n⚖️ dosarele din instanțe\n👥 reprezentanții legali\n"
         "🏛 starea la ANAF și la registrul comerțului\n🏗 contractele publice și proiectele europene\n"
         "🇪🇺 lista de sancțiuni a UE (după nume)\n\n/check – apoi un CUI sau un nume\n"
-        "/compare – două sau trei companii alături\n"
+        "/compare – două sau trei companii, una lângă alta\n"
         "/watches – companiile urmărite",
         "bot.refused": "🔒 <b>Bot privat</b>\nID-ul dumneavoastră Telegram: {id}\n"
         "Trimiteți-l proprietarului pentru acces.",
         "bot.check_usage": "Scrieți CUI-ul sau numele după comandă, de exemplu: /check 14399840",
         "bot.hint": "Trimiteți un CUI sau numele unei companii ori folosiți /check, /compare, /watches sau /start.",
         "bot.compare_usage": "Scrieți două sau trei CUI-uri după comandă, de exemplu: /compare 14399840 1590082",
+        "bot.compare_check_digit": "CUI-ul {cui} este greșit. Cifra de control nu se potrivește.",
         "bot.compare_many": "Se pot compara cel mult trei companii. Trimiteți două sau trei CUI-uri.",
         "bot.compare_ask": "⚖️ <b>Comparați</b> CUI {cui}\nTrimiteți CUI-ul sau numele celeilalte companii, "
         "în cel mult 10 minute.",

@@ -2,12 +2,13 @@
 
 import re
 from datetime import UTC, date, datetime
+from typing import get_args
 
 import pytest
-from facts import HEALTHY_YEAR, company, courts, detailed_courts, financials, registry, sanctions
+from facts import HEALTHY_YEAR, company, courts, detailed_courts, financials, registry, represented, sanctions
 
 from company_check import compare, messages
-from company_check.models import SOURCES, Company, Refusal, Report, SourceResult
+from company_check.models import SOURCES, Company, Flag, FlagCode, Reason, Refusal, Report, Risk, SourceResult
 from company_check.risk import assess
 from company_check.rules import evaluate
 from company_check.texts import TEXTS
@@ -248,31 +249,181 @@ def test_a_button_for_each_report_and_none_for_the_others():
     assert messages.comparison_keyboard(compare.table([(19, None), (27, None)], "ro"), "ro") is None
 
 
-@pytest.mark.parametrize("lang", ["en", "ro"])
-def test_the_longest_comparison_fits_in_a_message(lang):
-    bad = {
-        "net_revenue": 100_000_000_000,
-        "net_loss": 9_000_000_000,
-        "total_equity": -9_000_000_000,
-        "total_debt": 99_000_000_000,
+def worst(cui: int) -> Report:
+    """Every flag and state, long names and texts, and as much as can be said to be unchecked."""
+    big = {
+        "net_revenue": 900_000_000_000,
+        "net_loss": 900_000_000_000,
+        "total_equity": -900_000_000_000,
+        "total_debt": 900_000_000_000,
+        "employees": 900_000,
     }
-    worst = report(
-        name="É" * 3000,
-        years={2024: bad | {"net_revenue": 900_000_000_000}, 2025: bad},
-        anaf_company=company(inactive=True, vat_payer=False, deregistered_on="2020-01-01"),
-        registry=registry((1070, "insolvență " * 300), (1052, "dizolvare")),
+    found = report(
+        cui,
+        name=("A.B-C, " * 40)[:200],
+        years={2024: big},
+        anaf_financials=financials({2024: big}, partial=True),
+        registry=registry(*((1070, f"{n} insolvență, x.y " * 30) for n in range(5))).model_copy(
+            update={"partial": True, "as_of": date(2026, 1, 1), "representatives": represented("failed")}
+        ),
         courts=detailed_courts().model_copy(update={"partial": True}),
-        sanctions=sanctions(matches=2),
         vies=failed("vies"),
         tenders=failed("tenders"),
         contracts=failed("contracts"),
         eu_funds=failed("eu_funds"),
+        sanctions=failed("sanctions"),
     )
+    flags = [Flag(code=code, severity="serious", fact_ids=[]) for code in get_args(FlagCode)]
+    states = ("inactive_anaf", "deregistered", "insolvency_status", "dissolution_status", "insolvency_case")
+    reasons = [Reason(code=code) for code in (*states, "state_unchecked")]
+    return found.model_copy(update={"flags": flags, "risk": Risk(level="state", points=0, reasons=reasons)})
 
-    sent = messages.comparison(compare.table([(14399840, worst)] * 3, lang), lang)
 
-    visible = messages.visible_length(re.sub(r"<br>|</t[dhr]>|</p>", " ", sent))
-    assert visible <= 4096
+def length(sent: str) -> int:
+    """As the reader sees it, with one for each break of a line or cell."""
+    return messages.visible_length(re.sub(r"<br>|</t[dh]>", " ", sent))
+
+
+@pytest.mark.parametrize("lang", ["en", "ro"])
+def test_the_longest_comparison_fits_in_a_message(lang):
+    cuis = (14399840, 19, 27)
+    outcomes = [(cui, worst(cui)) for cui in cuis]
+    # And with a level for each, so that every frequency is there.
+    levels = ("high", "medium", "low")
+    measured = [
+        (cui, found.model_copy(update={"risk": Risk(level=level, points=0, reasons=[])}))
+        for (cui, found), level in zip(outcomes, levels, strict=True)
+    ]
+    for case in (outcomes, measured):
+        table = compare.table(case, lang, clean=messages.inert)
+        sent = messages.comparison(table, lang).replace("\u2060\u2060", "")
+
+        assert length(sent) <= 4096
+        texts = TEXTS[lang]
+        assert texts["report.matched_by_name"] in sent
+        for key in ("compare.not_checked", "compare.not_all_checked", "report.disclaimer"):
+            assert texts[key] in sent
+        assert sent.count(texts["source.tenders"]) == 3
+        for cui in cuis:
+            assert f"<code>{cui}</code>" in sent
+        for flag in get_args(FlagCode):
+            assert sent.count(texts[f"flag.{flag}.title"]) >= 3
+
+
+def test_a_short_comparison_keeps_the_full_names_and_every_note():
+    table = compare.table([(14399840, report(name=LONG_NAME * 3)), (19, report(19))], "en")
+
+    sent = messages.comparison(table, "en")
+
+    assert LONG_NAME * 3 in sent and TEXTS["en"]["risk.limits"] in sent
+
+
+def rows_of(sent: str) -> list[str]:
+    return re.findall(r"<tr>.*?</tr>", sent)
+
+
+def test_each_company_keeps_its_own_column():
+    def of(cui: int, name: str, year: int, step: int, status: str, against: int, **more) -> Report:
+        figures = {
+            "net_revenue": 1000 + step,
+            "net_profit": 2000 + step,
+            "net_loss": 0,
+            "total_equity": 3000 + step,
+            "total_debt": 4000 + step,
+            "employees": 50 + step,
+        }
+        cases = detailed_courts(against=against)
+        return report(cui, name, {year: figures}, registry=registry((1048, status)), courts=cases, **more)
+
+    one = of(14399840, "UNU SRL", 2025, 1, "stare unu", 3)
+    two = of(19, "DOI SRL", 2024, 2, "stare doi", 5)
+    three = of(27, "TREI SRL", 2023, 3, "stare trei", 7)
+    levels = [Risk(level=level, points=0, reasons=[]) for level in ("low", "medium", "high")]
+    flags = [[], [Flag(code="net_loss", severity="warning", fact_ids=[])], []]
+    flags[2] = [Flag(code="negative_equity", severity="serious", fact_ids=[])]
+    outcomes = [
+        (found.company.cui, found.model_copy(update={"risk": risk, "flags": own}))
+        for found, risk, own in zip((one, two, three), levels, flags, strict=True)
+    ]
+
+    sent = messages.comparison(compare.table(outcomes, "en"), "en")
+
+    def row(label: str, *cells: str) -> str:
+        return f"<tr><td>{label}</td>" + "".join(f'<td align="right">{cell}</td>' for cell in cells) + "</tr>"
+
+    heads = "".join(
+        f'<th align="right">{name}<br>{cui}</th>'
+        for name, cui in (("UNU SRL", 14399840), ("DOI SRL", 19), ("TREI SRL", 27))
+    )
+    assert rows_of(sent) == [
+        f'<tr><th align="left">Amounts in lei</th>{heads}</tr>',
+        row("State", "stare unu", "stare doi", "stare trei"),
+        row("Insolvency risk", "low", "medium", "high"),
+        row("Newest year", "2025", "2024", "2023"),
+        row("Revenue", "1,001", "1,002", "1,003"),
+        row("Net result", "2,001", "2,002", "2,003"),
+        row("Equity", "3,001", "3,002", "3,003"),
+        row("Debt", "4,001", "4,002", "4,003"),
+        row("Employees (average)", "51", "52", "53"),
+        row("Cases against", "3", "5", "7"),
+        row("Flags", "none", "🟠 Net loss", "🔴 Negative equity"),
+    ]
+
+
+@pytest.mark.parametrize("lang", ["en", "ro"])
+def test_the_comparison_without_a_table(lang):
+    texts = TEXTS[lang]
+    table = compare.table([(14399840, report(name="A<B SRL")), (19, None)], lang, clean=messages.inert)
+
+    lines = messages.comparison_lines(table, lang)
+    sent = "\n".join(lines)
+
+    assert not any(isinstance(line, messages.Rich) for line in lines) and "<table" not in sent
+    assert "A&lt;B SRL" in sent and "<code>19</code>" in sent and texts["bot.failed"] in sent
+    assert f"{texts['finances.net_revenue']}: {'1,000,000' if lang == 'en' else '1.000.000'}" in lines
+    assert any(texts["report.matched_by_name"] in line for line in lines)
+    assert texts["report.disclaimer"] in sent
+
+
+# The check digits of these repeat, so that each pair joined is also a right CUI.
+FIVE = [10004, 10012, 10020]
+
+
+@pytest.mark.parametrize("prefix", ["", "RO", "RO "])
+@pytest.mark.parametrize("separator", [" ", ", ", ",", "; ", ";", "\n"])
+@pytest.mark.parametrize("count", [2, 3])
+def test_short_cuis_are_not_read_as_one(prefix, separator, count):
+    cuis = FIVE[:count]
+    text = separator.join(f"{prefix}{cui}" for cui in cuis)
+
+    assert compare.companies_in(text) == cuis
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["10004 10012 9", "RO 1439 9840", "14,399,840", "14 399 840", "RO 14.399.840", "1439 9840,"],
+)
+def test_what_stays_one_cui_or_none(text):
+    assert compare.companies_in(text) is None
+
+
+def test_two_that_join_into_a_short_number_stay_one():
+    # Both are right CUIs, and "1927" is what the parser reads of them joined by a space.
+    assert compare.companies_in("19 27") == [19, 27]
+    assert compare.companies_in("19, 27") == [19, 27]
+
+
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [("14399841 19", "14399841"), ("19, RO 14399841", "14399841"), ("14.399.841", "14399841")],
+)
+def test_the_mistyped_number_is_found(text, number):
+    assert compare.mistyped_in(text) == number
+
+
+@pytest.mark.parametrize("text", ["", "19 27", "EXEMPLU SRL", "1439984O 19", "0722 19"])
+def test_nothing_is_mistyped(text):
+    assert compare.mistyped_in(text) is None
 
 
 @pytest.mark.parametrize("lang", ["en", "ro"])

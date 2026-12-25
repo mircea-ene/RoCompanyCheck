@@ -238,32 +238,60 @@ def _column_head(column: Column) -> str:
     return f'<th align="right">{name}{column.cui}</th>'
 
 
-def comparison(table: Table, lang: Lang) -> Rich:
-    """The companies side by side, with their full names above the table. The cells are cleaned by who made them."""
+def _escaped(lines: Sequence[str], between: str = "<br>") -> str:
+    return between.join(html.escape(line, quote=False) for line in lines)
+
+
+def _table_message(table: Table, lang: Lang, name_limit: int, notes: Sequence[str]) -> Rich:
     texts = TEXTS[lang]
-
-    def escaped(lines: Sequence[str]) -> str:
-        return "<br>".join(html.escape(line, quote=False) for line in lines)
-
     names = []
     for column in table.columns:
-        name = "" if column.name is None else f"<b>{safe(column.name, _NAME_LIMIT)}</b><br>"
-        info = f"<br>{escaped(column.info)}" if column.info else ""
+        name = "" if column.name is None else f"<b>{safe(column.name, name_limit)}</b><br>"
+        info = f"<br>{_escaped(column.info)}" if column.info else ""
         names.append(f"<p>{name}CUI {code(column.cui)}{info}</p>")
     head = "".join(map(_column_head, table.columns))
     rows = [f'<tr><th align="left">{texts["finances.unit"]}</th>{head}</tr>']
     for row in table.rows:
-        cells = "".join(f'<td align="right">{escaped(cell)}</td>' for cell in row.cells)
+        cells = "".join(f'<td align="right">{_escaped(cell)}</td>' for cell in row.cells)
         rows.append(f"<tr><td>{html.escape(row.label, quote=False)}</td>{cells}</tr>")
-    notes = [f"<p>{escaped(table.notes)}</p>"] if table.notes else []
     parts = [
         f"<p>{heading('⚖️', texts['compare.title'])}</p>",
         *names,
         f"<table bordered striped compact>\n{chr(10).join(rows)}\n</table>",
-        *notes,
+        *([f"<p>{_escaped(notes)}</p>"] if notes else []),
         f"<p><i>{texts['report.disclaimer']}</i></p>",
     ]
     return Rich("\n".join(parts))
+
+
+def comparison(table: Table, lang: Lang) -> Rich:
+    """The companies side by side, with their full names above the table. The cells are cleaned by who made them.
+
+    If it is too long, the names above are cut first. Then notes go, from the last one, but never the first, which says
+    how cases are matched.
+    """
+    attempts = [(limit, table.notes) for limit in (_NAME_LIMIT, 100, NAME_ON_BUTTON, _NAME_IN_TABLE)]
+    attempts += [(_NAME_IN_TABLE, table.notes[:kept]) for kept in range(len(table.notes) - 1, 0, -1)]
+    for name_limit, notes in attempts:
+        message = _table_message(table, lang, name_limit, notes)
+        # A break of a line or cell counts as a character.
+        if visible_length(re.sub(r"<br>|</t[dh]>", " ", message)) <= MESSAGE_LIMIT:
+            break
+    return message
+
+
+def comparison_lines(table: Table, lang: Lang) -> list[str]:
+    """The comparison without a table, for when Telegram refuses the rich message."""
+    texts = TEXTS[lang]
+    lines = [heading("⚖️", texts["compare.title"])]
+    for number, column in enumerate(table.columns):
+        lines.append("")
+        if column.name is not None:
+            lines.append(f"<b>{safe(column.name, _NAME_LIMIT)}</b>")
+        lines.append(f"CUI {code(column.cui)}")
+        lines += [_escaped([line]) for line in column.info]
+        lines += [_escaped([f"{row.label}: {'; '.join(row.cells[number])}"]) for row in table.rows]
+    return [*lines, "", *(_escaped([note]) for note in table.notes), f"<i>{texts['report.disclaimer']}</i>"]
 
 
 def split(lines: Sequence[str]) -> list[str]:

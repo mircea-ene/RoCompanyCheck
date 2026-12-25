@@ -16,7 +16,13 @@ from company_check.texts import TEXTS, Lang, signed_amount
 
 # The most companies in one comparison.
 MOST = 3
-_SEPARATORS = re.compile(r"[\s,;]+")
+_SEPARATORS = re.compile(r"([\s,;]+)")
+# Between two CUIs, these say that they are two. A space can also be inside one.
+_PARTING = re.compile(r"[,;\n\r]")
+# A CUI written with spaces inside is not read from more digits than this, if each piece is a CUI by itself.
+_JOINED_DIGITS = 8
+# The most of the registry's words in a cell.
+_STATUS_LIMIT = 100
 # The figures of the table, after the newest year, and the text that names each.
 _FIGURES = ("net_revenue", "net_result", "total_equity", "total_debt", "employees")
 
@@ -48,35 +54,67 @@ def _cui(text: str) -> int | None:
         return None
 
 
-def cuis_in(text: str) -> list[int] | None:
-    """The CUIs that the text consists of, each once. None: it has something else too, or nothing."""
-    found, label = [], ""
-    for token in filter(None, _SEPARATORS.split(text)):
+def _pieces(text: str) -> tuple[list[int], bool] | None:
+    """The CUIs that the text consists of, and whether a comma, semicolon or new line parts any two of them.
+
+    None: it has something else too, or nothing.
+    """
+    found, label, parting, parted = [], "", False, False
+    for number, token in enumerate(_SEPARATORS.split(text)):
+        if number % 2:
+            parting = parting or bool(_PARTING.search(token))
+            continue
         cui = _cui(label + token)
         if cui is not None:
+            parted = parted or bool(found and parting)
             found.append(cui)
-            label = ""
+            label, parting = "", False
         elif any(char.isdigit() for char in token):
             return None
         else:
             # "RO", "CUI:" or a sign, which belongs to the number after it.
             label += token
     # A word or label without a number after it.
-    if any(char.isalnum() for char in label):
+    if not found or any(char.isalnum() for char in label):
         return None
-    return list(dict.fromkeys(found)) or None
+    return found, parted
+
+
+def cuis_in(text: str) -> list[int] | None:
+    """The CUIs that the text consists of, each once. None: it has something else too, or nothing."""
+    pieces = _pieces(text)
+    return list(dict.fromkeys(pieces[0])) if pieces else None
 
 
 def companies_in(text: str) -> list[int] | None:
     """The CUIs of a message that has more than one. None: it is not such a message.
 
-    What the parser reads as one CUI, such as "RO 1439 9840", stays one.
+    If only spaces part the pieces, and they join into a CUI of no more than 8 digits, such as "RO 1439 9840", it is
+    that one.
     """
-    if _cui(text) is not None:
+    pieces = _pieces(text)
+    if pieces is None or len(pieces[0]) < 2:
         return None
-    found = cuis_in(text)
-    tokens = [token for token in _SEPARATORS.split(text) if any(char.isdigit() for char in token)]
-    return found if found and len(tokens) > 1 else None
+    found, parted = pieces
+    if not parted and sum(len(str(cui)) for cui in found) <= _JOINED_DIGITS and _cui(text) is not None:
+        return None
+    return list(dict.fromkeys(found))
+
+
+def mistyped_in(text: str) -> str | None:
+    """The digits of the first number in the text that looks like a CUI but has a wrong check digit."""
+    label = ""
+    for token in _SEPARATORS.split(text)[::2]:
+        if not any(char.isdigit() for char in token):
+            label += token
+            continue
+        try:
+            parse_cui(label + token)
+        except InvalidCui as error:
+            if error.reason == "check_digit":
+                return "".join(filter(str.isdigit, token))
+        label = ""
+    return None
 
 
 def _newest(sheets: SourceResult) -> tuple[int | None, dict[str, int]]:
@@ -97,8 +135,10 @@ def _state(report: Report, lang: Lang) -> list[str]:
     if risk and risk.level == "state":
         lines = [f"🔴 {texts[f'flag.{code}.title']}" for code in reasons if code != "state_unchecked"]
     elif registry and registry.status == "ok" and not registry.partial:
-        statuses = dict.fromkeys(str(fact.value) for fact in registry.facts if fact.key == "status")
-        lines = [", ".join(statuses)] if statuses else []
+        statuses = ", ".join(dict.fromkeys(str(fact.value) for fact in registry.facts if fact.key == "status"))
+        if len(statuses) > _STATUS_LIMIT:
+            statuses = f"{statuses[: _STATUS_LIMIT - 1]}…"
+        lines = [statuses] if statuses else []
     else:
         return [texts["compare.not_checked"]]
     if unchecked:

@@ -2200,3 +2200,96 @@ async def test_a_button_pressed_while_the_name_is_searched_ends_the_wait(chat, s
     await chat.tap("pick:27:en", message_id=listed_as)
 
     assert "<table" not in str(chat.texts())
+
+
+@pytest.mark.parametrize("text", ["10004, 10012", "RO10004 RO10012", "10004\n10012", "answer"])
+async def test_two_short_cuis_are_two_companies(chat, sources, text):
+    if text == "answer":
+        await press(chat)
+        text = "10004, 10012"
+        cuis = [CUI, 10004, 10012]
+    else:
+        cuis = [10004, 10012]
+
+    await chat.say(text)
+
+    assert checks(sources) == cuis and chat.buttons() == compared(*cuis)
+
+
+def refuses_tables(method):
+    if isinstance(method, SendRichMessage) or getattr(method, "rich_message", None):
+        return TelegramBadRequest(method, "secret")
+    return None
+
+
+@pytest.mark.parametrize("language", ["en", "ro"])
+async def test_a_table_that_telegram_refuses_is_sent_as_text(chat, caplog, language):
+    chat.session.fail = refuses_tables
+
+    await chat.say(f"{CUI} 19", language=language)
+
+    last = chat.session.requests[-1]
+    assert isinstance(last, EditMessageText) and last.message_id == 1 and last.parse_mode == "HTML"
+    assert "EXEMPLU SRL" in last.text and "<table" not in last.text
+    assert TEXTS[language]["finances.net_revenue"] in last.text
+    assert [b.callback_data for row in last.reply_markup.inline_keyboard for b in row] == [
+        f"report:{CUI}:{language}",
+        f"report:19:{language}",
+    ]
+    assert "TelegramBadRequest" in caplog.text and "secret" not in caplog.text
+
+
+async def test_a_question_that_cannot_be_sent_leaves_no_wait(chat, sources):
+    chat.session.fail = lambda method: (
+        TelegramBadRequest(method, "no") if isinstance(method, SendMessage) and "⚖️" in method.text else None
+    )
+    await chat.tap(f"compare:{CUI}:en")
+    chat.session.fail = lambda method: None
+
+    await chat.say("19")
+
+    assert checks(sources) == [19] and "<table" not in str(chat.texts())
+
+
+@pytest.mark.parametrize("how", ["cui", "name", "list"])
+async def test_the_wait_is_kept_while_another_check_runs(chat, sources, how):
+    await add_company(chat, 19, "ZARVON SRL")
+    if how == "list":
+        await add_company(chat, 27, "ZARVON TRANS SRL")
+    release = asyncio.Event()
+    sources.behaviour["courts"] = release.wait
+    running = asyncio.create_task(chat.dispatcher.feed_update(chat.bot, message(USER, "/check 35")))
+    try:
+        async with asyncio.timeout(5):
+            # All but the courts have shown their progress, which must not come among the answers below.
+            await until(lambda: len(chat.texts()) == 9)
+            await press(chat)
+            if how == "list":
+                await chat.say("zarvon")
+                (reply,) = chat.session.of(SendMessage)
+                await chat.tap("pick:19:en", keyboard=reply.reply_markup, message_id=1)
+            else:
+                await chat.say("19" if how == "cui" else "zarvon")
+            assert chat.texts() == [said("bot.busy", icon="⏳")]
+    finally:
+        release.set()
+    await running
+
+    if how == "list":
+        await chat.tap("pick:19:en", keyboard=reply.reply_markup, message_id=1)
+    else:
+        await chat.say("19")
+
+    assert chat.buttons() == compared(CUI, 19)
+
+
+@pytest.mark.parametrize("language", ["en", "ro"])
+@pytest.mark.parametrize("text", ["/compare 14399841 19", "/compare 19, RO 14399841", "/compare 14399841"])
+async def test_the_command_says_which_number_is_mistyped(chat, sources, caplog, text, language):
+    caplog.set_level(logging.DEBUG)
+
+    await chat.say(text, language=language)
+
+    expected = TEXTS[language]["bot.compare_check_digit"].format(cui="<code>14399841</code>")
+    assert chat.texts() == [messages.notice(expected)] and not sources.calls
+    assert "14399841" not in caplog.text

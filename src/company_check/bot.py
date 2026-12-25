@@ -400,6 +400,10 @@ class _Handlers:
     async def compare_command(self, message: Message, command: CommandObject, bot: Bot, lang: Lang) -> None:
         self.waiting.pop(message.chat.id, None)
         cuis = compare.cuis_in(command.args or "")
+        if cuis is None and (number := compare.mistyped_in(command.args or "")):
+            text = TEXTS[lang]["bot.compare_check_digit"].format(cui=f"<code>{number}</code>")
+            await messages.send(bot, message.chat.id, [messages.notice(text)])
+            return
         if cuis is None or len(cuis) < 2:
             await messages.send(bot, message.chat.id, [messages.notice(TEXTS[lang]["bot.compare_usage"], "ℹ️")])
             return
@@ -448,9 +452,13 @@ class _Handlers:
                     if found and self.waiting.get(user_id) is wait:
                         wait.listed, wait.since = found.message_id, self.deps.now()
                     return
-            await self.compare_companies(bot, user_id, list(dict.fromkeys([wait.cui, *cuis])), wait.lang)
+            cuis = list(dict.fromkeys([wait.cui, *cuis]))
+            # A comparison that cannot start now leaves the wait, for another answer.
+            if 1 < len(cuis) <= compare.MOST and user_id in self.running:
+                wait.answered = False
+            await self.compare_companies(bot, user_id, cuis, wait.lang)
         finally:
-            if wait.listed is None and self.waiting.get(user_id) is wait:
+            if wait.answered and wait.listed is None and self.waiting.get(user_id) is wait:
                 del self.waiting[user_id]
 
     async def check_or_find(self, bot: Bot, user_id: int, text: str, lang: Lang) -> None:
@@ -539,7 +547,7 @@ class _Handlers:
         """Check the companies one after the other, and put the table where the progress is."""
         message = await self._start_check(bot, user_id, _comparing(cuis, 0, lang), listed)
         progress = _Progress(bot, message, cuis[0], lang)
-        keyboard = None
+        table, keyboard = None, None
         try:
             outcomes: list[tuple[int, Report | Refusal | None]] = []
             for number, cui in enumerate(cuis):
@@ -559,7 +567,14 @@ class _Handlers:
         except Exception as error:
             logger.error("a comparison failed: %s", kind_of(error))
             lines = [messages.notice(TEXTS[lang]["bot.failed"])]
-        await _send_final(bot, message, None, lines, keyboard, None, lang)
+        try:
+            await _send_final(bot, message, None, lines, keyboard, None, lang)
+        except TelegramBadRequest as error:
+            if table is None:
+                raise
+            # The checks are paid for: what Telegram refuses as a table is sent as text.
+            logger.warning("a comparison could not be shown as a table: %s", kind_of(error))
+            await _send_final(bot, message, None, messages.comparison_lines(table, lang), keyboard, None, lang)
 
     async def _start_check(
         self, bot: Bot, user_id: int, text: str, listed: MaybeInaccessibleMessageUnion | None
@@ -645,10 +660,23 @@ class _Handlers:
             return
         user_id, lang = query.from_user.id, button.lang
         # A button ends the wait for the other company, but for a choice from the list that was its answer.
-        wait = self.waiting.pop(user_id, None)
+        wait, message = self.waiting.get(user_id), query.message
+        choice = None
+        if (
+            button.action == "pick"
+            and wait
+            and message
+            and wait.listed == message.message_id
+            and self._waits(wait)
+            and wait.cui != button.cui
+        ):
+            choice = wait
+        else:
+            self.waiting.pop(user_id, None)
+        asked = None
         if button.action == "compare":
             # Before the first await, so that the answer cannot overtake it.
-            self.waiting[user_id] = _Wait(button.cui, lang, self.deps.now())
+            asked = self.waiting[user_id] = _Wait(button.cui, lang, self.deps.now())
         if button.action in ("unwatch", "remove"):
             await self._stop_watching(query, bot, button)
             return
@@ -662,10 +690,16 @@ class _Handlers:
                 case "check":
                     await self.check(bot, user_id, button.cui, lang)
                 case "pick":
-                    await self._pick(query, bot, button, wait)
+                    await self._pick(query, bot, button, choice)
                 case "compare":
                     text = TEXTS[lang]["bot.compare_ask"].format(cui=f"<code>{button.cui}</code>")
-                    await messages.send(bot, user_id, [text])
+                    try:
+                        await messages.send(bot, user_id, [text])
+                    except Exception:
+                        # Without the question nobody knows that an answer is waited for.
+                        if self.waiting.get(user_id) is asked:
+                            del self.waiting[user_id]
+                        raise
                 case "list":
                     await self._show_list(query, bot, lang, arrival)
                 case "lang":
@@ -686,11 +720,17 @@ class _Handlers:
             await self._failed(bot, user_id, lang, error)
 
     async def _pick(self, query: CallbackQuery, bot: Bot, button: Button, wait: _Wait | None) -> None:
-        """Check the company chosen from a list, or compare with it if the list answered the compare button."""
+        """Check the company chosen from a list, or compare with it.
+
+        `wait`: that of the compare button, if the list was its answer.
+        """
         user_id = query.from_user.id
-        message = query.message
-        if wait and message and wait.listed == message.message_id and self._waits(wait) and wait.cui != button.cui:
-            await self.compare_companies(bot, user_id, [wait.cui, button.cui], wait.lang, message)
+        # Unless something has ended the wait since the tap.
+        if wait and self.waiting.get(user_id) is wait:
+            # A comparison that cannot start now leaves the wait, for another tap.
+            if user_id not in self.running:
+                del self.waiting[user_id]
+            await self.compare_companies(bot, user_id, [wait.cui, button.cui], wait.lang, query.message)
         else:
             await self.check(bot, user_id, button.cui, button.lang, self._picked_from(query))
 
