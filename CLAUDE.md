@@ -23,7 +23,7 @@ company-check import-onrc                # trade registry, about 6 minutes and 1
 company-check import-contracts           # public contracts (SEAP) since Q4 2024, about 130 MB
 company-check import-eu-funds            # EU-funded projects of 2014-2020, about 12 MB; needs the registry
 company-check import-sanctions           # EU sanctions list, about 35 MB
-company-check import-balances            # balance sheets of 2008-2023, about 6 minutes and 1 GB
+company-check import-balances            # balance sheets of 2008-2025 and industries, about 6 minutes and 1.2 GB
 company-check graph > docs/graph.md      # after any change to the workflow in graph.py
 ```
 
@@ -34,10 +34,12 @@ company-check graph > docs/graph.md      # after any change to the workflow in g
 
 ## Architecture
 
-One check is a LangGraph workflow (`graph.py`, drawn in `docs/graph.md`): `company` looks the CUI up at ANAF and ends early if there is no such legal entity; all the other sources run in parallel; `flags` applies the fixed rules; `summarize` and `verify` loop at most twice; `compose` joins the sentences.
+One check is a LangGraph workflow (`graph.py`, drawn in `docs/graph.md`): `company` looks the CUI up at ANAF and ends early if there is no such legal entity; all the other sources run in parallel; the subgraph `figures` reads the balance sheets and has Claude describe them (`summarize` and `verify` loop at most twice) while the courts are still searched; `flags` applies the fixed rules; `compose` joins the sentences.
 
 - **Always run it through `report.build_report`**, which handles the cache, the daily limit and saving, and keeps LangSmith tracing off. Invoking the graph directly could send report data to a third party.
 - `Deps` (`graph.py`) carries the HTTP client, pool, Claude client, settings and clock. Tests replace them there.
+- If the courts take longer than 2 s, `build_report` hands a preliminary report (`Report.pending`) to `on_preliminary`. It is never stored, has no risk level and never says that there are no flags. A late or unanswered edit of it must not cover the final report, which then goes out as a new message.
+- `risk.py` gives the level of insolvency risk from the newest balance sheets. Its points and limits were measured on past insolvencies and the texts quote the measured frequencies: change neither without measuring again. `Report.comparison` (the industry, `balances.fetch_industry`) and `compare.py` (companies side by side) are not sources. Rules, summary, Claude and watches see none of these.
 - Sources (`sources/`) return a `SourceResult` made of `Fact`s with stable IDs, a URL and dates. `contracts`, `tenders` and `eu_funds` have no facts but `awards` or `projects`, which rules, summary and watches do not see. Sources report failure as `status="failed"` or `partial=True` rather than raising. `rules.py` turns facts into flags.
 - `anaf_financials` keeps the three newest years, asked live, in `facts`. Earlier ones are in `older`, for the user only: rules, watches and Claude never see them. `sources/balances.py` reads them from the import, and asks ANAF for a year from 2019 on that the files lack. A year in `older.missing` could not be checked, which is not the same as a year without a balance sheet.
 - `models.py` lists the sources: `SOURCES` (all), `WATCHED_SOURCES` (followed by watches), `IMPORTED_SOURCES` (later sources read from an import, so not `registry`: a partial result of theirs does not shorten the reuse of a report) and `FLAG_SOURCES` (can raise a flag). A new source goes into each list it belongs to, into `graph._FETCHING`, and into `texts.py` as `source.<name>`; `presentation._SINGULAR` needs it if its Romanian name is singular. A stored report that lacks a source says so and is not reused.
