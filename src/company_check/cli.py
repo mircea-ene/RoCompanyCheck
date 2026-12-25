@@ -154,7 +154,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     import_contracts = commands.add_parser("import-contracts", help="import the public contracts from data.gov.ro")
     import_contracts.add_argument(
-        "--force", action="store_true", help="import even if these files, or newer ones, are already there"
+        "--force",
+        action="store_true",
+        help="import even if these files, or newer ones, are already there, or a quarter imported before has no file",
     )
     import_funds = commands.add_parser(
         "import-eu-funds", help="import the EU-funded projects from data.gov.ro, after the trade registry"

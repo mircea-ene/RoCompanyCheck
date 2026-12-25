@@ -38,11 +38,13 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class Dataset:
-    # The row of onrc_look that says when to look next. It must never change.
+    # Which stored look says when to look next. It must never change.
     look_id: int
     # What the log calls it.
     name: str
     update: Callable[[asyncpg.Pool, Deps], Awaitable[None]]
+    # A server that sends a little now and then never reaches a timeout, and would hold up the other datasets for ever.
+    limit: timedelta = timedelta(hours=1)
 
 
 async def _update_registry(pool: asyncpg.Pool, deps: Deps) -> None:
@@ -72,7 +74,8 @@ async def _update_sanctions(pool: asyncpg.Pool, deps: Deps) -> None:
         raise httpx.RemoteProtocolError("the list was cut off") from None
 
 
-REGISTRY = Dataset(db.REGISTRY_LOOK, "registry", _update_registry)
+# Its files have more than 1 GB, and take minutes even when all is well.
+REGISTRY = Dataset(db.REGISTRY_LOOK, "registry", _update_registry, limit=timedelta(hours=2))
 CONTRACTS = Dataset(db.CONTRACTS_LOOK, "public contracts", _update_contracts)
 FUNDS = Dataset(db.FUNDS_LOOK, "EU-funded projects", _update_funds)
 SANCTIONS = Dataset(db.SANCTIONS_LOOK, "EU sanctions list", _update_sanctions)
@@ -112,7 +115,9 @@ async def look_if_due(deps: Deps, dataset: Dataset = REGISTRY) -> None:
     try:
         # Its own connection, because an import keeps it for minutes.
         async with await create_pool(deps.settings) as pool:
-            await dataset.update(pool, deps)
+            # Cancels the import, which leaves the old data. The TimeoutError counts as a failed connection.
+            async with asyncio.timeout(dataset.limit.total_seconds()):
+                await dataset.update(pool, deps)
     except ImportRunningError as error:
         logger.info("no look for a new %s file: %s", dataset.name, error)
         next_at = next_attempt()

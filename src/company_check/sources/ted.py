@@ -10,14 +10,13 @@ import httpx
 from pydantic import BaseModel, Field
 
 from company_check.models import Award, Awards, SourceResult
-from company_check.sources.common import BUYER_LIMIT, NEWEST_AWARDS, log_failure, request
+from company_check.sources.common import BUYER_LIMIT, NEWEST_AWARDS, log_failure, request_live
 from company_check.texts import fold, printable
 
 SEARCH_URL = "https://api.ted.europa.eu/v3/notices/search"
 SITE_URL = "https://ted.europa.eu"
 NOTICE_URL = f"{SITE_URL}/en/notice/-/detail/"
 _SOURCE = "tenders"
-_TIMEOUT_SECONDS = 20
 # The most that TED gives in one answer.
 _LIMIT = 250
 _FIELDS = ["publication-number", "publication-date", "buyer-name", "winner-identifier", "winner-country"]
@@ -68,7 +67,8 @@ def _is_company(notice: _Notice, cui: int) -> bool | None:
         whole = _NUMBER.fullmatch(written)
         prefix = whole[1].upper() if whole else ""
         if paired and countries[place] != _ROMANIA:
-            foreign.append(True)
+            # A Romanian number beside another country: one of the two is wrong.
+            foreign.append(prefix not in _ROMANIAN_PREFIXES)
         elif whole and (prefix in _ROMANIAN_PREFIXES or (not prefix and (paired or only_romanian))):
             return True
         else:
@@ -99,14 +99,12 @@ async def fetch_tenders(client: httpx.AsyncClient, cui: int) -> SourceResult:
     )
     body = {"query": query, "fields": _FIELDS, "limit": _LIMIT, "page": 1}
     try:
-        answer = _Answer.model_validate_json(
-            await request(client, "POST", SEARCH_URL, request_timeout=_TIMEOUT_SECONDS, json=body)
-        )
+        answer = _Answer.model_validate_json(await request_live(client, "POST", SEARCH_URL, json=body))
         if not answer.notices and (answer.totalNoticeCount or answer.timedOut):
             raise ValueError("TED did not give the notices it found")
         certain = [_is_company(notice, cui) for notice in answer.notices]
         found = [_award(notice) for notice, own in zip(answer.notices, certain, strict=True) if own]
-    except (httpx.HTTPError, ValueError) as error:
+    except (httpx.HTTPError, TimeoutError, ValueError) as error:
         log_failure(logger, _SOURCE, error)
         return SourceResult(source=_SOURCE, status="failed", facts=[])
 

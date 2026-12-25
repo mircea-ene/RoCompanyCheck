@@ -713,6 +713,29 @@ async def test_a_newest_quarter_that_disappears_keeps_the_data(pool, portal):
     await assert_import_fails_and_keeps_the_data(pool, portal, match="2025-Q1.*2025-Q2", force=False)
 
 
+@pytest.mark.parametrize("renamed", [None, "Contracte trim. I 2025"])
+async def test_an_earlier_quarter_that_disappears_keeps_the_data(pool, portal, renamed):
+    """Without its file, everything would be imported again and its contracts lost."""
+    listed = portal.datasets["achizitii-publice-2025"]
+    if renamed:
+        listed[1]["name"] = renamed
+    else:
+        del listed[1]
+    # Also when another file is new.
+    listed.append(resource("Contracte T III 2025", "q3.xlsx"))
+    portal.files["q3.xlsx"] = workbook(row(number="D"))
+
+    await assert_import_fails_and_keeps_the_data(
+        pool, portal, match="the contracts of 2025-Q1, imported before, .*--force", force=False
+    )
+    assert portal.downloaded == []
+
+    assert await run(pool, portal, force=True) == "2025-Q3"
+    assert [number for _, number in await stored(pool)] == ["A", "C", "D"]
+    # It is no longer one that was imported before.
+    assert await run(pool, portal) == "2025-Q3"
+
+
 async def test_older_contracts_can_be_imported_by_hand(pool, portal):
     portal.files["q1.xlsx"] = workbook(*(row(number=f"B{n}") for n in range(10)))
     await run(pool, portal)

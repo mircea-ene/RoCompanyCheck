@@ -1,5 +1,6 @@
 """What the sources share: requests with one retry, checked files to import and their cells, and failure logging."""
 
+import asyncio
 import io
 import logging
 import math
@@ -22,6 +23,8 @@ DATA_GOV_RO = "data.gov.ro"
 DATASET_URL = f"https://{DATA_GOV_RO}/dataset/"
 DATASET_API_URL = f"https://{DATA_GOV_RO}/api/3/action/package_show"
 FILE_TIMEOUT_SECONDS = 60
+# The most that a check waits for a free service that is often busy.
+LIVE_TIMEOUT_SECONDS = 20
 
 _CHUNK_BYTES = 2**20
 _MAX_BIGINT = 2**63 - 1
@@ -88,6 +91,21 @@ async def request(
         except (httpx.TransportError, httpx.HTTPStatusError) as error:
             if attempt == _ATTEMPTS or not may_be_temporary(error) or (give_up and give_up(error)):
                 raise
+
+
+def _took_too_long(error: httpx.HTTPError) -> bool:
+    return isinstance(error, httpx.TimeoutException)
+
+
+async def request_live(client: httpx.AsyncClient, method: str, url: str, **kwargs) -> bytes:
+    """`request` with a limit for all of it, also for a server that sends a little now and then.
+
+    A TimeoutError or httpx.TimeoutException is final: the whole check waits for the slowest source.
+    """
+    async with asyncio.timeout(LIVE_TIMEOUT_SECONDS):
+        return await request(
+            client, method, url, request_timeout=LIVE_TIMEOUT_SECONDS, give_up=_took_too_long, **kwargs
+        )
 
 
 async def fetch_resources(client: httpx.AsyncClient, dataset: str, publisher_id: str) -> list[Resource]:

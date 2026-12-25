@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import date
 
@@ -5,7 +6,7 @@ import httpx
 import pytest
 
 from company_check.models import Award
-from company_check.sources import ted
+from company_check.sources import common, ted
 
 CUI = 14399840
 URL = "https://api.ted.europa.eu/v3/notices/search"
@@ -129,7 +130,6 @@ async def test_a_notice_that_is_certainly_the_companys_is_counted(identifiers, c
     [
         # The number is that of a winner from elsewhere, and the Romanian winner is another company.
         ([str(CUI), "RO1590082"], ["EST", "ROU"]),
-        (["1590082", f"RO{CUI}"], ["ROU", "POL"]),
         ([f"HRB 77 {CUI}", "1590082"], ["DEU", "ROU"]),
         ([f"PL {CUI}", "1590082"], ["ROU"]),
     ],
@@ -155,6 +155,8 @@ async def test_a_notice_that_clearly_belongs_to_someone_else_is_dropped(identifi
         ([f"HRB 77 {CUI}"], ["DEU", "ROU"]),
         # Two answers in one.
         ([f"PL{CUI}"], ["ROU"]),
+        (["1590082", f"RO{CUI}"], ["ROU", "POL"]),
+        ([f"R {CUI}", "PL123"], ["POL", "ROU"]),
         # Something is missing.
         (None, ["ROU"]),
         ([str(CUI)], None),
@@ -251,3 +253,22 @@ async def test_without_a_clear_answer_it_failed(outcome, caplog):
 async def test_a_server_error_is_tried_once_more():
     result, requests = await fetch(httpx.Response(500), answer(notice()))
     assert (result.status, len(requests)) == ("ok", 2)
+
+
+async def test_a_server_that_sends_a_little_now_and_then_is_given_up(monkeypatch, caplog):
+    monkeypatch.setattr(common, "LIVE_TIMEOUT_SECONDS", 0.2)
+
+    async def trickle():
+        while True:
+            yield b" "
+            await asyncio.sleep(0.01)
+
+    result, requests = await asyncio.wait_for(fetch(httpx.Response(200, content=trickle())), 5)
+
+    assert (result.source, result.status, result.awards, len(requests)) == ("tenders", "failed", None, 1)
+    assert "tenders fetch failed: TimeoutError" in caplog.text
+
+
+async def test_a_silent_server_is_not_asked_again():
+    result, requests = await fetch(httpx.ReadTimeout("x"), answer(notice()))
+    assert (result.status, len(requests)) == ("failed", 1)

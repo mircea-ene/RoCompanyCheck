@@ -9,7 +9,7 @@ from company_check.config import Settings
 # Any fixed number: it keeps two processes from creating the tables at once.
 _SCHEMA_LOCK = 7_301_001
 
-# Which row of onrc_look is whose.
+# Which look for new files is whose. They are stored, so they must never change.
 REGISTRY_LOOK, CONTRACTS_LOOK, FUNDS_LOOK, SANCTIONS_LOOK = 1, 2, 3, 4
 
 # What finds companies by name. An import builds them on a new table, which then takes the place of the old one.
@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS seap_contract (
 );
 {_create_index("seap_contract_cui_idx", "seap_contract", "btree (cui)")}
 -- One row: the quarters, such as 2026-Q3, in the table above, and those that are missing or incomplete. `resources`
--- are the files, each with the time of its last change.
+-- are the files: the quarter, the id and the time of the last change of each, with spaces between them.
 CREATE TABLE IF NOT EXISTS seap_import (
     first_quarter text NOT NULL, last_quarter text NOT NULL, dataset_url text NOT NULL,
     imported_at timestamptz NOT NULL, missing text[] NOT NULL, resources text[] NOT NULL
@@ -102,9 +102,14 @@ CREATE TABLE IF NOT EXISTS sanctioned_name (search text COLLATE "C" NOT NULL, re
 CREATE TABLE IF NOT EXISTS sanctions_import (
     file_date date NOT NULL, imported_at timestamptz NOT NULL, checked_at timestamptz NOT NULL
 );
--- One row for each dataset, 1 the registry, 2 the public contracts, 3 the EU-funded projects and 4 the EU sanctions
--- list: when the bot last looked for a new file, which attempt of that day it was, and when it looks next.
+-- One row: when the bot last looked for a new registry file, which attempt of that day it was, and when it looks next.
+-- An earlier version reads the row without asking which, so the looks for other datasets must not be here.
 CREATE TABLE IF NOT EXISTS onrc_look (
+    id integer PRIMARY KEY, looked_at timestamptz NOT NULL, attempt integer NOT NULL, next_at timestamptz NOT NULL
+);
+-- The same for the other datasets, one row for each: 2 the public contracts, 3 the EU-funded projects and 4 the EU
+-- sanctions list.
+CREATE TABLE IF NOT EXISTS dataset_look (
     id integer PRIMARY KEY, looked_at timestamptz NOT NULL, attempt integer NOT NULL, next_at timestamptz NOT NULL
 );
 -- The last report on each company, in each language.
@@ -201,16 +206,20 @@ async def count_check(pool: asyncpg.Pool, day: date, limit: int) -> bool:
     return used is not None
 
 
+def _look_table(look_id: int) -> str:
+    return "onrc_look" if look_id == REGISTRY_LOOK else "dataset_look"
+
+
 async def fetch_look(pool: asyncpg.Pool, look_id: int = REGISTRY_LOOK) -> asyncpg.Record | None:
-    return await pool.fetchrow("SELECT looked_at, attempt, next_at FROM onrc_look WHERE id = $1", look_id)
+    return await pool.fetchrow(f"SELECT looked_at, attempt, next_at FROM {_look_table(look_id)} WHERE id = $1", look_id)
 
 
 async def save_look(
     pool: asyncpg.Pool, looked_at: datetime, attempt: int, next_at: datetime, look_id: int = REGISTRY_LOOK
 ) -> None:
     await pool.execute(
-        """
-        INSERT INTO onrc_look VALUES ($4, $1, $2, $3)
+        f"""
+        INSERT INTO {_look_table(look_id)} VALUES ($4, $1, $2, $3)
         ON CONFLICT (id) DO UPDATE SET looked_at = excluded.looked_at, attempt = excluded.attempt,
             next_at = excluded.next_at
         """,

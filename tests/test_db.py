@@ -1,10 +1,13 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import asyncpg
 import pytest
 
 from company_check import db
 from company_check.config import Settings
+
+NOW = datetime(2026, 12, 23, 10, tzinfo=UTC)
 
 
 async def test_create_pool_connects_with_the_settings(monkeypatch):
@@ -58,6 +61,32 @@ async def test_init_schema_restores_a_missing_index(pool, index):
     await db.init_schema(pool)
 
     assert await pool.fetchval("SELECT to_regclass($1) IS NOT NULL", index)
+
+
+async def test_init_schema_adds_the_table_of_the_looks_during_an_import(pool):
+    """To a database of the released version, which has only the looks for the registry."""
+    await pool.execute("DROP TABLE dataset_look")
+    await db.save_look(pool, NOW, 1, NOW, db.REGISTRY_LOOK)
+    async with pool.acquire() as writer, writer.transaction():
+        await writer.execute("INSERT INTO onrc_company VALUES (1, 'J40/1/2000', NULL)")
+        await writer.execute("UPDATE onrc_look SET attempt = 2")
+
+        await asyncio.wait_for(db.init_schema(pool), 5)
+
+    assert await db.fetch_look(pool, db.CONTRACTS_LOOK) is None
+    assert (await db.fetch_look(pool, db.REGISTRY_LOOK))["attempt"] == 2
+
+
+async def test_the_released_version_finds_only_the_look_for_the_registry(pool):
+    """It reads the only row of onrc_look, without asking which, so another there would be taken for its own."""
+    later = NOW + timedelta(days=1)
+    looks = (db.SANCTIONS_LOOK, db.FUNDS_LOOK, db.CONTRACTS_LOOK, db.REGISTRY_LOOK)
+    for look_id in looks:
+        await db.save_look(pool, NOW, look_id, later, look_id)
+
+    assert [tuple(row) for row in await pool.fetch("SELECT * FROM onrc_look")] == [(1, NOW, 1, later)]
+    for look_id in looks:
+        assert tuple(await db.fetch_look(pool, look_id)) == (NOW, look_id, later)
 
 
 async def test_init_schema_says_when_it_may_not_add_the_extension(pool, database_arguments):

@@ -282,7 +282,7 @@ async def import_latest(
         files, incomplete = await _find_files(client, today)
         missing = _missing(files, incomplete, today)
         first, last = min(files), max(files)
-        resources = [f"{resource.id} {resource.modified}" for resource in files.values()]
+        resources = [f"{quarter} {resource.id} {resource.modified}" for quarter, resource in files.items()]
         imported = await connection.fetchrow("SELECT last_quarter, resources FROM seap_import")
         if imported and not force:
             if imported["resources"] == resources:
@@ -295,6 +295,12 @@ async def import_latest(
                 raise ImportFailedError(
                     f"the newest contracts found are of {last}, but those of {imported['last_quarter']} are already "
                     "imported: to go back to the older ones, use --force"
+                )
+            before = {resource.partition(" ")[0] for resource in imported["resources"]}
+            if lost := sorted(before - files.keys()):
+                raise ImportFailedError(
+                    f"the contracts of {', '.join(lost)}, imported before, have no file now: to go on without them, "
+                    "use --force"
                 )
         _warn_of(missing)
 

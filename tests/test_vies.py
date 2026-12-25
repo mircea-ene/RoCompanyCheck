@@ -1,7 +1,9 @@
+import asyncio
+
 import httpx
 import pytest
 
-from company_check.sources import vies
+from company_check.sources import common, vies
 
 CUI = 14399840
 URL = f"https://ec.europa.eu/taxation_customs/vies/rest-api/ms/RO/vat/{CUI}"
@@ -81,3 +83,22 @@ async def test_a_server_error_is_tried_once_more():
     result, requests = await fetch(httpx.Response(500), answer())
 
     assert (result.status, len(requests)) == ("ok", 2)
+
+
+async def test_a_server_that_sends_a_little_now_and_then_is_given_up(monkeypatch, caplog):
+    monkeypatch.setattr(common, "LIVE_TIMEOUT_SECONDS", 0.2)
+
+    async def trickle():
+        while True:
+            yield b" "
+            await asyncio.sleep(0.01)
+
+    result, requests = await asyncio.wait_for(fetch(httpx.Response(200, content=trickle())), 5)
+
+    assert (result.source, result.status, result.facts, len(requests)) == ("vies", "failed", [], 1)
+    assert "vies fetch failed: TimeoutError" in caplog.text
+
+
+async def test_a_silent_server_is_not_asked_again():
+    result, requests = await fetch(httpx.ReadTimeout("x"), answer())
+    assert (result.status, len(requests)) == ("failed", 1)

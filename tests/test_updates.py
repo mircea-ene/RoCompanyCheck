@@ -4,12 +4,14 @@ import asyncio
 import logging
 import os
 import signal
+import threading
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 import asyncpg
 import httpx
 import pytest
+import test_seap
 from aiogram.exceptions import TelegramConflictError
 from aiogram.methods import GetUpdates
 from fakes import fake_bot
@@ -418,13 +420,95 @@ async def test_each_dataset_has_its_own_schedule(bot, imports, clock, monkeypatc
     await one_tick(monkeypatch, bot)
     assert ran == ["contracts", "eu_funds"]
 
-    looks = {row["id"]: row["next_at"] for row in await bot.pool.fetch("SELECT id, next_at FROM onrc_look")}
+    looks = {
+        dataset.look_id: (await db.fetch_look(bot.pool, dataset.look_id))["next_at"] for dataset in updates.DATASETS
+    }
     assert looks.pop(3) > clock.now + timedelta(hours=3)
     assert looks == {1: clock.now + timedelta(days=1), 2: clock.now + timedelta(minutes=30)}
     clock.now += timedelta(minutes=30)
     for dataset in updates.DATASETS:
         await updates.look_if_due(bot, dataset)
     assert ran == ["contracts", "eu_funds", "contracts"]
+
+
+# --- An import that takes too long ---
+
+
+async def trickle(first: bytes, wait=asyncio.sleep):
+    """A download that never ends and never falls silent. `wait` is the real one, also where a test replaces it."""
+    yield first
+    while True:
+        await wait(0.01)
+        yield b"x"
+
+
+def test_each_dataset_has_a_limit():
+    hours = {dataset.name: dataset.limit / timedelta(hours=1) for dataset in updates.DATASETS}
+    assert hours == {"registry": 2, "public contracts": 1, "EU-funded projects": 1, "EU sanctions list": 1}
+
+
+@pytest.mark.parametrize("phase", ["download", "reading", "transaction"])
+async def test_an_import_that_takes_too_long_is_cancelled_and_the_next_goes_on(bot, clock, monkeypatch, caplog, phase):
+    today = test_seap.TODAY
+    clock.today = today
+    old, new = test_seap.Portal(), test_seap.Portal()
+    async with old.client() as client:
+        await seap.import_latest(bot.pool, client, today=today)
+    before = await test_seap.stored(bot.pool)
+    new.datasets["achizitii-publice-2025"][1]["last_modified"] = "2025-07-30T00:00:00"
+    new.files["q1.xlsx"] = test_seap.workbook(test_seap.row(number="NEW"))
+    ran, finish, reached = [], threading.Event(), []
+
+    async def next_one(pool, deps):
+        ran.append(True)
+
+    limited = replace(updates.CONTRACTS, limit=timedelta(seconds=1))
+    monkeypatch.setattr(updates, "DATASETS", (limited, replace(updates.FUNDS, update=next_one)))
+    if phase == "download":
+        new.files["q2.xlsx"] = trickle(b"PK")
+    elif phase == "reading":
+        read = seap._read
+
+        def slow(content, quarter):
+            reached.append(quarter)
+            finish.wait(10)
+            return read(content, quarter)
+
+        monkeypatch.setattr(seap, "_read", slow)
+
+    try:
+        async with new.client() as client, bot.pool.acquire() as other:
+            if phase == "transaction":
+                # What the import wants to write is held by someone else.
+                await other.execute("BEGIN; LOCK TABLE seap_contract IN SHARE MODE")
+            await asyncio.wait_for(one_tick(monkeypatch, replace(bot, http=client)), 8)
+            if phase == "transaction":
+                await other.execute("ROLLBACK")
+    finally:
+        finish.set()
+
+    last_file = {"download": "q2.xlsx", "reading": "q4.xlsx", "transaction": "q2.xlsx"}[phase]
+    assert new.downloaded[-1] == last_file and (phase != "reading" or reached == ["2024-Q4"])
+    assert ran == [True]
+    assert "the public contracts update failed, attempt 1 of 3: TimeoutError" in caplog.text
+    assert (await db.fetch_look(bot.pool, 2))["next_at"] == clock.now + timedelta(minutes=30)
+    assert await test_seap.stored(bot.pool) == before
+    async with bot.pool.acquire() as connection, connection.transaction():
+        assert await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", seap._IMPORT_LOCK)
+
+
+async def test_a_registry_that_takes_too_long_keeps_the_old_data(bot, portal, clock, caplog):
+    async with Portal(day="05.11.2026").client() as client:
+        await onrc.import_latest(bot.pool, client, today=date(2026, 12, 1))
+    before = await stored(bot.pool)
+    portal.files["od_stare_firma.csv"] = trickle(csv(STATUS_HEADER, STATUSES))
+
+    await asyncio.wait_for(updates.look_if_due(bot, replace(updates.REGISTRY, limit=timedelta(seconds=1))), 8)
+
+    assert "the registry update failed, attempt 1 of 3: TimeoutError" in caplog.text
+    assert await stored(bot.pool) == before and await file_date(bot.pool) == OLDER
+    async with bot.pool.acquire() as connection, connection.transaction():
+        assert await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", onrc._IMPORT_LOCK)
 
 
 async def test_the_eu_projects_wait_for_the_registry_without_an_error(bot, clock, caplog):
