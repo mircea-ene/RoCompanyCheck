@@ -71,7 +71,7 @@ On 25 December 2026 the bot checked 30 companies: profitable, loss-making, very 
 | Summary sentences supported by the data | 150 of 150 |
 
 - The bank's and the insurer's balance sheets could not be read, and their reports said so.
-- A report took about 9 seconds, up to 94 for companies with very many court cases, and cost about 1 cent.
+- A report took about 9 seconds, up to 94 for companies with very many court cases, and cost about 1 cent. When the court portal is slow, any report can take up to about 100 seconds.
 - The imported history was compared with ANAF for 35 companies and the years 2019-2022: 1,547 of 1,547 figures were the same. 3 of 122 balance sheets were missing from the files, so the bot asks ANAF for such a year.
 - This shows that the bot repeats its sources correctly in this sample, not that the sources are right. Public contracts, tenders, EU projects and sanctions matches were not part of it.
 
