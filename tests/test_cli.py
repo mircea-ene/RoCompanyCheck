@@ -623,3 +623,18 @@ def test_check_prints_the_risk_level_and_with_details_its_section(check, capsys,
     cli.main(["check", "14399840", "--lang", lang, "--details"])
     out = capsys.readouterr().out
     assert f"\n{TEXTS[lang]['section.risk']}\n" in out and TEXTS[lang]["risk.limits"] in out
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_check_explains_a_state_from_a_court_case_only_once(check, capsys, lang):
+    risk = Risk(level="state", points=0, reasons=[Reason(code="insolvency_case")])
+    flag = Flag(code="insolvency_case", severity="serious", fact_ids=[])
+    check["outcome"] = REPORT.model_copy(update={"risk": risk, "flags": [flag]})
+    title, explanation = (TEXTS[lang][f"flag.insolvency_case.{part}"] for part in ("title", "explanation"))
+
+    cli.main(["check", "14399840", "--lang", lang, "--details"])
+
+    out = capsys.readouterr().out
+    # The flags, right above the details, have the explanation.
+    assert out.count(explanation) == 1
+    assert out.count(f"{TEXTS[lang]['risk.state_line']}: {title}") == 2

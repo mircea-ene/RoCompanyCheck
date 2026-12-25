@@ -370,3 +370,19 @@ def test_the_pdf_of_a_report_from_before_the_risk_level(lang):
 
     assert squashed(TEXTS[lang]["risk.not_in_report"]) in text
     assert squashed(TEXTS[lang]["risk.line"]) not in text
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_pdf_explains_a_state_from_a_court_case(lang):
+    risk = Risk(level="state", points=0, reasons=[Reason(code="insolvency_case")])
+    report = make_report(lang=lang).model_copy(update={"risk": risk})
+    texts = TEXTS[lang]
+    explanation = squashed(texts["flag.insolvency_case.explanation"])
+
+    text = squashed(" ".join(pages(render_pdf(report, lang))))
+
+    section = text.index(squashed(texts["section.risk"] + texts["risk.state_line"]))
+    assert explanation in text[section:]
+    # Once with the flag and once in the section, with the summary between them.
+    assert text.count(explanation) == 2
+    assert text.index(explanation) < text.index(squashed(texts["report.summary"])) < section

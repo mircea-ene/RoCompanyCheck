@@ -6,7 +6,7 @@ It reads the newest balance sheets, the flags and which sources failed. The olde
 from datetime import date
 
 from company_check.models import Flag, Reason, Risk, SourceResult
-from company_check.rules import expected_balance_year, facts_by_id
+from company_check.rules import checked_balance_years, expected_balance_year, facts_by_id
 
 POINTS = {
     "no_balance_sheet": 3,
@@ -33,7 +33,7 @@ def assess(results: list[SourceResult], flags: list[Flag], today: date) -> Risk:
     """The level of the company, or its state, or why neither can be told."""
     found = {result.source: result for result in results}
     unchecked = []
-    if any((r := found.get(source)) is None or r.status == "failed" or r.partial for source in _STATE_SOURCES):
+    if any(_not_checked(source, found.get(source)) for source in _STATE_SOURCES):
         unchecked = [Reason(code="state_unchecked")]
 
     state = [Reason(code=f.code) for f in flags if f.code in _STATE_FLAGS and f.severity == "serious"]
@@ -46,7 +46,7 @@ def assess(results: list[SourceResult], flags: list[Flag], today: date) -> Risk:
         if fact.source == "anaf_financials" and fact.as_of:
             years.setdefault(fact.as_of.year, {})[fact.key] = fact.value
     expected = expected_balance_year(today)
-    if why := _unknown(found.get("anaf_financials"), years, facts, expected):
+    if why := _unknown(found.get("anaf_financials"), years, facts, today):
         return Risk(level="unknown", points=0, reasons=[why, *unchecked])
 
     newest = max(years)
@@ -62,18 +62,26 @@ def assess(results: list[SourceResult], flags: list[Flag], today: date) -> Risk:
         notes = [Reason(code="small_debt")]
     else:
         level = "high" if points >= _HIGH else "medium" if points >= _MEDIUM else "low"
-    return Risk(level=level, points=points, reasons=[*signs, *notes, *unchecked])
+    return Risk(level=level, points=points, reasons=[*signs, *notes, *unchecked], year=newest)
 
 
-def _unknown(
-    result: SourceResult | None, years: dict[int, dict[str, int]], facts: dict, expected: int
-) -> Reason | None:
+def _not_checked(source: str, result: SourceResult | None) -> bool:
+    if result is None or result.status == "failed" or result.partial:
+        return True
+    # No court cases is an answer. A company that the registry does not have was not checked there.
+    return source == "registry" and result.status == "not_found"
+
+
+def _unknown(result: SourceResult | None, years: dict[int, dict[str, int]], facts: dict, today: date) -> Reason | None:
     """Why the balance sheets give no level."""
     if result is None or result.status == "failed":
         return Reason(code="failed")
-    # A year that could not be checked may be the newest, or the one that the revenue is compared with.
-    if result.partial and not {expected, expected - 1} <= years.keys():
-        return Reason(code="partial", year=expected)
+    expected = expected_balance_year(today)
+    # A year that could not be checked may be the newest, or the one that the revenue is compared with. The result does
+    # not say which year failed, and before October a newer one than the expected may be there.
+    asked = checked_balance_years(today)[-1]
+    if result.partial and not {asked, asked - 1} <= years.keys():
+        return Reason(code="partial", year=asked)
     if not years:
         registered = facts.get("anaf_company.registration_date")
         new = registered and str(registered.value)[:4] > str(expected)

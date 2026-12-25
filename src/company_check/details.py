@@ -429,18 +429,18 @@ def projects_section(report: Report, lang: Lang, most: int | None = None) -> Sec
 
 
 def _state_names(risk: Risk, lang: Lang) -> str:
-    names = [TEXTS[lang][f"flag.{r.code}.title"] for r in risk.reasons if r.code not in _RISK_NOTES]
-    return ", ".join(names)
+    return ", ".join(TEXTS[lang][f"flag.{reason.code}.title"] for reason in _signs(risk))
 
 
 def _signs(risk: Risk) -> list[Reason]:
+    """The reasons but for the notes: the signs, the states, or why there is no level."""
     return [reason for reason in risk.reasons if reason.code not in _RISK_NOTES]
 
 
 def _level_text(risk: Risk, lang: Lang) -> str:
     texts = TEXTS[lang]
     if risk.level == "state":
-        return f"{texts['risk.line']}: {_state_names(risk, lang)}"
+        return f"{texts['risk.state_line']}: {_state_names(risk, lang)}"
     if risk.level == "unknown":
         return f"{texts['risk.line']}: {texts['risk.level.unknown']}"
     count = len(_signs(risk))
@@ -487,8 +487,11 @@ def _sign_text(reason: Reason, lang: Lang) -> str:
             return texts[key].format(year=year)
 
 
-def risk_section(report: Report, lang: Lang) -> Section:
-    """The level with what is behind it, how often it came true, and its limits."""
+def risk_section(report: Report, lang: Lang, explain: bool = True) -> Section:
+    """The level with what is behind it, how often it came true, and its limits.
+
+    `explain`: a state comes with the explanations of its flags, unless they stand right above the section.
+    """
     texts = TEXTS[lang]
     title = texts["section.risk"]
     if (risk := report.risk) is None:
@@ -496,12 +499,14 @@ def risk_section(report: Report, lang: Lang) -> Section:
     lines = [_level_text(risk, lang)]
     notes = [texts[f"risk.{r.code}"] for r in risk.reasons if r.code in _RISK_NOTES]
     if risk.level == "state":
-        # The line of the level names the states.
+        lines += [texts[f"flag.{reason.code}.explanation"] for reason in _signs(risk) if explain]
         notes.insert(0, texts["risk.state"])
     else:
         lines += [_sign_text(reason, lang) for reason in _signs(risk)]
         if risk.level != "unknown":
             notes += [texts[f"risk.frequency.{risk.level}"], texts["risk.limits"]]
+        if risk.year:
+            notes.insert(0, texts["risk.based_on"].format(year=risk.year))
     return Section(title, [Line(line) for line in lines], notes, [])
 
 
@@ -513,7 +518,7 @@ def sections(report: Report, lang: Lang) -> list[Section]:
     def without(title: str, result: SourceResult, text: str) -> Section:
         return Section(texts[title], [Line(text)], [], pages(result))
 
-    found = [risk_section(report, lang)]
+    found = [risk_section(report, lang, explain=False)]
     sheets = results["anaf_financials"]
     rows = balance(sheets, lang)
     if rows.years:

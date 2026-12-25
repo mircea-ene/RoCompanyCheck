@@ -1,3 +1,4 @@
+import html
 from datetime import UTC, date, datetime
 
 import pytest
@@ -31,6 +32,7 @@ BASE = {
 BEFORE = BASE | {"net_revenue": 1_000_000}
 NO_ASSETS = {"fixed_assets": 0, "current_assets": 0}
 DROP = {"net_revenue": 699_999}
+ONE_SIGN_FIGURES = {"total_debt": 100_000, "net_loss": 1}
 
 
 def sheets(newest=None, before=None, year=2025, **options) -> SourceResult:
@@ -214,8 +216,30 @@ def test_the_expected_year_moves_in_october():
 
 
 @pytest.mark.parametrize(
+    ("years", "level", "year"),
+    [
+        # 2025 is asked for and may be there, so without its answer nothing can be told.
+        ((2023, 2024), "unknown", 2025),
+        ((2024, 2025), "low", None),
+        ((2023, 2025), "unknown", 2025),
+    ],
+)
+def test_a_partial_answer_before_october(years, level, year):
+    balance = financials(dict.fromkeys(years, BASE), partial=True)
+
+    risk = risk_of(today=date(2026, 9, 15), balance=balance)
+
+    assert risk.level == level
+    if year:
+        assert [(r.code, r.year) for r in risk.reasons] == [("partial", year)]
+    else:
+        assert risk.year == 2025
+
+
+@pytest.mark.parametrize(
     "values",
     [
+        {"registered": SourceResult(source="registry", status="not_found", facts=[])},
         {"cases": failed("courts")},
         {"cases": courts(partial=True)},
         {"registered": failed("registry")},
@@ -225,6 +249,30 @@ def test_the_expected_year_moves_in_october():
 def test_a_state_that_could_not_be_checked_is_said_beside_the_level(values):
     risk = risk_of(**values)
     assert (risk.level, codes(risk)) == ("low", ["state_unchecked"])
+
+
+def test_no_court_cases_found_is_an_answer():
+    cases = SourceResult(source="courts", status="not_found", facts=[])
+    assert codes(risk_of(cases=cases)) == []
+
+
+@pytest.mark.parametrize(
+    ("values", "year"),
+    [
+        ({}, 2025),
+        ({"balance": sheets(year=2024)}, 2024),
+        ({"balance": sheets(ONE_SIGN_FIGURES)}, 2025),
+        ({"balance": financials({})}, None),
+        ({"tax": company(inactive=True)}, None),
+    ],
+)
+def test_the_year_that_the_level_is_based_on(values, year):
+    assert risk_of(**values).year == year
+    said = {"en": "Based on the balance sheet of {}", "ro": "Pe baza bilanțului din {}"}
+    for lang, text in said.items():
+        notes = risk_section(report(lang, **values), lang).notes
+        based = [note for note in notes if note.startswith(text.format(""))]
+        assert based == ([text.format(year)] if year else [])
 
 
 def test_a_source_that_is_missing_is_not_checked_either():
@@ -276,8 +324,8 @@ ONE_SIGN = {"total_debt": 100_000, "net_loss": 1}
         ),
         (
             {"tax": company(inactive=True), "registered": registry((1084, "x"))},
-            "🔴 Insolvency risk: Inactive at ANAF, Deregistered",
-            "🔴 Risc de insolvență: Inactivă la ANAF, Radiată",
+            "🔴 Company state: Inactive at ANAF, Deregistered",
+            "🔴 Starea companiei: Inactivă la ANAF, Radiată",
         ),
     ],
 )
@@ -302,16 +350,41 @@ def test_the_section_of_a_high_level():
         "Cash is below 3% of debt: 0 lei against 1,200,000 lei (2025)",
         "Debt of at least 1,000,000 lei: 1,200,000 lei (2025)",
     ]
-    assert section.notes == [TEXTS["en"]["risk.frequency.high"], TEXTS["en"]["risk.limits"]]
-    assert "about 6 in 100" in section.notes[0]
+    assert section.notes == [
+        "Based on the balance sheet of 2025",
+        TEXTS["en"]["risk.frequency.high"],
+        TEXTS["en"]["risk.limits"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("newest", "english", "romanian"),
+    [
+        (HIGH, "about 6 in 100", "aproximativ 6 din 100"),
+        (MEDIUM, "about 3 in 100", "aproximativ 3 din 100"),
+        ({}, "fewer than 1 in 100", "mai puțin de 1 din 100"),
+    ],
+)
+def test_each_level_has_its_frequency(newest, english, romanian):
+    for lang, said in (("en", english), ("ro", romanian)):
+        notes = risk_section(report(lang, balance=sheets(newest)), lang).notes
+        (frequency,) = [note for note in notes if "100" in note]
+        assert said in frequency and notes[-1] == TEXTS[lang]["risk.limits"]
 
 
 @pytest.mark.parametrize("lang", ["ro", "en"])
-def test_each_level_has_its_frequency(lang):
-    for newest, level in ((MEDIUM, "medium"), ({}, "low")):
-        notes = risk_section(report(lang, balance=sheets(newest)), lang).notes
-        assert notes == [TEXTS[lang][f"risk.frequency.{level}"], TEXTS[lang]["risk.limits"]]
-    assert "3" in TEXTS[lang]["risk.frequency.medium"] and "1" in TEXTS[lang]["risk.frequency.low"]
+def test_a_state_from_a_court_case_says_that_it_was_matched_by_name(lang):
+    built = report(lang, cases=courts(own_case("2025-05-05")))
+    title, explanation = (TEXTS[lang][f"flag.insolvency_case.{part}"] for part in ("title", "explanation"))
+    line = f"{'Company state' if lang == 'en' else 'Starea companiei'}: {title}"
+
+    section = risk_section(built, lang)
+    (message,) = messages.split(views.view(built, "risk", lang))
+
+    assert [entry.text for entry in section.lines] == [line, explanation]
+    assert views.view(built, "brief", lang)[2] == f"🔴 {line}"
+    assert message.count(html.escape(explanation, quote=False)) == 1
+    assert f"\n🔴 {line}\n• " in message
 
 
 @pytest.mark.parametrize(

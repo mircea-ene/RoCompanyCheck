@@ -318,6 +318,8 @@ class Risk(_Frozen):
     # Never shown.
     points: int
     reasons: list[Reason]
+    # The year of the balance sheet that the level is based on. None: the level is not from figures.
+    year: int | None = None
 
 
 class Report(_Frozen):
