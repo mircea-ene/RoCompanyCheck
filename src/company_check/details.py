@@ -481,7 +481,10 @@ def _level_text(risk: Risk, lang: Lang) -> str:
         return f"{texts['risk.line']}: {texts['risk.level.unknown']}"
     count = len(_signs(risk))
     key = "risk.signs.none" if not count else "risk.signs.one" if count == 1 else "risk.signs.many"
-    return f"{texts['risk.line']}: {texts[f'risk.level.{risk.level}']} · {texts[key].format(count=count)}"
+    line = f"{texts['risk.line']}: {texts[f'risk.level.{risk.level}']} · {texts[key].format(count=count)}"
+    # They alone make the level low, whatever the signs.
+    small = any(reason.code == "small_debt" for reason in risk.reasons)
+    return f"{line} · {texts['risk.small_debts']}" if small else line
 
 
 def risk_line(report: Report, lang: Lang, marked: bool = True) -> str | None:

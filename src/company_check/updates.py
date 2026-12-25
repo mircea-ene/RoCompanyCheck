@@ -45,6 +45,9 @@ class Dataset:
     update: Callable[[asyncpg.Pool, Deps], Awaitable[None]]
     # A server that sends a little now and then never reaches a timeout, and would hold up the other datasets for ever.
     limit: timedelta = timedelta(hours=1)
+    # Whether the stored data is of an earlier version, and the look that notes that it was seen to.
+    outdated: Callable[[asyncpg.Pool], Awaitable[bool]] | None = None
+    upgrade_look_id: int | None = None
 
 
 async def _update_registry(pool: asyncpg.Pool, deps: Deps) -> None:
@@ -83,8 +86,15 @@ REGISTRY = Dataset(db.REGISTRY_LOOK, "registry", _update_registry, limit=timedel
 CONTRACTS = Dataset(db.CONTRACTS_LOOK, "public contracts", _update_contracts)
 FUNDS = Dataset(db.FUNDS_LOOK, "EU-funded projects", _update_funds)
 SANCTIONS = Dataset(db.SANCTIONS_LOOK, "EU sanctions list", _update_sanctions)
-# Its files have about 1 GB.
-BALANCES = Dataset(db.BALANCES_LOOK, "balance sheets", _update_balances, limit=timedelta(hours=2))
+# Its files have about 1.2 GB.
+BALANCES = Dataset(
+    db.BALANCES_LOOK,
+    "balance sheets",
+    _update_balances,
+    limit=timedelta(hours=2),
+    outdated=balances.lacks_kept,
+    upgrade_look_id=db.BALANCES_UPGRADE_LOOK,
+)
 # The projects come after the registry, whose names they need.
 DATASETS = (REGISTRY, CONTRACTS, FUNDS, SANCTIONS, BALANCES)
 
@@ -105,12 +115,15 @@ def _is_connection_failure(error: Exception) -> bool:
     )
 
 
-async def look_if_due(deps: Deps, dataset: Dataset) -> None:
-    """Look for new files of a dataset, and import them, if it is time to."""
+async def look_if_due(deps: Deps, dataset: Dataset, at_once: bool = False) -> None:
+    """Look for new files of a dataset, and import them, if it is time to, or `at_once`."""
     now, last = deps.now(), await db.fetch_look(deps.pool, dataset.look_id)
-    if last and now < last["next_at"]:
+    if last and now < last["next_at"] and not at_once:
         return
-    same_day = last and last["looked_at"].astimezone(BUCHAREST).date() == now.astimezone(BUCHAREST).date()
+    # A look made at once starts anew: the one before it did not fail.
+    same_day = (
+        last and not at_once and last["looked_at"].astimezone(BUCHAREST).date() == now.astimezone(BUCHAREST).date()
+    )
     attempt = last["attempt"] + 1 if same_day else 1
 
     def next_attempt() -> datetime:
@@ -149,13 +162,32 @@ async def _looked_lately(deps: Deps, dataset: Dataset) -> bool:
     return last is not None and deps.now() - last["looked_at"] <= _DAY
 
 
+async def _just_upgraded(deps: Deps, dataset: Dataset) -> bool:
+    """Whether the stored data is of an earlier version and this is not yet noted. Then it is noted.
+
+    Only once, so that a look that fails or finds nothing is not made again at every start.
+    """
+    if dataset.outdated is None or await db.fetch_look(deps.pool, dataset.upgrade_look_id):
+        return False
+    if not await dataset.outdated(deps.pool):
+        return False
+    now = deps.now()
+    await db.save_look(deps.pool, now, 1, now, dataset.upgrade_look_id)
+    return True
+
+
 async def update_forever(deps: Deps) -> None:
-    """Keep the imported data new. After a start the first look waits, unless the last one is more than a day old."""
+    """Keep the imported data new.
+
+    After a start the first look waits, unless the last one is more than a day old or the data is of an earlier version.
+    """
     starting = True
     while True:
         for dataset in DATASETS:
             try:
-                if not starting or not await _looked_lately(deps, dataset):
+                if starting and await _just_upgraded(deps, dataset):
+                    await look_if_due(deps, dataset, at_once=True)
+                elif not starting or not await _looked_lately(deps, dataset):
                     await look_if_due(deps, dataset)
             except Exception as error:
                 logger.error("the %s update could not be planned: %s", dataset.name, kind_of(error))

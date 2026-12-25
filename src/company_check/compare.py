@@ -16,9 +16,13 @@ from company_check.texts import TEXTS, Lang, signed_amount
 
 # The most companies in one comparison.
 MOST = 3
-_SEPARATORS = re.compile(r"([\s,;]+)")
-# Between two CUIs, these say that they are two. A space can also be inside one.
-_PARTING = re.compile(r"[,;\n\r]")
+_SEPARATORS = re.compile(r"((?:[\s,;/]|(?<![^\W\d_])(?:și|şi|si|and)(?![^\W\d_]))+)", re.IGNORECASE)
+# Between two CUIs, these say that they are two, and so does a word. A space can also be inside one.
+_PARTING = re.compile(r"[,;/\n\r]|[^\W\d_]")
+# Numbers parted by punctuation can be one CUI only if they are groups of thousands.
+_THOUSANDS = 3
+# A number of this many digits is not a piece of one CUI written with spaces.
+_WHOLE = 6
 # A CUI written with spaces inside is not read from more digits than this, if each piece is a CUI by itself.
 _JOINED_DIGITS = 8
 # The most of the registry's words in a cell.
@@ -54,13 +58,25 @@ def _cui(text: str) -> int | None:
         return None
 
 
+def _tokens(text: str) -> list[str] | None:
+    """The pieces of the text, with what separates them in between.
+
+    None: it starts or ends with a word such as "and".
+    """
+    tokens = _SEPARATORS.split(text)
+    for end, separator in ((0, 1), (-1, -2)):
+        if len(tokens) > 1 and not tokens[end] and any(char.isalpha() for char in tokens[separator]):
+            return None
+    return tokens
+
+
 def _pieces(text: str) -> tuple[list[int], bool] | None:
     """The CUIs that the text consists of, and whether a comma, semicolon or new line parts any two of them.
 
     None: it has something else too, or nothing.
     """
     found, label, parting, parted = [], "", False, False
-    for number, token in enumerate(_SEPARATORS.split(text)):
+    for number, token in enumerate(_tokens(text) or []):
         if number % 2:
             parting = parting or bool(_PARTING.search(token))
             continue
@@ -115,6 +131,37 @@ def mistyped_in(text: str) -> str | None:
                 return "".join(filter(str.isdigit, token))
         label = ""
     return None
+
+
+def mistyped_among(text: str) -> str | None:
+    """The digits of the first wrong number of a text that consists of several CUIs, some with a wrong check digit.
+
+    None: it is not such a text, or it can be one CUI written in groups.
+    """
+    label, parting, parted, numbers, wrong = "", False, False, [], None
+    for number, token in enumerate(_tokens(text) or []):
+        if number % 2:
+            parting = parting or bool(_PARTING.search(token))
+            continue
+        digits = "".join(filter(str.isdigit, token))
+        if not digits:
+            label += token
+            continue
+        try:
+            parse_cui(label + token)
+        except InvalidCui as error:
+            if error.reason != "check_digit":
+                return None
+            wrong = wrong or digits
+        parted = parted or bool(numbers and parting)
+        numbers.append(digits)
+        label, parting = "", False
+    if wrong is None or len(numbers) < 2 or any(char.isalnum() for char in label):
+        return None
+    # A CUI has at most 10 digits, and nobody writes one as a long piece and another.
+    longest = max(map(len, numbers))
+    apart = sum(map(len, numbers)) > 10 or longest >= _WHOLE or (parted and longest > _THOUSANDS)
+    return wrong if apart else None
 
 
 def _newest(sheets: SourceResult) -> tuple[int | None, dict[str, int]]:

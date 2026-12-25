@@ -69,9 +69,10 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "before deciding.",
         # Stored reports have these words, and `presentation.summary_texts` finds them there. If they change, it must
         # know the old ones too.
-        "summary.no_flags": "None of the automatic checks raised a flag.",
-        "summary.no_flags.gaps": "The checks that could be made raised no flag, but not everything could be checked.",
-        "summary.other_statuses": "The trade registry also lists the following, which did not raise a flag: "
+        "summary.no_flags": "None of the automatic checks raised a warning flag.",
+        "summary.no_flags.gaps": "The checks that could be made raised no warning flag, but not everything could be "
+        "checked.",
+        "summary.other_statuses": "The trade registry also lists the following, which did not raise a warning flag: "
         "{statuses}.",
         "summary.moved": "The trade registry lists both “{operating}” and “{deregistered}”. "
         "The data does not show why.",
@@ -111,7 +112,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "employee": "employee",
         "employees": "employees",
         "report.summary": "Summary",
-        "report.flags": "Flags",
+        "report.flags": "Warning flags",
         "report.pending.courts": "Court cases are still being checked",
         "report.no_flags": "none",
         "report.no_flags.gaps": "none in what could be checked",
@@ -346,9 +347,10 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "risk.level.medium": "medium",
         "risk.level.low": "low",
         "risk.level.unknown": "cannot be worked out",
-        "risk.signs.none": "no signs",
-        "risk.signs.one": "1 sign",
-        "risk.signs.many": "{count} signs",
+        "risk.signs.none": "no risk signs",
+        "risk.signs.one": "1 risk sign",
+        "risk.signs.many": "{count} risk signs",
+        "risk.small_debts": "small debts",
         "risk.reason.no_balance_sheet": "No balance sheet for {year}; the newest one is of {newest}",
         "risk.reason.revenue_drop": "Revenue down by more than 30%: {before} ({previous}), then {after} ({year}), "
         "{change}",
@@ -484,6 +486,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "bot.compare_usage": "Write two or three CUIs after the command, for example: /compare 14399840 1590082",
         "bot.compare_check_digit": "CUI {cui} is mistyped. Its check digit is wrong.",
         "bot.compare_many": "At most three companies can be compared. Send two or three CUIs.",
+        "bot.compare_still": "I am still waiting for the other company.",
         "bot.compare_ask": "⚖️ <b>Compare</b> CUI {cui}\n"
         "Send the CUI or the name of the other company, within 10 minutes.",
         "bot.comparing": "🔎 <b>Checking</b> company {number} of {count}: CUI {cui}…\n"
@@ -541,8 +544,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "watch.as_of": "As of {date}",
         "watch.notice": "About a company you watch",
         "change.company_gone": "ANAF no longer knows a company with this CUI.",
-        "change.flag_raised": "New flag: {title}",
-        "change.flag_cleared": "Flag no longer raised: {title}",
+        "change.flag_raised": "New warning flag: {title}",
+        "change.flag_cleared": "Warning flag no longer raised: {title}",
         "change.status_added": "New trade registry status: {status}",
         "change.status_removed": "Trade registry status no longer listed: {status}",
         "change.vat.yes": "The company is now registered for VAT.",
@@ -644,10 +647,11 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "înainte de a decide.",
         # Stored reports have these words, and `presentation.summary_texts` finds them there. If they change, it must
         # know the old ones too.
-        "summary.no_flags": "Niciuna dintre verificările automate nu a ridicat un semnal.",
-        "summary.no_flags.gaps": "Verificările care s-au putut face nu au ridicat niciun semnal, dar nu totul a putut "
-        "fi verificat.",
-        "summary.other_statuses": "Registrul comerțului mai menționează următoarele, care nu au ridicat un semnal: "
+        "summary.no_flags": "Niciuna dintre verificările automate nu a ridicat un semnal de avertizare.",
+        "summary.no_flags.gaps": "Verificările care s-au putut face nu au ridicat niciun semnal de avertizare, dar "
+        "nu totul a putut fi verificat.",
+        "summary.other_statuses": "Registrul comerțului mai menționează următoarele, care nu au ridicat un semnal de "
+        "avertizare: "
         "{statuses}.",
         "summary.moved": "Registrul comerțului menționează atât „{operating}”, cât și „{deregistered}”. "
         "Datele nu arată motivul.",
@@ -687,7 +691,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "employee": "salariat",
         "employees": "salariați",
         "report.summary": "Rezumat",
-        "report.flags": "Semnale",
+        "report.flags": "Semnale de avertizare",
         "report.pending.courts": "Dosarele din instanță sunt încă în curs de verificare",
         "report.no_flags": "niciunul",
         "report.no_flags.gaps": "niciunul în ce s-a putut verifica",
@@ -927,9 +931,10 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "risk.level.medium": "mediu",
         "risk.level.low": "mic",
         "risk.level.unknown": "nu se poate calcula",
-        "risk.signs.none": "niciun semn",
-        "risk.signs.one": "1 semn",
-        "risk.signs.many": "{count} semne",
+        "risk.signs.none": "niciun semn de risc",
+        "risk.signs.one": "1 semn de risc",
+        "risk.signs.many": "{count} semne de risc",
+        "risk.small_debts": "datorii mici",
         "risk.reason.no_balance_sheet": "Lipsește bilanțul din {year}; cel mai nou este din {newest}",
         "risk.reason.revenue_drop": "Cifra de afaceri a scăzut cu peste 30%: {before} ({previous}), apoi {after} "
         "({year}), {change}",
@@ -1075,6 +1080,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "bot.compare_usage": "Scrieți două sau trei CUI-uri după comandă, de exemplu: /compare 14399840 1590082",
         "bot.compare_check_digit": "CUI-ul {cui} este greșit. Cifra de control nu se potrivește.",
         "bot.compare_many": "Se pot compara cel mult trei companii. Trimiteți două sau trei CUI-uri.",
+        "bot.compare_still": "Încă aștept cealaltă companie.",
         "bot.compare_ask": "⚖️ <b>Comparați</b> CUI {cui}\nTrimiteți CUI-ul sau numele celeilalte companii, "
         "în cel mult 10 minute.",
         "bot.comparing": "🔎 <b>Verific</b> compania {number} din {count}: CUI {cui}…\n"
@@ -1134,8 +1140,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "watch.as_of": "La data de {date}",
         "watch.notice": "Despre o companie urmărită",
         "change.company_gone": "ANAF nu mai cunoaște nicio companie cu acest CUI.",
-        "change.flag_raised": "Semnal nou: {title}",
-        "change.flag_cleared": "Semnal care nu mai apare: {title}",
+        "change.flag_raised": "Semnal de avertizare nou: {title}",
+        "change.flag_cleared": "Semnal de avertizare care nu mai apare: {title}",
         "change.status_added": "Stare nouă la registrul comerțului: {status}",
         "change.status_removed": "Stare care nu mai apare la registrul comerțului: {status}",
         "change.vat.yes": "Compania este acum înregistrată în scopuri de TVA.",

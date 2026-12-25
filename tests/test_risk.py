@@ -2,6 +2,7 @@ import html
 from datetime import UTC, date, datetime
 
 import pytest
+import test_compare
 from facts import (
     TODAY,
     company,
@@ -12,9 +13,9 @@ from facts import (
 )
 from fakes import CUI
 
-from company_check import messages, views
+from company_check import cli, compare, messages, views
 from company_check.details import risk_line, risk_section
-from company_check.models import Company, Older, Report, SourceResult
+from company_check.models import Company, Older, Reason, Report, Risk, SourceResult
 from company_check.risk import assess
 from company_check.rules import evaluate
 from company_check.texts import TEXTS
@@ -307,16 +308,20 @@ ONE_SIGN = {"total_debt": 100_000, "net_loss": 1}
     [
         (
             {"balance": sheets(HIGH)},
-            "🔴 Insolvency risk: high · 5 signs",
-            "🔴 Risc de insolvență: mare · 5 semne",
+            "🔴 Insolvency risk: high · 5 risk signs",
+            "🔴 Risc de insolvență: mare · 5 semne de risc",
         ),
         (
             {"balance": sheets(MEDIUM)},
-            "🟠 Insolvency risk: medium · 2 signs",
-            "🟠 Risc de insolvență: mediu · 2 semne",
+            "🟠 Insolvency risk: medium · 2 risk signs",
+            "🟠 Risc de insolvență: mediu · 2 semne de risc",
         ),
-        ({"balance": sheets(ONE_SIGN)}, "⚪ Insolvency risk: low · 1 sign", "⚪ Risc de insolvență: mic · 1 semn"),
-        ({}, "⚪ Insolvency risk: low · no signs", "⚪ Risc de insolvență: mic · niciun semn"),
+        (
+            {"balance": sheets(ONE_SIGN)},
+            "⚪ Insolvency risk: low · 1 risk sign · small debts",
+            "⚪ Risc de insolvență: mic · 1 semn de risc · datorii mici",
+        ),
+        ({}, "⚪ Insolvency risk: low · no risk signs", "⚪ Risc de insolvență: mic · niciun semn de risc"),
         (
             {"balance": financials({})},
             "⚪ Insolvency risk: cannot be worked out",
@@ -338,12 +343,53 @@ def test_the_line_of_each_level(values, english, romanian):
         assert lines[2] == expected and lines[3] == ""
 
 
+WORDS = {
+    "en": ("Warning flags: none", "Warning flags", "none"),
+    "ro": ("Semnale de avertizare: niciunul", "Semnale de avertizare", "niciunul"),
+}
+
+
+@pytest.mark.parametrize("lang", ["en", "ro"])
+def test_a_medium_level_without_flags_in_the_chat_the_command_line_and_a_comparison(lang):
+    built = test_compare.report(anaf_financials=sheets(MEDIUM))
+    line, heading, none = WORDS[lang]
+    assert built.risk.level == "medium" and built.flags == []
+
+    assert f"ℹ️ {line}" in views.view(built, "brief", lang)
+    assert f"\n{heading}\n- {none}\n" in cli._report_text(built, lang, False)
+    row = next(row for row in compare.table([(CUI, built)], lang).rows if row.label == heading)
+    assert row.cells == [[none]]
+
+
+@pytest.mark.parametrize(
+    ("values", "mark"),
+    [({}, "✅"), ({"cash": 0}, "ℹ️"), ({"total_debt": 100_000, "cash": 0}, "ℹ️"), (MEDIUM, "ℹ️")],
+)
+def test_the_tick_beside_no_flags_is_only_for_a_low_level_without_signs(values, mark):
+    built = report(balance=sheets(values))
+    assert built.flags == []
+
+    assert f"{mark} Warning flags: none" in views.view(built, "brief", "en")
+
+
+def test_no_tick_beside_a_level_that_cannot_be_worked_out():
+    built = report().model_copy(update={"risk": Risk(level="unknown", points=0, reasons=[Reason(code="new")])})
+
+    assert "ℹ️ Warning flags: none" in views.view(built, "brief", "en")
+
+
+def test_a_report_without_a_level_keeps_the_tick():
+    built = report().model_copy(update={"risk": None})
+
+    assert "✅ Warning flags: none" in views.view(built, "brief", "en")
+
+
 def test_the_section_of_a_high_level():
     section = risk_section(report(balance=sheets(HIGH)), "en")
 
     assert section.title == "Risk"
     assert [line.text for line in section.lines] == [
-        "Insolvency risk: high · 5 signs",
+        "Insolvency risk: high · 5 risk signs",
         "Revenue down by more than 30%: 1,000,000 lei (2024), then 699,999 lei (2025), \u221230.1%",
         "Net loss: 370,000 lei (2025)",
         "Debt is 120% of assets: 1,200,000 lei of 1,000,000 lei (2025)",

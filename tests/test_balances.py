@@ -1,8 +1,9 @@
 """The yearly files of balance sheets: which count, how their columns are read and when they are refused."""
 
 import asyncio
+import json
 import logging
-from datetime import date
+from datetime import UTC, date, datetime
 
 import httpx
 import pytest
@@ -1025,3 +1026,87 @@ async def test_imported_years_are_checked_when_anaf_has_none_for_all_the_others(
     older = await balances.fetch_older(pool, None, 11, 2023)
 
     assert (older.facts, older.missing) == ([], [])
+
+
+async def saved(pool, cui: int, status: str | None) -> None:
+    comparison = status and {"status": status}
+    report = json.dumps({"comparison": comparison, "results": []})
+    await db.save_report(pool, cui, "en", report, datetime(2026, 12, 1, tzinfo=UTC))
+
+
+async def kept(pool) -> list[int]:
+    return [row["cui"] for row in await pool.fetch("SELECT cui FROM report_cache ORDER BY cui")]
+
+
+async def test_an_import_forgets_the_reports_that_found_nothing_imported(pool, portal):
+    for cui, status in enumerate(("not_imported", "ok", "not_listed", "failed", None), 11):
+        await saved(pool, cui, status)
+    baseline = json.dumps({"comparison": {"status": "not_imported"}})
+    await db.save_watch(pool, 1, 11, "en", baseline, datetime(2026, 12, 1, tzinfo=UTC))
+    portal.add(2025, "WEB_UU_AN2025.txt", table((11, 100)))
+
+    await run(pool, portal)
+
+    assert await kept(pool) == [12, 13, 14, 15]
+    assert await pool.fetchval("SELECT count(*) FROM watch") == 1
+
+
+async def test_a_failed_import_forgets_no_report(pool, portal):
+    await saved(pool, 11, "not_imported")
+    portal.add(2025, "WEB_UU_AN2025.txt", b"")
+
+    with pytest.raises(ImportFailedError):
+        await run(pool, portal)
+
+    assert await kept(pool) == [11]
+
+
+@pytest.mark.parametrize("listed", [True, False])
+async def test_missing_names_are_fetched_without_loading_the_balance_sheets_again(pool, portal, listed):
+    portal.names = None
+    portal.add(2025, "WEB_UU_AN2025.txt", table((11, 100)))
+    await run(pool, portal)
+    assert await names(pool) == {}
+    portal.downloaded.clear()
+    if listed:
+        portal.names = activity_names(("6201", "Activități de test", "2"))
+
+    assert await run(pool, portal) == 2025
+
+    assert await names(pool) == ({6201: "Activități de test"} if listed else {})
+    assert [file for file in portal.downloaded if file.endswith(".txt")] == []
+
+
+async def test_names_that_are_there_are_not_fetched_again(pool, portal):
+    portal.add(2025, "WEB_UU_AN2025.txt", table((11, 100)))
+    await run(pool, portal)
+    portal.names = activity_names(("6201", "Alt nume", "2"))
+
+    await run(pool, portal)
+
+    assert await names(pool) == {6201: "Activități de test"}
+
+
+async def test_a_refused_list_of_names_says_how_to_take_it(pool, portal, caplog):
+    rows = [(f"{code}", "Nume", "2") for code in range(1000, 1010)]
+    portal.names = activity_names(*rows)
+    portal.add(2025, "WEB_UU_AN2025.txt", table((11, 100)))
+    await run(pool, portal)
+    portal.names = activity_names(*rows[:2])
+    change(portal, 2025, table((11, 200)), title=TITLES[2025])
+
+    await run(pool, portal)
+
+    (warning,) = [r.getMessage() for r in caplog.records if "names of the activities is too small" in r.getMessage()]
+    assert "--force" in warning
+
+
+async def test_what_an_import_before_this_version_lacks(pool, portal):
+    assert not await balances.lacks_kept(pool)
+    portal.add(2025, "WEB_UU_AN2025.txt", table((11, 100)))
+    await run(pool, portal)
+    assert not await balances.lacks_kept(pool)
+
+    await pool.execute("UPDATE balance_import SET resources = ARRAY['2025 3 x 2024-01-01T00:00:00']")
+
+    assert await balances.lacks_kept(pool)

@@ -134,15 +134,47 @@ def _lacks_flag_source(report: Report) -> bool:
     return any(report.result(source) is None for source in FLAG_SOURCES)
 
 
+# What stored reports say that no check raised a flag, and the text of now that says it.
+_EARLIER_NO_FLAGS = {
+    "None of the automatic checks raised a flag.": ("en", "summary.no_flags"),
+    "The checks that could be made raised no flag, but not everything could be checked.": (
+        "en",
+        "summary.no_flags.gaps",
+    ),
+    "Niciuna dintre verificările automate nu a ridicat un semnal.": ("ro", "summary.no_flags"),
+    "Verificările care s-au putut face nu au ridicat niciun semnal, dar nu totul a putut fi verificat.": (
+        "ro",
+        "summary.no_flags.gaps",
+    ),
+}
+
+
+# The same for the words before the statuses that the registry also lists.
+_EARLIER_STATUSES = {
+    "which did not raise a flag: ": "which did not raise a warning flag: ",
+    "care nu au ridicat un semnal: ": "care nu au ridicat un semnal de avertizare: ",
+}
+
+
+def _reworded(text: str) -> str:
+    if now := _EARLIER_NO_FLAGS.get(text):
+        lang, key = now
+        return TEXTS[lang][key]
+    for old, new in _EARLIER_STATUSES.items():
+        text = text.replace(old, new, 1)
+    return text
+
+
 def summary_texts(report: Report) -> list[str]:
     """The sentences of the summary, as they are shown.
 
     That no check raised a flag was written when the report had every source of its time. Now it would claim too much.
     """
+    said = [_reworded(sentence.text) for sentence in report.sentences]
     replaced = {}
     if _lacks_flag_source(report):
         replaced = {texts["summary.no_flags"]: texts["summary.no_flags.gaps"] for texts in TEXTS.values()}
-    return [replaced.get(sentence.text, sentence.text) for sentence in report.sentences]
+    return [replaced.get(text, text) for text in said]
 
 
 def no_flags(report: Report, lang: Lang) -> str:

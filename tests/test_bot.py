@@ -155,6 +155,11 @@ def said(key: str, lang="en", icon="⚠️") -> str:
     return messages.notice(TEXTS[lang][key], icon)
 
 
+def still(text: str, lang="en") -> str:
+    """A reply that names no company, while the other one is waited for."""
+    return f"{text}\n\n{TEXTS[lang]['bot.compare_still']}"
+
+
 def stamped(chat, action) -> str:
     """The data of the button under the last brief."""
     return next(data for data in reversed(chat.buttons()) if data.startswith(f"{action}:"))
@@ -2068,7 +2073,9 @@ async def test_too_many_as_the_answer(chat, sources):
 
     await chat.say("19 27 35")
 
-    assert chat.texts() == [said("bot.compare_many", icon="ℹ️")] and not sources.calls
+    assert chat.texts() == [still(said("bot.compare_many", icon="ℹ️"))] and not sources.calls
+    await chat.say("19")
+    assert chat.buttons() == compared(CUI, 19)
 
 
 @pytest.mark.parametrize(
@@ -2159,22 +2166,120 @@ async def test_a_choice_after_the_wait_has_ended_is_an_ordinary_one(chat, source
 
 
 @pytest.mark.parametrize(("name", "key"), [("zz", "find.length"), ("zarvon", "find.not_imported")])
-async def test_a_name_that_cannot_be_searched_ends_the_wait(chat, sources, name, key):
+async def test_a_name_that_cannot_be_searched_keeps_the_wait(chat, sources, name, key):
     await press(chat)
 
     await chat.say(name)
 
-    assert len(chat.texts()) == 1
+    (text,) = chat.texts()
+    assert text.endswith(f"\n\n{TEXTS['en']['bot.compare_still']}")
     await chat.say("19")
-    assert "<table" not in str(chat.texts())
+    assert chat.buttons() == compared(CUI, 19)
 
 
-async def test_a_mistyped_cui_as_the_answer(chat, sources):
+@pytest.mark.parametrize("language", ["en", "ro"])
+@pytest.mark.parametrize(
+    ("answer", "key"), [("14399841", "cui.check_digit"), ("19 14399841", "bot.compare_check_digit")]
+)
+async def test_a_mistyped_cui_as_the_answer(chat, sources, language, answer, key):
+    await press(chat, language=language)
+
+    await chat.say(answer, language=language)
+
+    text = messages.notice(TEXTS[language][key].format(cui="<code>14399841</code>"))
+    assert chat.texts() == [still(text, language)] and not sources.calls
+    await chat.say("19", language=language)
+    assert chat.buttons() == [f"report:{CUI}:{language}", f"report:19:{language}"]
+
+
+async def test_a_name_that_no_company_has_keeps_the_wait(chat, sources):
+    await add_company(chat, 19, "ZARVON SRL")
     await press(chat)
 
+    await chat.say("qqqqqq")
+
+    assert chat.texts()[0].endswith(TEXTS["en"]["bot.compare_still"])
+    await chat.say("19")
+    assert chat.buttons() == compared(CUI, 19)
+
+
+async def test_the_kept_wait_ends_ten_minutes_after_the_button(chat, sources, clock):
+    await press(chat)
+    clock.now += timedelta(minutes=9)
+    await chat.say("14399841")
+    clock.now += timedelta(minutes=1, seconds=1)
+
+    await chat.say("19")
+
+    assert checks(sources) == [19] and "<table" not in str(chat.texts())
+
+
+@pytest.mark.parametrize("end", ["/start", "/nothing", "lang:0:en"])
+async def test_a_command_or_a_button_ends_the_kept_wait(chat, sources, end):
+    await press(chat)
     await chat.say("14399841")
 
-    assert chat.texts() == [said("cui.check_digit")] and not sources.calls
+    await (chat.say(end) if end.startswith("/") else chat.tap(end))
+    await chat.say("19")
+
+    assert checks(sources) == [19] and "<table" not in str(chat.texts())
+
+
+@pytest.mark.parametrize("language", ["en", "ro"])
+@pytest.mark.parametrize("text", ["14399840 1590083", "14399840 și 1590083"])
+async def test_the_mistyped_one_of_several_cuis_is_named(chat, sources, language, text):
+    await chat.say(text, language=language)
+
+    said_ = TEXTS[language]["bot.compare_check_digit"].format(cui="<code>1590083</code>")
+    assert chat.texts() == [messages.notice(said_)] and not sources.calls
+
+
+@pytest.mark.parametrize("text", ["14399840/19", "14399840 and 19", "14399840 și 19"])
+async def test_words_between_cuis_compare_them(chat, sources, text):
+    await chat.say(text)
+
+    assert chat.buttons() == compared(CUI, 19)
+
+
+async def picked_to_compare(chat) -> list[str]:
+    """The compare button, a name as the answer, and a choice from its list, which the comparison replaces."""
+    await add_company(chat, 19, "ZARVON SRL")
+    await add_company(chat, 27, "ZARVON TRANS SRL")
+    await press(chat)
+    await chat.say("zarvon")
+    (reply,) = chat.session.of(SendMessage)
+    await chat.tap("pick:27:en", keyboard=reply.reply_markup, message_id=1)
+    return ["pick:19:en", "pick:27:en"]
+
+
+async def test_a_comparison_that_fails_brings_the_list_back(chat, sources, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("secret")
+
+    monkeypatch.setattr(app.compare, "table", fail)
+
+    listed = await picked_to_compare(chat)
+
+    last = chat.session.requests[-1]
+    assert isinstance(last, EditMessageText) and last.message_id == 1 and last.text == said("bot.failed")
+    assert [b.callback_data for row in last.reply_markup.inline_keyboard for b in row] == listed
+    await chat.tap("pick:19:en", keyboard=last.reply_markup, message_id=1)
+    assert "list:19:en" in chat.buttons()
+
+
+async def test_stopping_the_bot_during_a_comparison_brings_the_list_back(chat, sources):
+    release = asyncio.Event()
+    sources.behaviour["courts"] = release.wait
+    comparing = asyncio.create_task(picked_to_compare(chat))
+    await until(lambda: "courts" in sources.called())
+
+    comparing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await comparing
+
+    last = chat.session.requests[-1]
+    assert last.text == said("bot.interrupted")
+    assert [b.callback_data for row in last.reply_markup.inline_keyboard for b in row] == ["pick:19:en", "pick:27:en"]
 
 
 async def test_a_button_pressed_while_the_name_is_searched_ends_the_wait(chat, sources, monkeypatch):

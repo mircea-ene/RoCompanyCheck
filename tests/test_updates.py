@@ -22,6 +22,7 @@ from company_check import bot as app
 from company_check import db, updates
 from company_check.presentation import BUCHAREST
 from company_check.sources import balances, funds, onrc, sanctions, seap
+from company_check.sources.common import ImportFailedError
 
 NEW, OLDER = date(2026, 12, 3), date(2026, 11, 5)
 
@@ -274,6 +275,47 @@ async def test_after_a_start_the_first_look_waits_unless_the_last_is_a_day_old(b
 
     assert slept[0][0] >= 60
     assert [before for _, before in slept] == [looks, 1]
+
+
+async def upgraded(deps, monkeypatch, outcome: Exception | None = None) -> list:
+    """An installation whose balance sheets were imported before this version. Return the list of its imports."""
+    monkeypatch.setattr(updates, "DATASETS", (updates.BALANCES,))
+    await deps.pool.execute("INSERT INTO balance_import VALUES ('{2025}', '{\"2025 3 x 2024-01-01\"}', now())")
+    last, next_at = deps.now() - timedelta(hours=1), deps.now() + timedelta(hours=20)
+    await db.save_look(deps.pool, last, 1, next_at, db.BALANCES_LOOK)
+    looked = []
+
+    async def import_latest(pool, client):
+        looked.append(True)
+        if outcome:
+            raise outcome
+
+    monkeypatch.setattr(balances, "import_latest", import_latest)
+    return looked
+
+
+@pytest.mark.parametrize("outcome", [None, ImportFailedError("no"), httpx.ConnectError("no")])
+async def test_an_upgrade_looks_for_the_balance_sheets_at_once_and_only_once(bot, clock, monkeypatch, outcome):
+    looked = await upgraded(bot, monkeypatch, outcome)
+
+    await pauses(monkeypatch, bot, 1, [])
+    assert looked == [True]
+
+    # Another start soon after: the import left the old files, as it failed or found nothing.
+    clock.now += timedelta(minutes=10)
+    await pauses(monkeypatch, bot, 2, [])
+
+    assert looked == [True]
+
+
+async def test_an_upgrade_keeps_the_later_looks_as_planned(bot, clock, monkeypatch):
+    looked = await upgraded(bot, monkeypatch, httpx.ConnectError("no"))
+    await pauses(monkeypatch, bot, 1, [])
+
+    clock.now += timedelta(minutes=31)
+    await pauses(monkeypatch, bot, 2, [])
+
+    assert looked == [True, True]
 
 
 async def test_a_database_that_is_away_does_not_end_the_updates(bot, clock, monkeypatch, caplog):

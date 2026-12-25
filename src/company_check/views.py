@@ -303,7 +303,9 @@ def _brief(report: Report, results: dict[str, SourceResult], lang: Lang) -> list
     pending = [f"⏳ {texts[f'report.pending.{source}']}" for source in report.pending]
     # While a source is still being checked, there is no saying that there are no flags.
     if not flags and not pending:
-        mark, none = ("⚠️", "report.no_flags.gaps") if gaps else ("✅", "report.no_flags")
+        # A tick would read as all clear beside a level that is not low, or one with signs.
+        clear = report.risk is None or (report.risk.level == "low" and not report.risk.points)
+        mark, none = ("⚠️", "report.no_flags.gaps") if gaps else ("✅" if clear else "ℹ️", "report.no_flags")
         flags = [f"{mark} {texts['report.flags']}: {texts[none]}"]
     level = risk_line(report, lang)
     blocks = [

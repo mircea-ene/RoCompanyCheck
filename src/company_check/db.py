@@ -16,6 +16,8 @@ BALANCES_LOCK = 7_301_006
 # Which look for new files is whose. They are stored, so they must never change.
 REGISTRY_LOOK, CONTRACTS_LOOK, FUNDS_LOOK, SANCTIONS_LOOK = 1, 2, 3, 4
 BALANCES_LOOK = 5
+# The one look that is made at once because the stored balance sheets are of an earlier version.
+BALANCES_UPGRADE_LOOK = 6
 
 # What finds companies by name. An import builds them on a new table, which then takes the place of the old one.
 NAME_INDEXES = {
@@ -243,6 +245,15 @@ async def forget_failed(connection: asyncpg.Connection, source: str) -> None:
     little time as possible: a report saved from here to the commit says so until it is no longer fresh.
     """
     lacking = {"results": [{"source": source, "status": "failed"}]}
+    await connection.execute("DELETE FROM report_cache WHERE report @> $1::jsonb", json.dumps(lacking))
+
+
+async def forget_not_compared(connection: asyncpg.Connection) -> None:
+    """Drop the stored reports that found no industry data imported, at the end of an import of the balance sheets.
+
+    As with `forget_failed`, this must come last in the import.
+    """
+    lacking = {"comparison": {"status": "not_imported"}}
     await connection.execute("DELETE FROM report_cache WHERE report @> $1::jsonb", json.dumps(lacking))
 
 

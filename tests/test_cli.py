@@ -428,11 +428,11 @@ def test_check_in_romanian_and_forced(check, capsys):
 def test_check_without_flags_says_so(check, capsys):
     check["outcome"] = REPORT.model_copy(update={"flags": [], "results": healthy()})
     cli.main(["check", "14399840"])
-    assert "Flags\n- none\n" in capsys.readouterr().out
+    assert "Warning flags\n- none\n" in capsys.readouterr().out
 
     check["outcome"] = REPORT.model_copy(update={"flags": []})
     cli.main(["check", "14399840"])
-    assert f"Flags\n- {cli.TEXTS['en']['report.no_flags.gaps']}\n" in capsys.readouterr().out
+    assert f"Warning flags\n- {cli.TEXTS['en']['report.no_flags.gaps']}\n" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("reason", ["not_found", "not_legal_entity", "unavailable", "daily_limit"])
@@ -610,7 +610,8 @@ def test_bot_runs_until_stopped(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("lang", "line"), [("en", "🟠 Insolvency risk: medium · 1 sign"), ("ro", "🟠 Risc de insolvență: mediu · 1 semn")]
+    ("lang", "line"),
+    [("en", "🟠 Insolvency risk: medium · 1 risk sign"), ("ro", "🟠 Risc de insolvență: mediu · 1 semn de risc")],
 )
 def test_check_prints_the_risk_level_and_with_details_its_section(check, capsys, lang, line):
     risk = Risk(level="medium", points=3, reasons=[Reason(code="no_balance_sheet", year=2025)])

@@ -557,7 +557,7 @@ def test_no_flags(lang):
 
 
 def test_no_flags_wording():
-    assert TEXTS["en"]["summary.no_flags"] == "None of the automatic checks raised a flag."
+    assert TEXTS["en"]["summary.no_flags"] == "None of the automatic checks raised a warning flag."
 
 
 @pytest.mark.parametrize("lang", LANGS)

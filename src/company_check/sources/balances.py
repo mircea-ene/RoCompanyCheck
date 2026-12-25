@@ -14,7 +14,7 @@ from datetime import date
 import asyncpg
 import httpx
 
-from company_check.db import BALANCES_LOCK
+from company_check.db import BALANCES_LOCK, forget_not_compared
 from company_check.details import FIGURES as KEYS
 from company_check.logs import kind_of
 from company_check.models import Fact, Industry, Measure, Older
@@ -235,7 +235,10 @@ async def _store_names(connection: asyncpg.Connection, client: httpx.AsyncClient
     previous = await connection.fetchval("SELECT count(*) FROM caen_name")
     if not force and len(names) < previous * MIN_FRACTION_OF_PREVIOUS:
         logger.warning(
-            "the new list of the names of the activities is too small: %d names, previously %d", len(names), previous
+            "the new list of the names of the activities is too small: %d names, previously %d. To take it anyway, "
+            "import the balance sheets with --force",
+            len(names),
+            previous,
         )
         return
     await connection.execute("DELETE FROM caen_name")
@@ -271,6 +274,9 @@ async def import_latest(pool: asyncpg.Pool, client: httpx.AsyncClient, force: bo
         imported = await connection.fetchrow("SELECT resources FROM balance_import")
         if imported and not force:
             if imported["resources"] == resources:
+                # They could not be read when the balance sheets were imported.
+                if not await connection.fetchval("SELECT EXISTS (SELECT FROM caen_name)"):
+                    await _store_names(connection, client, force)
                 logger.info("the balance sheets up to %d are already imported", years[-1])
                 return years[-1]
             had = {(int(year), int(kind)) for year, kind, *_ in map(str.split, imported["resources"])}
@@ -312,8 +318,15 @@ async def import_latest(pool: asyncpg.Pool, client: httpx.AsyncClient, force: bo
         await _store_names(connection, client, force)
         await connection.execute("DELETE FROM balance_import")
         await connection.execute("INSERT INTO balance_import VALUES ($1, $2, now())", years, resources)
+        await forget_not_compared(connection)
     logger.info("imported %d balance sheets, from %d to %d", total, years[0], years[-1])
     return years[-1]
+
+
+async def lacks_kept(pool: asyncpg.Pool) -> bool:
+    """Whether the stored import was made before this version, and so lacks something that it keeps."""
+    resources = await pool.fetchval("SELECT resources FROM balance_import", timeout=10)
+    return any(not resource.endswith(f" {_KEPT}") for resource in resources or ())
 
 
 # One statement, so that the years and the rows are of the same import. No row: nothing has been imported.

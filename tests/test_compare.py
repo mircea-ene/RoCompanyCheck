@@ -50,7 +50,6 @@ def test_several_cuis_in_a_message(text, cuis):
         # Names, and what is not only CUIs.
         "EXEMPLU 19",
         "19 EXEMPLU SRL",
-        "14399840 si 19",
         "14399840 14399841",
         "14399840 19 RO",
         "",
@@ -193,7 +192,7 @@ def test_a_partial_answer_is_said_to_be_partial():
 def test_flags_with_gaps_say_that_there_may_be_more():
     found = report(years={2025: HEALTHY_YEAR | {"total_equity": -5}}, courts=failed("courts"))
 
-    text = cells(compare.table([(14399840, found), (19, report(19))], "en"), "Flags")[0]
+    text = cells(compare.table([(14399840, found), (19, report(19))], "en"), "Warning flags")[0]
 
     assert TEXTS["en"]["flag.negative_equity.title"] in text and text.endswith("not fully checked")
 
@@ -366,7 +365,7 @@ def test_each_company_keeps_its_own_column():
         row("Debt", "4,001", "4,002", "4,003"),
         row("Employees (average)", "51", "52", "53"),
         row("Cases against", "3", "5", "7"),
-        row("Flags", "none", "🟠 Net loss", "🔴 Negative equity"),
+        row("Warning flags", "none", "🟠 Net loss", "🔴 Negative equity"),
     ]
 
 
@@ -407,10 +406,47 @@ def test_what_stays_one_cui_or_none(text):
     assert compare.companies_in(text) is None
 
 
-def test_two_that_join_into_a_short_number_stay_one():
-    # Both are right CUIs, and "1927" is what the parser reads of them joined by a space.
+def test_two_that_join_into_a_short_number_are_two():
+    # Both are right CUIs, although the parser would also read them as "1927", joined by a space.
     assert compare.companies_in("19 27") == [19, 27]
     assert compare.companies_in("19, 27") == [19, 27]
+
+
+@pytest.mark.parametrize("joiner", ["/", " / ", " și ", " şi ", " si ", " and ", " ȘI ", " AND "])
+def test_words_and_a_slash_between_cuis(joiner):
+    assert compare.companies_in(f"14399840{joiner}19") == [14399840, 19]
+    assert compare.cuis_in(f"RO 14399840{joiner}RO 19") == [14399840, 19]
+    assert compare.mistyped_in(f"19{joiner}14399841") == "14399841"
+
+
+@pytest.mark.parametrize(
+    "text", ["14399840 si", "si 14399840 19", "ZARVON și 19", "19 and EXEMPLU", "ANDREI 19 27", "J40/1/1997"]
+)
+def test_words_with_cuis_stay_a_name(text):
+    assert compare.companies_in(text) is None
+    assert compare.mistyped_among(text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [
+        ("14399840 1590083", "1590083"),
+        ("19, RO 14399841", "14399841"),
+        ("19 și 14399841", "14399841"),
+        ("CUI 14399840, CUI 1590083", "1590083"),
+        ("14399840\n18", "18"),
+    ],
+)
+def test_the_mistyped_one_of_several_is_found(text, number):
+    assert compare.mistyped_among(text) == number
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["14399841", "14.399.841", "14,399,841", "14 399 841", "RO 1439 9841", "14399840 19", "ZARVON 14399841", ""],
+)
+def test_one_number_or_none_wrong_is_not_several(text):
+    assert compare.mistyped_among(text) is None
 
 
 @pytest.mark.parametrize(

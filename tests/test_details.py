@@ -581,7 +581,12 @@ def test_no_flags_in_a_report_from_before_the_sanctions_list(lang):
 
 @pytest.mark.parametrize(
     "stored",
-    ["None of the automatic checks raised a flag.", "Niciuna dintre verificările automate nu a ridicat un semnal."],
+    [
+        "None of the automatic checks raised a flag.",
+        "Niciuna dintre verificările automate nu a ridicat un semnal.",
+        "None of the automatic checks raised a warning flag.",
+        "Niciuna dintre verificările automate nu a ridicat un semnal de avertizare.",
+    ],
 )
 def test_the_stored_wording_of_no_flags_is_still_recognised(stored):
     """Stored reports have these very words. If the text changes, `summary_texts` must know the old ones too."""
@@ -590,6 +595,25 @@ def test_the_stored_wording_of_no_flags_is_still_recognised(stored):
     (shown,) = summary_texts(old)
 
     assert shown in [texts["summary.no_flags.gaps"] for texts in TEXTS.values()]
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        (
+            "None of the automatic checks raised a flag.",
+            "None of the automatic checks raised a warning flag.",
+        ),
+        (
+            "Niciuna dintre verificările automate nu a ridicat un semnal.",
+            "Niciuna dintre verificările automate nu a ridicat un semnal de avertizare.",
+        ),
+    ],
+)
+def test_the_old_wording_of_a_stored_summary_says_warning_flag(stored, shown):
+    old = make().model_copy(update={"results": healthy(), "sentences": [Sentence(text=stored, fact_ids=[])]})
+
+    assert summary_texts(old) == [shown]
 
 
 @pytest.mark.parametrize("lang", ["ro", "en"])
@@ -623,3 +647,22 @@ def test_the_oldest_period_can_be_shorter():
     assert periods(history([2022], [2023, 2024, 2025])) == [(2023, 2025), (2022, 2022)]
     assert periods(history([], [2024, 2025])) == [(2024, 2025)]
     assert periods(history([])) == []
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        (
+            "The trade registry also lists the following, which did not raise a flag: sechestru.",
+            "The trade registry also lists the following, which did not raise a warning flag: sechestru.",
+        ),
+        (
+            "Registrul comerțului mai menționează următoarele, care nu au ridicat un semnal: sechestru.",
+            "Registrul comerțului mai menționează următoarele, care nu au ridicat un semnal de avertizare: sechestru.",
+        ),
+    ],
+)
+def test_stored_statuses_that_raised_nothing_say_warning_flag(stored, shown):
+    old = make().model_copy(update={"results": healthy(), "sentences": [Sentence(text=stored, fact_ids=[])]})
+
+    assert summary_texts(old) == [shown]
