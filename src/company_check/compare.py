@@ -19,7 +19,7 @@ MOST = 3
 _SEPARATORS = re.compile(r"((?:[\s,;/]|(?<![^\W\d_])(?:și|şi|si|and)(?![^\W\d_]))+)", re.IGNORECASE)
 # Between two CUIs, these say that they are two, and so does a word. A space can also be inside one.
 _PARTING = re.compile(r"[,;/\n\r]|[^\W\d_]")
-# Numbers parted by punctuation can be one CUI only if they are groups of thousands.
+# A number of no more digits than this can be a group of thousands of one CUI.
 _THOUSANDS = 3
 # A number of this many digits is not a piece of one CUI written with spaces.
 _WHOLE = 6
@@ -96,10 +96,35 @@ def _pieces(text: str) -> tuple[list[int], bool] | None:
     return found, parted
 
 
+def _parts(text: str) -> list[str] | None:
+    """The text cut at commas, semicolons, slashes, new lines and words, but not at spaces. Each part has a number.
+
+    None: it is not made of such parts.
+    """
+    parts = [""]
+    for number, token in enumerate(_tokens(text) or []):
+        if number % 2 and _PARTING.search(token) and any(char.isdigit() for char in parts[-1]):
+            parts.append("")
+        else:
+            # A space inside a CUI, or a label such as "CUI/CIF", which belongs to the number after it.
+            parts[-1] += " " if number % 2 else token
+    if not any(char.isdigit() for char in parts[-1]):
+        if any(char.isalnum() for char in parts.pop()):
+            return None
+    return parts or None
+
+
+def _in_groups(text: str) -> list[int] | None:
+    """The CUIs of a text such as "14 399 840, 19", where some are written with spaces inside."""
+    cuis = [_cui(part) for part in _parts(text) or []]
+    return cuis if len(cuis) > 1 and None not in cuis else None
+
+
 def cuis_in(text: str) -> list[int] | None:
     """The CUIs that the text consists of, each once. None: it has something else too, or nothing."""
     pieces = _pieces(text)
-    return list(dict.fromkeys(pieces[0])) if pieces else None
+    found = pieces[0] if pieces else _in_groups(text)
+    return list(dict.fromkeys(found)) if found else None
 
 
 def companies_in(text: str) -> list[int] | None:
@@ -109,9 +134,11 @@ def companies_in(text: str) -> list[int] | None:
     that one.
     """
     pieces = _pieces(text)
-    if pieces is None or len(pieces[0]) < 2:
-        return None
+    if pieces is None:
+        return cuis_in(text)
     found, parted = pieces
+    if len(found) < 2:
+        return None
     if not parted and sum(len(str(cui)) for cui in found) <= _JOINED_DIGITS and _cui(text) is not None:
         return None
     return list(dict.fromkeys(found))
@@ -119,49 +146,53 @@ def companies_in(text: str) -> list[int] | None:
 
 def mistyped_in(text: str) -> str | None:
     """The digits of the first number in the text that looks like a CUI but has a wrong check digit."""
-    label = ""
-    for token in _SEPARATORS.split(text)[::2]:
-        if not any(char.isdigit() for char in token):
-            label += token
-            continue
-        try:
-            parse_cui(label + token)
-        except InvalidCui as error:
-            if error.reason == "check_digit":
-                return "".join(filter(str.isdigit, token))
-        label = ""
+    if len([token for token in _SEPARATORS.split(text)[::2] if any(char.isdigit() for char in token)]) > 1:
+        return mistyped_among(text)
+    return _wrong(text)
+
+
+def _wrong(text: str) -> str | None:
+    """The digits of the text, if it is a CUI with a wrong check digit."""
+    try:
+        parse_cui(text)
+    except InvalidCui as error:
+        if error.reason == "check_digit":
+            return "".join(filter(str.isdigit, text))
     return None
 
 
 def mistyped_among(text: str) -> str | None:
     """The digits of the first wrong number of a text that consists of several CUIs, some with a wrong check digit.
 
-    None: it is not such a text, or it can be one CUI written in groups.
+    None: it is not such a text, or it is unclear which digits make one CUI. A right CUI is never called wrong
+    because it is written in groups.
     """
-    label, parting, parted, numbers, wrong = "", False, False, [], None
-    for number, token in enumerate(_tokens(text) or []):
-        if number % 2:
-            parting = parting or bool(_PARTING.search(token))
+    parts = _parts(text) or []
+    wrong, lengths = None, []
+    for part in parts:
+        numbers = re.findall(r"[0-9]+", part)
+        lengths += map(len, numbers)
+        if _cui(part) is not None:
             continue
-        digits = "".join(filter(str.isdigit, token))
-        if not digits:
-            label += token
-            continue
-        try:
-            parse_cui(label + token)
-        except InvalidCui as error:
-            if error.reason != "check_digit":
+        if len(numbers) == 1 or (len(parts) > 1 and max(map(len, numbers)) < _WHOLE):
+            # One number, or one written in groups.
+            if (found := _wrong(part)) is None:
                 return None
-            wrong = wrong or digits
-        parted = parted or bool(numbers and parting)
-        numbers.append(digits)
-        label, parting = "", False
-    if wrong is None or len(numbers) < 2 or any(char.isalnum() for char in label):
+        else:
+            # Only spaces part these numbers, so each must be a CUI by itself, or long enough to be a whole one.
+            pieces = [token for token in part.split() if any(char.isdigit() for char in token)]
+            if any(_cui(piece) is None and len("".join(filter(str.isdigit, piece))) < _WHOLE for piece in pieces):
+                return None
+            bad = [piece for piece in pieces if _cui(piece) is None]
+            if any(_wrong(piece) is None for piece in bad):
+                return None
+            if not bad:
+                continue
+            found = _wrong(bad[0])
+        wrong = wrong or found
+    if len(lengths) < 2 or sum(length <= _THOUSANDS for length in lengths) > 1:
         return None
-    # A CUI has at most 10 digits, and nobody writes one as a long piece and another.
-    longest = max(map(len, numbers))
-    apart = sum(map(len, numbers)) > 10 or longest >= _WHOLE or (parted and longest > _THOUSANDS)
-    return wrong if apart else None
+    return wrong
 
 
 def _newest(sheets: SourceResult) -> tuple[int | None, dict[str, int]]:

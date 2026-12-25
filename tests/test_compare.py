@@ -457,6 +457,39 @@ def test_the_mistyped_number_is_found(text, number):
     assert compare.mistyped_in(text) == number
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "14 399 840, 1 590 082",
+        "RO 14 399 840; RO 1 590 082",
+        "14 399 840\n1 590 082",
+        "14 399 840 și 1 590 082",
+        "14399840, 1 590 082",
+        "1439 9840, 1590 082",
+        "CUI/CIF 14 399 840, CUI 1 590 082,",
+    ],
+)
+def test_several_cuis_written_in_groups(text):
+    assert compare.companies_in(text) == compare.cuis_in(text) == [14399840, 1590082]
+    assert compare.mistyped_in(text) is None
+    assert compare.mistyped_among(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["14 399 840 1 590 082", "14399840 1 590 082", "1439 9840 1590 082", "14,399,840, 1,590,082", "+40 721 234 567"],
+)
+def test_a_right_cui_in_unclear_groups_is_not_called_mistyped(text):
+    assert compare.companies_in(text) is None
+    assert compare.mistyped_in(text) is None
+    assert compare.mistyped_among(text) is None
+
+
+def test_a_mistyped_cui_in_groups_is_named_whole():
+    assert compare.mistyped_among("1439 9841, 1590082") == "14399841"
+    assert compare.mistyped_in("1439 9841, 1590082") == "14399841"
+
+
 @pytest.mark.parametrize("text", ["", "19 27", "EXEMPLU SRL", "1439984O 19", "0722 19"])
 def test_nothing_is_mistyped(text):
     assert compare.mistyped_in(text) is None
