@@ -291,8 +291,8 @@ async def imported(pool, portal, rows: int = 10) -> dict:
     return await stored(pool)
 
 
-def change(portal, year: int, content: bytes) -> None:
-    title = f"situatii_financiare_{year}"
+def change(portal, year: int, content: bytes, title: str | None = None) -> None:
+    title = title or f"situatii_financiare_{year}"
     (resource,) = portal.datasets[title]
     resource["last_modified"] = "2025-06-01T00:00:00"
     portal.files[resource["id"]] = content
@@ -524,12 +524,10 @@ async def test_the_quartiles_and_the_values_of_a_company(pool, portal, monkeypat
         year=2025,
         caen="0111",
         name="Cultivarea cerealelor",
-        level=4,
-        companies=5,
-        margin=Measure(100, 100, 200, 300),
-        growth=Measure(250, -667, -500, 250),
-        debt_ratio=Measure(250, 0, 250, 333),
-        revenue_per_employee=Measure(333, 143, 333, 500),
+        margin=Measure(100, 100, 200, 300, level=4, companies=5),
+        growth=Measure(250, -667, -500, 250, level=4, companies=4),
+        debt_ratio=Measure(250, 0, 250, 333, level=4, companies=4),
+        revenue_per_employee=Measure(333, 143, 333, 500, level=4, companies=4),
     )
     assert (await industries(pool))[2025, "0111", "margin"] == (5, 100, 200, 300)
     # A loss, and no year before for the next one.
@@ -545,7 +543,7 @@ async def test_a_company_without_revenue_has_no_values(pool, portal, monkeypatch
 
     industry = await balances.fetch_industry(pool, 16)
 
-    assert industry == Industry(year=2025, caen="0111", name="Cultivarea cerealelor", level=4, companies=5)
+    assert industry == Industry(year=2025, caen="0111", name="Cultivarea cerealelor")
 
 
 async def test_ratios_are_rounded_and_cannot_fail_the_import(pool, portal, monkeypatch):
@@ -577,13 +575,15 @@ async def test_a_small_code_is_compared_with_its_first_digits(pool, portal, monk
     await run(pool, portal)
 
     found = {cui: await balances.fetch_industry(pool, cui) for cui in (11, 14, 17)}
-    assert {cui: (i.caen, i.level, i.companies) for cui, i in found.items()} == {
-        11: ("6201", 3, 3),
-        14: ("6311", 2, 3),
-        17: ("7010", None, 0),
+    assert {cui: (i.caen, i.margin) for cui, i in found.items()} == {
+        11: ("6201", Measure(11, 11, 12, 13, level=3, companies=3)),
+        14: ("6311", Measure(14, 14, 15, 16, level=2, companies=3)),
+        # Too few even with two digits: the company's value without a comparison.
+        17: ("7010", Measure(17)),
     }
-    assert found[11].margin == Measure(11, 11, 12, 13)
-    assert found[17].margin is None
+    assert (found[17].margin.low, found[17].margin.level, found[17].margin.companies) == (None, None, 0)
+    # No year before and no employees: no value.
+    assert (found[17].growth, found[17].revenue_per_employee) == (None, None)
     stored_codes = {code for _, code, _ in await industries(pool)}
     assert stored_codes == {"620", "62", "63"}
 
@@ -598,8 +598,8 @@ async def test_each_measure_falls_back_by_itself(pool, portal, monkeypatch):
     await run(pool, portal)
 
     industry = await balances.fetch_industry(pool, 11)
-    assert (industry.level, industry.companies) == (4, 3)
-    assert industry.revenue_per_employee == Measure(1000, 500, 1000, 1000)
+    assert (industry.margin.level, industry.margin.companies) == (4, 3)
+    assert industry.revenue_per_employee == Measure(1000, 500, 1000, 1000, level=3, companies=3)
 
 
 @pytest.mark.parametrize(("own", "level"), [(30, 4), (29, 3)])
@@ -610,7 +610,7 @@ async def test_thirty_companies_are_enough(pool, portal, own, level):
     await run(pool, portal)
 
     industry = await balances.fetch_industry(pool, 100)
-    assert (industry.level, industry.companies) == (level, 30)
+    assert (industry.margin.level, industry.margin.companies) == (level, 30)
 
 
 async def test_a_code_with_a_leading_zero_is_not_that_of_three_digits(pool, portal, monkeypatch):
@@ -620,8 +620,8 @@ async def test_a_code_with_a_leading_zero_is_not_that_of_three_digits(pool, port
 
     await run(pool, portal)
 
-    assert (await balances.fetch_industry(pool, 11)).margin is None
-    assert (await balances.fetch_industry(pool, 12)).level == 3
+    assert (await balances.fetch_industry(pool, 11)).margin == Measure(1)
+    assert (await balances.fetch_industry(pool, 12)).margin.level == 3
 
 
 async def test_only_the_three_newest_years_are_compared(pool, portal, monkeypatch):
@@ -677,6 +677,65 @@ async def test_without_the_list_of_names_the_old_ones_stay(pool, portal, caplog,
 
     assert await names(pool) == {6201: "Activități de test"}
     assert "ImportFailedError" in caplog.text
+
+
+async def test_a_slow_list_of_names_does_not_hold_the_import(pool, portal, monkeypatch, caplog):
+    monkeypatch.setattr(balances, "NAMES_TIMEOUT_SECONDS", 0.2)
+
+    async def never(client):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(balances, "fetch_activity_names", never)
+    portal.add(2025, "WEB_UU_AN2025.txt", table((11, 100)))
+
+    await asyncio.wait_for(run(pool, portal), 5)
+
+    assert await revenues(pool) == {(11, 2025): 100}
+    assert "TimeoutError" in caplog.text
+
+
+def test_the_time_limit_of_the_names():
+    assert balances.NAMES_TIMEOUT_SECONDS == 60
+
+
+@pytest.mark.parametrize(("offered", "kept", "force"), [(7, 10, False), (8, 8, False), (7, 7, True)])
+async def test_a_much_shorter_list_of_names_is_refused_unless_forced(pool, portal, caplog, offered, kept, force):
+    rows = [(f"{code}", "Nume", "2") for code in range(1000, 1010)]
+    portal.names = activity_names(*rows)
+    portal.add(2025, "WEB_UU_AN2025.txt", table((11, 100)))
+    await run(pool, portal)
+    portal.names = activity_names(*rows[:offered])
+    change(portal, 2025, table((11, 200)), title=TITLES[2025])
+
+    await run(pool, portal, force=force)
+
+    assert len(await names(pool)) == kept
+    assert await revenues(pool) == {(11, 2025): 200}
+    assert ("names of the activities is too small" in caplog.text) == (kept == 10)
+
+
+@pytest.mark.parametrize("year", [2023, 2024, 2025])
+async def test_a_newest_year_without_a_kind_of_file_is_logged(pool, portal, caplog, year):
+    for of_year in range(2022, 2026):
+        portal.add(of_year, f"WEB_UU_AN{of_year}.txt", table((11, 100)))
+        if of_year < year:
+            portal.add(of_year, f"WEB_IR_AN{of_year}.txt", table((12, 100)))
+
+    await run(pool, portal)
+
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    (warning,) = [message for message in warnings if "IR" in message]
+    assert str(year) in warning and str(year - 1) in warning
+
+
+async def test_an_older_year_without_a_kind_of_file_is_not_logged(pool, portal, caplog):
+    portal.add(2021, "WEB_IR_AN2021.txt", table((12, 100)))
+    for year in range(2021, 2026):
+        portal.add(year, f"WEB_UU_AN{year}.txt", table((11, 100)))
+
+    await run(pool, portal)
+
+    assert not [record for record in caplog.records if "IR" in record.getMessage() and record.levelno >= 30]
 
 
 async def test_an_import_from_before_the_industries_is_made_again(pool, portal):

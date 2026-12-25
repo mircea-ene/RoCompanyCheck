@@ -194,9 +194,14 @@ class Measure(NamedTuple):
     """A figure of a company and the quartiles of its industry. In thousandths, but revenue per employee in lei."""
 
     value: int
-    low: int
-    middle: int
-    high: int
+    # None: there is no comparison.
+    low: int | None = None
+    middle: int | None = None
+    high: int | None = None
+    # How many digits of the code the companies compared with share, and how many they are. Each measure has its own,
+    # because one that fewer companies have can be compared with a wider group. None and 0: too few with two digits too.
+    level: int | None = None
+    companies: int = 0
 
 
 class Industry(_Frozen):
@@ -206,11 +211,7 @@ class Industry(_Frozen):
     # The company's CAEN code, four digits, and its name, None if it is not known.
     caen: str
     name: str | None = None
-    # How many digits of the code the companies compared with share, and how many they are. Those of the margin: another
-    # measure, which fewer companies have, can be compared with a wider group. None and 0: too few even with two digits.
-    level: int | None = None
-    companies: int = 0
-    # None: the company has no value, or there is no comparison.
+    # None: the company has no value.
     margin: Measure | None = None
     growth: Measure | None = None
     debt_ratio: Measure | None = None

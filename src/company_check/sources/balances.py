@@ -79,6 +79,8 @@ MIN_FRACTION_OF_PREVIOUS = 0.8
 MIN_PEERS = 30
 # The newest imported year and the two before it have industries.
 _INDUSTRY_YEARS = 3
+# For the whole list of the names of the activities, which is fetched after the balance sheets are loaded.
+NAMES_TIMEOUT_SECONDS = 60
 
 logger = logging.getLogger(__name__)
 
@@ -219,10 +221,36 @@ async def _store_industries(connection: asyncpg.Connection, years: list[int]) ->
 async def _fetch_names(client: httpx.AsyncClient) -> dict[int, str]:
     """The names of the activities, or none if they cannot be read: they are not worth failing the import for."""
     try:
-        return await fetch_activity_names(client)
+        async with asyncio.timeout(NAMES_TIMEOUT_SECONDS):
+            return await fetch_activity_names(client)
     except Exception as error:
         logger.warning("the names of the activities could not be read: %s", kind_of(error))
         return {}
+
+
+async def _store_names(connection: asyncpg.Connection, client: httpx.AsyncClient, force: bool) -> None:
+    """Replace the names of the activities, unless there is no list or it is much shorter than the stored one."""
+    if not (names := await _fetch_names(client)):
+        return
+    previous = await connection.fetchval("SELECT count(*) FROM caen_name")
+    if not force and len(names) < previous * MIN_FRACTION_OF_PREVIOUS:
+        logger.warning(
+            "the new list of the names of the activities is too small: %d names, previously %d", len(names), previous
+        )
+        return
+    await connection.execute("DELETE FROM caen_name")
+    await connection.copy_records_to_table("caen_name", records=names.items(), columns=("caen", "name"))
+
+
+def _log_lost_kinds(files: dict[tuple[int, int], Resource], newest: int) -> None:
+    """Warn of a kind of file that one of the newest years lacks, but the year before it has."""
+    for year in range(newest - _INDUSTRY_YEARS + 1, newest + 1):
+        kinds = {kind for of_year, kind in files if of_year == year}
+        before = {kind for of_year, kind in files if of_year == year - 1}
+        # A year without any file is logged as missing.
+        if kinds and (lacking := sorted(before - kinds)):
+            named = ", ".join(_KIND_NAMES[kind] for kind in lacking)
+            logger.warning("no %s file of balance sheets was found for %d, as there is for %d", named, year, year - 1)
 
 
 async def import_latest(pool: asyncpg.Pool, client: httpx.AsyncClient, force: bool = False) -> int:
@@ -238,6 +266,7 @@ async def import_latest(pool: asyncpg.Pool, client: httpx.AsyncClient, force: bo
         years = sorted({year for year, _ in files})
         if missing := sorted(_DATASETS.keys() - set(years)):
             logger.warning("no file of balance sheets was found for %s", ", ".join(map(str, missing)))
+        _log_lost_kinds(files, years[-1])
         resources = [f"{year} {kind} {file.id} {file.modified} {_KEPT}" for (year, kind), file in files.items()]
         imported = await connection.fetchrow("SELECT resources FROM balance_import")
         if imported and not force:
@@ -280,9 +309,7 @@ async def import_latest(pool: asyncpg.Pool, client: httpx.AsyncClient, force: bo
 
         await connection.execute("ANALYZE balance_sheet")
         await _store_industries(connection, years)
-        if names := await _fetch_names(client):
-            await connection.execute("DELETE FROM caen_name")
-            await connection.copy_records_to_table("caen_name", records=names.items(), columns=("caen", "name"))
+        await _store_names(connection, client, force)
         await connection.execute("DELETE FROM balance_import")
         await connection.execute("INSERT INTO balance_import VALUES ($1, $2, now())", years, resources)
     logger.info("imported %d balance sheets, from %d to %d", total, years[0], years[-1])
@@ -395,17 +422,13 @@ async def fetch_industry(pool: asyncpg.Pool, cui: int) -> Industry | None:
     company = rows[0]
     # The rows go from the widest group to the narrowest, which counts.
     groups = {row["measure"]: row for row in rows if row["measure"] is not None}
-    measures = {
-        measure: Measure(company[measure], group["low"], group["middle"], group["high"])
-        for measure, group in groups.items()
-        if company[measure] is not None
-    }
-    margin = groups.get("margin")
-    return Industry(
-        year=company["year"],
-        caen=company["code"],
-        name=company["name"],
-        level=margin and len(margin["compared"]),
-        companies=margin["companies"] if margin else 0,
-        **measures,
-    )
+    measures = {}
+    for measure in _MEASURES:
+        if (value := company[measure]) is None:
+            continue
+        if group := groups.get(measure):
+            quartiles = group["low"], group["middle"], group["high"]
+            measures[measure] = Measure(value, *quartiles, len(group["compared"]), group["companies"])
+        else:
+            measures[measure] = Measure(value)
+    return Industry(year=company["year"], caen=company["code"], name=company["name"], **measures)
