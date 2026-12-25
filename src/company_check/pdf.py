@@ -27,6 +27,7 @@ from company_check.presentation import (
     dates,
     day,
     identifiers,
+    imported_pages,
     no_flags,
     not_in_report,
     pages,
@@ -177,8 +178,11 @@ def _write_cases(document: _Document, cases: list[dict[str, Fact]], lang: Lang) 
 
 
 def _write_balance(document: _Document, result: SourceResult, lang: Lang) -> None:
-    """The balance sheets and the ratios as tables with a column for each year, after the links to each year's page."""
-    for page in pages(result):
+    """The balance sheets and the ratios as tables with a column for each year, after the links to each year's page.
+
+    Then the link to the imported years, which the summary describes and the tables do not show.
+    """
+    for page in [*pages(result), *imported_pages(result)]:
         _write_link(document, page, lang)
     sheets = balance(result, lang)
     if not sheets.figures:
@@ -261,7 +265,7 @@ def _first_block(result: SourceResult, notes: int) -> int:
     lines = notes
     if result.source == "anaf_financials":
         # Every link, then the table: a header and a row for each figure.
-        return lines + 2 * len(listed) + len(FIGURES) + 1
+        return lines + 2 * len([*listed, *imported_pages(result)]) + len(FIGURES) + 1
     if listed:
         lines += 2 + sum(not (result.source == "courts" and fact.id[-1].isdigit()) for fact in listed[0].facts)
     return lines

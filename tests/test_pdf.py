@@ -15,6 +15,7 @@ from facts import (
     registry,
     registry_of,
     vies,
+    with_older,
 )
 from pypdf import PdfReader
 
@@ -122,6 +123,31 @@ def test_every_source_url_is_written_and_linked():
         assert squashed(url) in text
     assert squashed("Bilanțurile de la ANAF: nu s-au putut verifica") in text
     assert "3.12.2026" in text  # the date of the registry data
+
+
+IMPORTED_URL = "https://data.gov.ro/dataset/bilant_2022"
+
+
+@pytest.mark.parametrize(("lang", "said"), [("en", "retrieved 5 November 2026"), ("ro", "preluat la 05.11.2026")])
+@pytest.mark.parametrize("live", [(2024, 2025), ()])
+def test_the_source_of_the_imported_years_is_named_once(lang, said, live):
+    sheets = financials(dict.fromkeys(live, HEALTHY_YEAR))
+    if not live:
+        sheets = sheets.model_copy(update={"status": "failed"})
+    data = render_pdf(make_report([company(), with_older(sheets, imported=(2012, 2022))], lang=lang), lang)
+
+    assert {url for url in links(data) if "data.gov.ro" in url} == {IMPORTED_URL}
+    text = squashed(" ".join(pages(data)))
+    assert squashed(f"{IMPORTED_URL} {said}") in text and text.count("data.gov.ro") == 1
+
+
+@pytest.mark.parametrize("older", [{}, {"asked": (2019,)}])
+def test_the_pdf_without_imported_years_is_as_before(older):
+    report = make_report()
+    results = [with_older(r, **older) if r.source == "anaf_financials" else r for r in report.results]
+    changed = report.model_copy(update={"results": results})
+
+    assert pages(render_pdf(changed, "ro")) == pages(render_pdf(report, "ro"))
 
 
 def test_the_disclaimer_is_on_every_page_and_long_texts_wrap():

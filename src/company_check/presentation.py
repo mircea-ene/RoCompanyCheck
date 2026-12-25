@@ -6,6 +6,7 @@ from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from company_check.models import FLAG_SOURCES, SOURCES, Company, Fact, Report, SourceResult
+from company_check.sources.common import DATASET_URL
 from company_check.sources.sanctions import OLD_AFTER
 from company_check.texts import TEXTS, Lang, format_date, format_quarter
 
@@ -127,6 +128,19 @@ def pages(result: SourceResult) -> list[Page]:
     if not found and result.url:
         return [Page(result.url, result.retrieved_at, result.as_of, [])]
     return list(found.values())
+
+
+def imported_pages(result: SourceResult) -> list[Page]:
+    """Where the imported balance sheets are from: one page, the newest year's, with the date of the import. Or none.
+
+    `pages` follows `facts`, which these are not in.
+    """
+    older = result.older.facts if result.older else []
+    imported = [fact for fact in older if fact.source_url.startswith(DATASET_URL)]
+    if not imported:
+        return []
+    newest = max(imported, key=lambda fact: fact.as_of)
+    return [Page(newest.source_url, newest.retrieved_at, None, [])]
 
 
 def day(moment: datetime, lang: Lang) -> str:

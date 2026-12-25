@@ -22,6 +22,7 @@ from company_check.presentation import (
     NOTED_SOURCES,
     dates,
     identifiers,
+    imported_pages,
     missing_quarters,
     no_flags,
     not_in_report,
@@ -84,7 +85,7 @@ async def _find(name: str, lang: Lang) -> bool:
 def _source_lines(report: Report, result: SourceResult, lang: Lang) -> list[str]:
     """A source's status, then each page it was checked at, with the dates."""
     links = []
-    for page in pages(result):
+    for page in [*pages(result), *imported_pages(result)]:
         # These are files, so their own date matters too.
         as_of = page.as_of if result.source in DATED_SOURCES else None
         links.append(f"  {page.url} ({dates(page.retrieved_at, as_of, lang)})")

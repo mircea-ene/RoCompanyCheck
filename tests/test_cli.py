@@ -23,6 +23,7 @@ from facts import (
     registry,
     registry_of,
     represented,
+    with_older,
 )
 
 from company_check import cli, db
@@ -508,6 +509,30 @@ def test_check_shows_where_a_source_without_facts_looked(check, capsys):
 
     line = "  https://data.gov.ro/dataset/x (retrieved 4 December 2026, data of 3 December 2026)"
     assert line in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("lang", "said"), [("en", "retrieved 5 November 2026"), ("ro", "preluat la 05.11.2026")])
+def test_check_names_the_source_of_the_imported_years(check, capsys, lang, said):
+    sheets = with_older(financials({2025: HEALTHY_YEAR}), imported=(2012, 2022), asked=(2019,))
+    check["outcome"] = REPORT.model_copy(update={"results": [company(), sheets]})
+
+    cli.main(["check", "14399840", "--lang", lang])
+
+    out = capsys.readouterr().out
+    assert f"\n  https://data.gov.ro/dataset/bilant_2022 ({said})\n" in out
+    assert out.count("data.gov.ro") == 1
+
+
+@pytest.mark.parametrize("older", [{}, {"asked": (2019,)}])
+def test_check_without_imported_years_is_as_before(check, capsys, older):
+    printed = []
+    sheets = financials({2025: HEALTHY_YEAR})
+    for result in (sheets, with_older(sheets, **older)):
+        check["outcome"] = REPORT.model_copy(update={"results": [company(), result]})
+        cli.main(["check", "14399840"])
+        printed.append(capsys.readouterr().out)
+
+    assert printed[0] == printed[1]
 
 
 @pytest.mark.parametrize("lang", ["ro", "en"])

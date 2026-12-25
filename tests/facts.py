@@ -10,6 +10,7 @@ from company_check.models import (
     CourtOverview,
     CourtParty,
     Fact,
+    Older,
     Project,
     Projects,
     Representative,
@@ -55,6 +56,21 @@ def financials(years: dict[int, dict[str, int]], **options) -> SourceResult:
         for key, value in values.items()
     ]
     return SourceResult(source="anaf_financials", status="ok" if facts else "not_found", facts=facts, **options)
+
+
+def with_older(result: SourceResult, imported: tuple[int, ...] = (), asked: tuple[int, ...] = ()) -> SourceResult:
+    """With older balance sheets: those of `imported` from the files of data.gov.ro, those of `asked` from ANAF."""
+    facts = [
+        f.model_copy(
+            update={
+                "source_url": f"https://data.gov.ro/dataset/bilant_{f.as_of.year}",
+                "retrieved_at": datetime(2026, 11, 5, 10, tzinfo=UTC),
+            }
+        )
+        for f in financials(dict.fromkeys(imported, HEALTHY_YEAR)).facts
+    ]
+    facts += financials(dict.fromkeys(asked, HEALTHY_YEAR)).facts
+    return result.model_copy(update={"older": Older(facts=facts, since=2008)})
 
 
 def registry(*statuses: tuple[int, str]) -> SourceResult:
