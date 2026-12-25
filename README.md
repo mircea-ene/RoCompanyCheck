@@ -58,8 +58,23 @@ Send `/start` to your bot. It replies with your Telegram ID: add it to `ALLOWED_
 
 A new check costs about 1 cent in Claude usage. The public data is free.
 
+## Accuracy
+
+On 25 December 2026 the bot checked 30 companies: profitable, loss-making, very small, new, inactive, insolvent, dissolved, struck off, very large, a bank and an insurer. Most were picked at random. Every result was compared with the official data, downloaded and read separately from the bot's code.
+
+| Compared | Correct |
+|---|---|
+| Balance sheet figures | 663 of 663 |
+| Warning flags | 62 of 62, none missing |
+| Summary sentences supported by the data | 150 of 150 |
+
+- The bank's and the insurer's balance sheets could not be read, and their reports said so.
+- A report took about 9 seconds, up to 94 for companies with very many court cases, and cost about 1 cent.
+- This shows that the bot repeats its sources correctly in this sample, not that the sources are right. Public contracts, tenders, EU projects and sanctions matches were not part of it.
+
 ## Limitations
 
+- Balance sheets of banks and insurers use other forms and are not read.
 - Court cases are matched by company name, so some can be missed or belong to a company with a similar name.
 - Registry data comes from a periodic file, so very recent changes and new companies can be missing.
 - Public contracts don't include small direct purchases. Their values are shown one by one and never added up, because the published data repeats them.
