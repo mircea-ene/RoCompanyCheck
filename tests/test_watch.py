@@ -703,7 +703,7 @@ def test_a_change_message_is_dated_labelled_and_escaped():
     text = "\n".join(messages.change_lines(new, diff_reports(make(), new), "en"))
 
     assert "&lt;b&gt;" in text and "<b>ALT" not in text
-    assert "Matched by name." in text and "Fetched over an unencrypted connection." in text
+    assert "Matched by name." in text
     assert "Informational only." in text
     assert "23 December 2026" in text
 

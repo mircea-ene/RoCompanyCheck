@@ -70,7 +70,7 @@ def test_the_pdf_has_the_brief_the_facts_and_the_cases(lang):
     expected += [sentence.text for sentence in report.sentences]
     expected += [TEXTS[lang][f"flag.{flag.code}.title"] for flag in report.flags]
     expected += ["1234/3/2025", "Tribunalul București", "Faliment", "Debitor", "funcțiune"]
-    expected += [TEXTS[lang]["report.matched_by_name"], TEXTS[lang]["report.unencrypted"]]
+    expected += [TEXTS[lang]["report.matched_by_name"]]
     for value in expected:
         assert squashed(value) in text, value
 

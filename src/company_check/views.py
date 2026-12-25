@@ -30,7 +30,6 @@ from company_check.messages import (
     SECTIONS,
     Rich,
     closing_line,
-    code,
     heading,
     report_company_lines,
     report_keyboard,
@@ -466,17 +465,31 @@ def _courts(result: SourceResult, lang: Lang, most: int) -> list[str]:
     return [*lines, "", texts["details.overview_note"], "", *_court_origin(result, lang)]
 
 
-def _entries(lines: Sequence[Line], limit: int = _ENTRY_LIMIT) -> list[str]:
-    """The lines of a section with names, and those about what is missing."""
+def _entries(lines: Sequence[Line], limit: int = _ENTRY_LIMIT, after: Sequence[str] = ()) -> list[str]:
+    """The lines of a section with names, those about what is missing, and what is said `after` them.
 
-    def entry(line: Line) -> str:
-        if not line.name:
-            return f"{'⚠️ ' if line.warning else ''}{safe(f'{line.text[0].upper()}{line.text[1:]}')}"
-        text = safe(line.text, _ENTRY_LIMIT)
-        text = f'<a href="{html.escape(line.url)}">{text}</a>' if line.url else text
-        return f"• {code(line.name, limit)}\n  {text}"
-
-    return [entry(line) for line in lines]
+    Each name stands out, in bold and with a number if there are several, and has an empty line around its entry.
+    """
+    several = sum(bool(line.name) for line in lines) > 1
+    shown: list[str] = []
+    number = 0
+    for position, line in enumerate(lines):
+        if line.name:
+            number += 1
+            text = safe(line.text, _ENTRY_LIMIT)
+            text = f'<a href="{html.escape(line.url)}">{text}</a>' if line.url else text
+            entry = f"{f'{number}. ' if several else ''}<b>{safe(line.name, limit)}</b>\n{text}"
+        else:
+            entry = f"{'⚠️ ' if line.warning else ''}{safe(f'{line.text[0].upper()}{line.text[1:]}')}"
+        # What stands right before the first name is about the list.
+        followed = position + 1 < len(lines) and bool(lines[position + 1].name)
+        title = followed and not (line.name or line.warning or number)
+        if shown and (line.name or title or lines[position - 1].name):
+            shown.append("")
+        shown.append(f"<b>{entry}</b>" if title else entry)
+    if after and lines and lines[-1].name:
+        shown.append("")
+    return [*shown, *after]
 
 
 def _in_pdf(parties: Sequence[CourtParty], more: int, most: int, lang: Lang) -> list[str]:
@@ -501,8 +514,13 @@ def _suing(result: SourceResult, lang: Lang, most: int) -> list[str]:
         texts["chat.no_proof"],
         *_partial(result, lang),
         "",
-        *(nobody or _entries(suing_section(result, lang, most).lines)),
-        *_in_pdf(overview.suing, overview.suing_more, most, lang),
+        *(
+            nobody
+            or _entries(
+                suing_section(result, lang, most).lines,
+                after=_in_pdf(overview.suing, overview.suing_more, most, lang),
+            )
+        ),
     ]
     if creditors := creditors_section(result, lang, most):
         lines += [
@@ -510,8 +528,7 @@ def _suing(result: SourceResult, lang: Lang, most: int) -> list[str]:
             heading("🏦", creditors.title),
             texts["details.creditors_note"],
             "",
-            *_entries(creditors.lines),
-            *_in_pdf(overview.creditors or [], overview.creditors_more, most, lang),
+            *_entries(creditors.lines, after=_in_pdf(overview.creditors or [], overview.creditors_more, most, lang)),
         ]
     notes = f"{texts['chat.same_name']} {texts['details.appeal_note']}"
     return [*lines, "", notes, "", *_court_origin(result, lang)]
@@ -544,8 +561,7 @@ def _contracts(report: Report, lang: Lang, most: int) -> list[str]:
         lines += [
             *([""] if lines else []),
             heading(icon, section.title),
-            *_entries(section.lines, _ENTRY_LIMIT if most > 1 else _SHORT_LIMIT),
-            *rest,
+            *_entries(section.lines, _ENTRY_LIMIT if most > 1 else _SHORT_LIMIT, rest),
             *(["", " ".join(section.notes)] if section.notes else []),
             *(["", *origin] if origin else []),
         ]
@@ -558,7 +574,7 @@ def _people(result: SourceResult, lang: Lang, most: int) -> list[str]:
         return [heading("👥", section.title), TEXTS[lang]["people.failed"]]
     named = [line for line in section.lines if line.name]
     rest = [TEXTS[lang]["chat.pdf_rest"]] if len(named) > most else []
-    lines = [*_entries(named[:most]), *rest, *_entries([line for line in section.lines if not line.name])]
+    lines = [*_entries(named[:most], after=rest), *_entries([line for line in section.lines if not line.name])]
     # The line about the source has the date of the file.
     origin, known = _origin(section.pages, lang, dated=True), result.representatives
     partial = [TEXTS[lang]["people.partial"]] if known and known.status == "partial" else []

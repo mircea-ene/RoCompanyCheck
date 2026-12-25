@@ -109,7 +109,6 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "report.file_date": "data of {date}",
         "report.disclaimer": "Informational only. Based on public data; verify before deciding.",
         "report.matched_by_name": "Matched by name.",
-        "report.unencrypted": "Fetched over an unencrypted connection.",
         "registry.old": "The trade registry data is more than 60 days old, of {date}. Later changes are missing.",
         "report.checked_on": "Checked on {date}",
         "report.page": "Page {page}",
@@ -573,7 +572,6 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "report.file_date": "date din {date}",
         "report.disclaimer": "Doar cu scop informativ. Bazat pe date publice; verificați înainte de a decide.",
         "report.matched_by_name": "Identificate după nume.",
-        "report.unencrypted": "Preluate printr-o conexiune necriptată.",
         "registry.old": "Datele registrului comerțului sunt mai vechi de 60 de zile, din {date}. Schimbările "
         "ulterioare lipsesc.",
         "report.checked_on": "Verificat la {date}",

@@ -141,7 +141,7 @@ def source_notes(source: str, lang: Lang) -> list[str]:
     """What the reader must know about how a source was checked."""
     if source != "courts":
         return []
-    return [TEXTS[lang]["report.matched_by_name"], TEXTS[lang]["report.unencrypted"]]
+    return [TEXTS[lang]["report.matched_by_name"]]
 
 
 def is_old(file_date: date, today: date) -> bool:

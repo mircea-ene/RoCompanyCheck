@@ -216,6 +216,6 @@ def test_an_alert_names_the_company_and_leaves_a_line_between_its_parts():
         "🏢 EXEMPLU SRL\nCUI 14399840 · J40/1/1997\n\n"
         "• Dosar nou în instanță: 1/1/2026 · Tribunalul Cluj · Civil · 01.12.2026\n"
         "• Compania nu mai este înregistrată în scopuri de TVA.\n\n"
-        "Identificate după nume. Preluate printr-o conexiune necriptată.\n\n"
+        "Identificate după nume.\n\n"
         "Verificat la 23.12.2026 · Doar cu scop informativ. Bazat pe date publice; verificați înainte de a decide."
     )

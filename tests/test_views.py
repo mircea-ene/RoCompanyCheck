@@ -549,14 +549,14 @@ def test_the_court_section(lang):
             "Cases found: 7\nSearched from: 23 December 2023\n",
             "Started by the company: 1\nBrought against the company: 3\nInsolvency cases of the company itself: 1\n",
             "By category\nLitigii cu profesioniştii: 4\nCivil: 3\n",
-            "Matched by name. Fetched over an unencrypted connection.",
+            "Matched by name.",
         ),
         "ro": (
             "⚖️ Dosare în instanță\n",
             "Dosare găsite: 7\nCăutare începând cu: 23.12.2023\n",
             "Pornite de companie: 1\nPornite împotriva companiei: 3\nDosare de insolvență ale companiei: 1\n",
             "Pe categorii\nLitigii cu profesioniştii: 4\nCivil: 3\n",
-            "Identificate după nume. Preluate printr-o conexiune necriptată.",
+            "Identificate după nume.",
         ),
     }
     for part in expected[lang]:
@@ -581,12 +581,15 @@ def test_many_categories_are_cut_and_the_pdf_has_them():
 def test_who_is_suing_and_the_creditors(lang):
     text = raw(make(cases=detailed_courts()), "suing", lang)
     for name in (SUING, SUING_PERSON, CREDITOR):
-        assert f"• <code>{name}</code>\n" in text
+        assert f"<b>{name}</b>\n" in text
+    assert f"\n\n1. <b>{SUING}</b>\n" in text and f"\n\n2. <b>{SUING_PERSON}</b>\n" in text
+    # The only one of its list has no number.
+    assert f"\n\n<b>{CREDITOR}</b>\n" in text
     assert text.index(SUING_PERSON) < text.index(TEXTS[lang]["details.creditors"]) < text.index(CREDITOR)
     for key in ("chat.no_proof", "chat.same_name", "details.appeal_note", "details.creditors_note"):
         assert text.count(TEXTS[lang][key]) == 1, key
     assert ("latest filed on 3 February 2026" if lang == "en" else "cel mai nou din 03.02.2026") in shown(text)
-    assert TEXTS[lang]["report.matched_by_name"] in text and TEXTS[lang]["report.unencrypted"] in text
+    assert TEXTS[lang]["report.matched_by_name"] in text
     assert TEXTS[lang]["chat.partial"] not in text
 
 
@@ -629,7 +632,7 @@ def test_the_first_ten_and_what_the_pdf_has(kind, count, more, said):
 def test_very_long_names_leave_room_for_fewer():
     long = parties(100, "{n:03}" + "😀" * 117)
     text = raw(make(cases=detailed_courts(suing=long, creditors=long), name="Ș" * 9000), "suing")
-    assert "• <code>000" in text and "• <code>009" not in text and text.count("The PDF has all of them.") == 2
+    assert "\n\n1. <b>000" in text and "<b>009" not in text and text.count("The PDF has all of them.") == 2
 
 
 def test_what_cannot_be_known_of_the_parties_is_said():
@@ -658,8 +661,8 @@ def test_courts_that_were_checked_in_part_not_at_all_or_long_ago(section):
 
 def test_the_representatives():
     text = raw(make(), "people")
-    assert f"• <code>{PERSON}</code>\n  administrator\n" in text
-    assert "• <code>PERSOANA DOI</code>\n  judicial liquidator\n" in text
+    assert f"1. <b>{PERSON}</b>\nadministrator\n\n" in text
+    assert "2. <b>PERSOANA DOI</b>\njudicial liquidator\n" in text
     # Once, with the link.
     assert text.count("data of 3 December 2026") == 1
 
@@ -795,7 +798,7 @@ def test_the_sources():
         "<b>VAT number in VIES:</b> checked",
     ):
         assert f"\n{line}\n" in text
-    assert "Matched by name. Fetched over an unencrypted connection." in text
+    assert "Matched by name." in text
     page = '<a href="https://source.example/page">source.example</a>'
     # The date of the data only where it is another one.
     assert text.count(f"🔗 {page} · retrieved 23 December 2026\n") == 6
@@ -1015,10 +1018,10 @@ def test_the_contracts_in_romanian():
         "Acorduri-cadru: 2\n"
         "În baza unui acord-cadru: 7\n"
         "Cumpărători diferiți: 4\n"
-        "Cele mai noi întâi:\n"
-        "• COMUNA EXEMPLU\n  03.02.2026 · fără valoare publicată · în baza unui acord-cadru\n"
-        "• COMUNA EXEMPLU\n  09.01.2026 · 1.234.567 lei · acord-cadru\n"
-        "• COMUNA EXEMPLU\n  03.02.2026 · 5 lei\n"
+        "\nCele mai noi întâi:\n\n"
+        "1. COMUNA EXEMPLU\n03.02.2026 · fără valoare publicată · în baza unui acord-cadru\n\n"
+        "2. COMUNA EXEMPLU\n09.01.2026 · 1.234.567 lei · acord-cadru\n\n"
+        "3. COMUNA EXEMPLU\n03.02.2026 · 5 lei\n\n"
         "Altele, care nu apar aici: 11\n"
         "\n"
         "Valorile sunt cele publicate, pentru întregul contract, chiar dacă îl împart mai multe companii, "
@@ -1027,9 +1030,9 @@ def test_the_contracts_in_romanian():
     assert (
         "\n\n🇪🇺 Licitații europene\n"
         "Anunțuri de atribuire cu compania printre câștigători: 2\n"
-        "Cele mai noi întâi:\n"
-        "• COMUNA EXEMPLU\n  anunțul 7-2026 din 03.02.2026\n"
-        "• cumpărător nemenționat\n  anunțul 6-2026 din 02.01.2025\n"
+        "\nCele mai noi întâi:\n\n"
+        "1. COMUNA EXEMPLU\nanunțul 7-2026 din 03.02.2026\n\n"
+        "2. cumpărător nemenționat\nanunțul 6-2026 din 02.01.2025\n"
         "\n"
         "TED este jurnalul UE"
     ) in text
@@ -1100,7 +1103,7 @@ def test_notices_that_could_not_be_matched_are_told(lang):
     text = read(make(ted=listed, lang=lang), "contracts", lang)
     # All that are certain are there, so nothing is said to be missing from the list.
     total = texts["tenders.total"].format(count=texts["awards.at_least"].format(count=2))
-    assert f"{total}\n⚠️ {unmatched}\n{texts['awards.newest']}\n" in text
+    assert f"{total}\n⚠️ {unmatched}\n\n{texts['awards.newest']}\n\n1. " in text
     assert texts["awards.more"].partition("{")[0] not in text
 
     alone = make(ted=tenders(partial=True, more=True, unmatched=2), lang=lang)
@@ -1124,7 +1127,7 @@ def test_the_chat_lists_fewer_contracts_when_they_do_not_fit():
     ted = tenders(contracts=10, newest=[eu_award(n, buyer=long) for n in range(10)])
     text = read(make(seap=seap, ted=ted), "contracts")
 
-    assert text.count("• INSTITUȚIA") == 10
+    assert len(re.findall(r"\n\n\d+\. INSTITUȚIA", text)) == 10
     assert "More, not listed here: 304\nThe PDF has the newest 10.\n" in text
     assert "More, not listed here: 5\nThe PDF has all of them.\n" in text
 
@@ -1200,11 +1203,11 @@ def test_the_eu_projects_in_romanian():
         "31.08.2025 (POIM, POR, POCU, POC, POAT), "
         "16.09.2024 (POCA, POAD)\n"
         "Proiecte găsite: 12\n"
-        "Cele mai noi întâi:\n"
-        "• Extinderea atelierului\n"
-        "  POR (regional) · finalizat · început la 03.02.2019 · 2.345.678 lei\n"
-        "• fără titlu publicat\n"
-        "  POCU (capital uman) · contract reziliat · fără valoare publicată\n"
+        "\nCele mai noi întâi:\n\n"
+        "1. Extinderea atelierului\n"
+        "POR (regional) · finalizat · început la 03.02.2019 · 2.345.678 lei\n\n"
+        "2. fără titlu publicat\n"
+        "POCU (capital uman) · contract reziliat · fără valoare publicată\n\n"
         "Altele, care nu apar aici: 10\n"
         "\n"
         "Valoarea este a întregului proiect, așa cum a fost publicată, nu suma primită de companie. Sunt acoperite "
@@ -1276,7 +1279,7 @@ def test_long_names_in_all_three_parts_fit_in_one_message(lang):
     text = read(make(seap=seap, ted=ted, funds=funds, lang=lang), "contracts", lang)
 
     # As many of each.
-    counts = [part.count("• ") for part in re.split("🇪🇺|💶", text)]
+    counts = [len(re.findall(r"\n\n(?:\d+\. )?INSTITUȚIA", part)) for part in re.split("🇪🇺|💶", text)]
     assert len(set(counts)) == 1 and counts[0] >= 1
     assert text.count(TEXTS[lang]["chat.pdf_newest"].format(count=10)) == 3
 
