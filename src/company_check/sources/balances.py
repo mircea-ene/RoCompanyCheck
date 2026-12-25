@@ -249,9 +249,10 @@ async def fetch_older(
 ) -> Older:
     """The company's balance sheets of the years from FIRST_YEAR to `before`, which is not one of them.
 
-    An imported year is read from the table. ANAF is asked for a later one that is not imported, once `after` is done:
-    it allows one request a second, and the newer years must not wait for these. All of them have one time limit: the
-    report waits for these years, which are only for the user.
+    An imported year is read from the table. From FIRST_LIVE_YEAR on, ANAF is asked for a year that is not imported or
+    has no row for the company, because the files lack the balance sheets filed after they were made. It is asked once
+    `after` is done: it allows one request a second, and the newer years must not wait for these. All of them have one
+    time limit: the report waits for these years, which are only for the user.
     """
     imported, facts = set(), []
     try:
@@ -259,7 +260,8 @@ async def fetch_older(
     except Exception as error:
         log_failure(logger, _FINANCIALS_SOURCE, error)
     missing = [year for year in range(FIRST_YEAR, min(before, FIRST_LIVE_YEAR)) if year not in imported]
-    live = [year for year in range(FIRST_LIVE_YEAR, before) if year not in imported]
+    found = {fact.as_of.year for fact in facts}
+    live = [year for year in range(FIRST_LIVE_YEAR, before) if year not in found]
     if live and after:
         await after
     # One year at a time, because the answer for several does not say which of them failed.
@@ -277,5 +279,6 @@ async def fetch_older(
                     facts += result.facts
     except TimeoutError as error:
         log_failure(logger, _FINANCIALS_SOURCE, error)
+    # Also an imported year: its file alone cannot show that there is no balance sheet.
     missing += [year for year in live if year not in answered]
     return Older(facts=sorted(facts, key=lambda fact: fact.as_of), since=FIRST_YEAR, missing=missing)

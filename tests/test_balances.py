@@ -583,3 +583,59 @@ async def test_a_cancelled_check_stops_asking_for_older_years(pool, anaf):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert anaf.asked == [[2019]]
+
+
+async def imported_without_the_company(pool, portal) -> None:
+    """2018, 2022 and 2023 are imported, and only 2023 has a row for the company 11."""
+    portal.add(2018, "WEB_UU_AN2018.txt", table((12, 100)))
+    portal.add(2022, "WEB_UU_AN2022.txt", table((12, 100)))
+    portal.add(2023, "WEB_UU_AN2023.txt", table((11, 900)))
+    await run(pool, portal)
+
+
+async def test_a_recent_year_without_a_row_is_asked_from_anaf(pool, portal, anaf):
+    await imported_without_the_company(pool, portal)
+
+    older = await balances.fetch_older(pool, None, 11, 2024)
+
+    # In order, together with the years that are not imported. Not 2018, which is before those of ANAF, nor 2023.
+    assert anaf.asked == [[2019], [2020], [2021], [2022]]
+    assert revenue_years(older) == [2019, 2020, 2021, 2022, 2023]
+    (found,) = [fact for fact in older.facts if fact.id == "anaf_financials.net_revenue.2022"]
+    assert found.source_url == "https://source.example/page"
+    assert older.missing == list(range(2008, 2018))
+
+
+async def test_a_recent_year_that_anaf_does_not_have_either_is_not_missing(pool, portal, anaf):
+    await imported_without_the_company(pool, portal)
+    anaf.answers = {2022: "none"}
+
+    older = await balances.fetch_older(pool, None, 11, 2024)
+
+    assert revenue_years(older) == [2019, 2020, 2021, 2023]
+    assert older.missing == list(range(2008, 2018))
+
+
+@pytest.mark.parametrize("answer", ["failed", "partial", "hang"])
+async def test_a_recent_year_without_a_row_is_missing_if_anaf_does_not_answer(pool, portal, anaf, monkeypatch, answer):
+    monkeypatch.setattr(balances, "LIVE_TIMEOUT_SECONDS", 0.2)
+    await imported_without_the_company(pool, portal)
+    anaf.answers = {2022: answer}
+
+    older = await asyncio.wait_for(balances.fetch_older(pool, None, 11, 2024), 5)
+
+    assert revenue_years(older) == [2019, 2020, 2021, 2023]
+    assert older.missing == [*range(2008, 2018), 2022]
+
+
+async def test_anaf_is_not_asked_when_the_imported_years_have_rows(pool, portal, anaf):
+    for year in (2019, 2020):
+        portal.add(year, f"WEB_UU_AN{year}.txt", table((11, 100)))
+    await run(pool, portal)
+    # Nor is it waited for: there is nothing to ask.
+    never = asyncio.get_running_loop().create_future()
+
+    older = await asyncio.wait_for(balances.fetch_older(pool, None, 11, 2021, after=never), 5)
+
+    assert anaf.asked == []
+    assert revenue_years(older) == [2019, 2020]
