@@ -84,7 +84,7 @@ def _source_lines(report: Report, result: SourceResult, lang: Lang) -> list[str]
         # These are files, so their own date matters too.
         as_of = page.as_of if result.source in ("registry", "contracts", "sanctions") else None
         links.append(f"  {page.url} ({dates(page.retrieved_at, as_of, lang)})")
-    noted = result.source in ("registry", "vies", "sanctions")
+    noted = result.source in ("registry", "vies", "tenders", "sanctions")
     notes = [f"  {note}" for note in result_notes(report, result, lang)] if noted else []
     about = [*missing_quarters(result, lang), *project_dates(result, lang), *project_gaps(result, lang)]
     notes += [f"  {text}" for text in about]

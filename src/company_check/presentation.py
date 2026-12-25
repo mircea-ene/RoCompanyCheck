@@ -55,7 +55,7 @@ def source_line(source: str, status: str, lang: Lang) -> str:
 def not_in_report(report: Report, lang: Lang, sources: Sequence[str] = SOURCES) -> list[tuple[str, str]]:
     """The name of each of `sources` that was added after this report was made, and that it is not in it."""
     lacking = [source for source in sources if report.result(source) is None]
-    return [(_name(source, lang), TEXTS[lang]["details.not_in_report"]) for source in lacking]
+    return [(_name(source, lang), TEXTS[lang][f"details.not_in_report.{number_of(source)}"]) for source in lacking]
 
 
 def status_of(result: SourceResult) -> str:
@@ -168,12 +168,26 @@ def _sanction_notes(result: SourceResult, lang: Lang) -> list[str]:
     ]
 
 
+def _tender_notes(result: SourceResult, lang: Lang) -> list[str]:
+    """That there may be more EU tenders than were counted, which does not make the result partial if some were."""
+    if not (awards := result.awards):
+        return []
+    texts, notes = TEXTS[lang], []
+    if awards.more and awards.total:
+        notes.append(texts["tenders.total"].format(count=texts["awards.at_least"].format(count=awards.total)))
+    if awards.unmatched:
+        notes.append(texts["tenders.unmatched"].format(count=awards.unmatched))
+    return notes
+
+
 def result_notes(report: Report, result: SourceResult, lang: Lang) -> list[str]:
     """What the reader must know about a source in this report."""
     if result.source == "registry":
         return old_registry(result.as_of, report.created_at.astimezone(BUCHAREST).date(), lang)
     if result.source == "sanctions":
         return _sanction_notes(result, lang)
+    if result.source == "tenders":
+        return _tender_notes(result, lang)
     if any(fact.id == "vies.valid" and fact.value is False for fact in result.facts):
         return [TEXTS[lang]["vies.invalid"]]
     return source_notes(result.source, lang)

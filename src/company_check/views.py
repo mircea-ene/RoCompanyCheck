@@ -435,7 +435,7 @@ def _partial(result: SourceResult, lang: Lang) -> list[str]:
 def _without_overview(title: str, result: SourceResult, lang: Lang) -> list[str]:
     """A section for courts that were not checked, or were before the overview existed."""
     old = result.status == "ok"
-    said = TEXTS[lang]["details.not_in_report"] if old else _source_line(result, lang)
+    said = TEXTS[lang]["details.not_in_report.many"] if old else _source_line(result, lang)
     return [title, said, *(["", *_court_origin(result, lang)] if old else [])]
 
 
@@ -573,7 +573,7 @@ def _sources(report: Report, lang: Lang) -> list[str]:
         name, status = status_text(result.source, status_of(result), lang)
         mark = "⚠️ " if result.partial or result.status == "failed" else ""
         lines += ["", f"{mark}<b>{name}:</b> {status}"]
-        if result.source == "registry":
+        if result.source in ("registry", "tenders"):
             lines += [f"⚠️ {note}" for note in result_notes(report, result, lang)]
         elif result.status != "failed" and (notes := result_notes(report, result, lang)):
             lines.append(" ".join(notes))

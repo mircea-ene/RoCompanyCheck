@@ -289,6 +289,6 @@ def test_the_tax_status_and_vies(lang):
     busy, old = text_with(SourceResult(source="vies", status="failed", facts=[])), text_with()
     name = texts["source.vies"][1:]
     assert squashed(f"{name}: {texts['status.one.failed']}") in busy
-    assert squashed(f"{name}: {texts['details.not_in_report']}") in old
+    assert squashed(f"{name}: {texts['details.not_in_report.one']}") in old
     for text in (busy, old):
         assert squashed(texts["fact.valid"]) not in text

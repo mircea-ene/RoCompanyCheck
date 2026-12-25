@@ -225,8 +225,9 @@ def test_nobody_sues_besides_the_creditors(lang):
 
 def test_a_report_from_before_the_list_of_creditors():
     old = detailed_courts(suing=[], creditors=None)
-    for title in ("details.suing", "details.creditors"):
-        assert section(make(cases=old), title)[0] == TEXTS["en"]["details.not_in_report"]
+    for lang in ("ro", "en"):
+        for title, number in (("details.suing", "many"), ("details.creditors", "people")):
+            assert section(make(cases=old), title, lang)[0] == TEXTS[lang][f"details.not_in_report.{number}"]
 
 
 @pytest.mark.parametrize("name", ["", "partial"])
@@ -240,7 +241,7 @@ def test_nobody_sues(name):
 def test_courts_that_failed_or_were_checked_before_the_overview(title):
     assert section(make(cases=failed("courts")), title) == ["Court cases: could not be checked"]
     old = courts().model_copy(update={"overview": None})
-    assert section(make(cases=old), title) == [TEXTS["en"]["details.not_in_report"]]
+    assert section(make(cases=old), title, "ro") == [TEXTS["ro"]["details.not_in_report.many"]]
 
 
 def test_balance_sheets_that_failed_or_do_not_exist():
@@ -287,8 +288,8 @@ def test_a_file_that_names_nobody_and_a_partial_one():
 def test_a_report_without_representatives():
     report = make()
     results = [result.model_copy(update={"representatives": None}) for result in report.results]
-    lines = section(report.model_copy(update={"results": results}), "details.people")
-    assert lines == [TEXTS["en"]["details.not_in_report"]]
+    lines = section(report.model_copy(update={"results": results}), "details.people", "ro")
+    assert lines == [TEXTS["ro"]["details.not_in_report.people"]]
 
 
 # --- In the PDF ---
@@ -356,7 +357,7 @@ def test_the_tax_status_in_the_command_line(lang):
     name = f"{texts['source.vies'][0].upper()}{texts['source.vies'][1:]}"
     # In the section, and among the sources.
     assert printed(failed("vies")).count(f"- {name}: {texts['status.one.failed']}\n") == 2
-    assert printed().count(f"- {name}: {texts['details.not_in_report']}\n") == 2
+    assert printed().count(f"- {name}: {texts['details.not_in_report.one']}\n") == 2
     assert texts["fact.valid"] not in printed() + printed(failed("vies"))
 
 
@@ -427,11 +428,11 @@ def test_contracts_that_were_not_checked_or_are_not_in_the_report(lang):
 
     for source, title in (("contracts", "section.contracts"), ("tenders", "details.tenders")):
         name = f"{texts[f'source.{source}'][0].upper()}{texts[f'source.{source}'][1:]}"
-        assert section(old, title, lang) == [texts["details.not_in_report"]]
+        assert section(old, title, lang) == [texts["details.not_in_report.many"]]
         assert section(lost, title, lang) == [f"{name}: {texts['status.many.failed']}"]
         assert texts[f"{source}.none.gaps"] in section(partly, title, lang)
         for report, said in (
-            (old, texts["details.not_in_report"]),
+            (old, texts["details.not_in_report.many"]),
             (lost, texts["status.many.failed"]),
             (partly, texts["status.many.partial"]),
         ):
@@ -485,11 +486,11 @@ def test_eu_projects_that_were_not_checked_or_are_not_in_the_report(lang):
     name = f"{texts['source.eu_funds'][0].upper()}{texts['source.eu_funds'][1:]}"
     said = texts["funds.unclear"].format(count=3)
 
-    assert section(old, "details.eu_funds", lang) == [texts["details.not_in_report"]]
+    assert section(old, "details.eu_funds", lang) == [texts["details.not_in_report.many"]]
     assert section(lost, "details.eu_funds", lang) == [f"{name}: {texts['status.many.failed']}"]
     assert said in section(unclear, "details.eu_funds", lang)
     for report, status in (
-        (old, texts["details.not_in_report"]),
+        (old, texts["details.not_in_report.many"]),
         (lost, texts["status.many.failed"]),
         (unclear, texts["status.many.partial"]),
     ):
@@ -497,6 +498,26 @@ def test_eu_projects_that_were_not_checked_or_are_not_in_the_report(lang):
         assert f"- {name}: {status}\n" in cli._report_text(report, lang, details=False)
     assert f"\n  {said}\n" in cli._report_text(unclear, lang, details=False)
     assert pdf_text(unclear, lang).count(squashed(said)) == 1
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_command_line_and_the_pdf_say_which_tenders_are_left_out(lang):
+    texts, old = TEXTS[lang], make()
+    ted = tenders(contracts=2, more=True, unmatched=3, newest=[eu_award(), eu_award(2)])
+    report = old.model_copy(update={"results": [*old.results, ted]})
+    name = f"{texts['source.tenders'][0].upper()}{texts['source.tenders'][1:]}"
+    notes = (
+        texts["tenders.total"].format(count=texts["awards.at_least"].format(count=2)),
+        texts["tenders.unmatched"].format(count=3),
+    )
+
+    printed = cli._report_text(report, lang, details=False)
+
+    assert f"- {name}: {texts['status.many.ok']}\n" in printed
+    assert all(f"\n  {note}\n" in printed for note in notes)
+    # Below the heading of the source, before its section.
+    heading = squashed(f"{name}: {texts['status.many.ok']}{notes[0]}{notes[1]}")
+    assert heading in pdf_text(report, lang)
 
 
 def test_an_amount_in_another_currency_is_never_shown_as_lei():
@@ -536,7 +557,7 @@ def test_the_sanctions_list_in_the_command_line_and_in_the_pdf(lang):
     name = f"{texts['source.sanctions'][0].upper()}{texts['source.sanctions'][1:]}"
     for report, status in (
         (with_list(failed("sanctions")), texts["status.one.failed"]),
-        (with_list(), texts["details.not_in_report"]),
+        (with_list(), texts["details.not_in_report.one"]),
     ):
         printed = cli._report_text(report, lang, True)
         assert printed.count(f"- {name}: {status}\n") == 2 and texts["sanctions.people"] not in printed

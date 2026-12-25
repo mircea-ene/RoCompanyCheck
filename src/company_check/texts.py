@@ -127,7 +127,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "fact.vat_since": "VAT payer since",
         "fact.vat_cash": "VAT on collection (cash accounting)",
         "fact.vat_split": "Split VAT",
-        "fact.e_invoice": "RO e-Factura (e-invoicing)",
+        "fact.e_invoice": "Listed in the RO e-Factura (e-invoicing) register",
         "fact.valid": "VAT number valid for trade in the EU (VIES)",
         "fact.inactive": "Inactive at ANAF",
         "fact.inactive_since": "Inactive since",
@@ -187,11 +187,14 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "where you can look the company up:",
         "details.pledges": "Security over movable assets",
         "details.pledges_note": "The bot does not check pledges and other security over the company's movable assets. "
-        "They are in the public register RNPM, where you must search yourself, because the site checks that a person "
-        "is searching:",
+        "They are in the public register RNPM, where you must search yourself, because the site has an anti-robot "
+        "check:",
         "details.tenders": "EU tenders",
         "details.eu_funds": "EU-funded projects",
-        "details.not_in_report": "Not in this report. Check the company again to see it.",
+        # `one` and `many` as for `status`, and `people` for creditors and representatives.
+        "details.not_in_report.one": "Not in this report. Check the company again to see it.",
+        "details.not_in_report.many": "Not in this report. Check the company again to see it.",
+        "details.not_in_report.people": "Not in this report. Check the company again to see it.",
         "ratio.header": "Ratio",
         "ratio.debt_to_equity": "Total debt to equity (total debt divided by total equity)",
         "ratio.assets_to_debt": "Current assets to total debt (current assets divided by total debt)",
@@ -355,7 +358,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "finances.zeros": "All the figures are zero.",
         "tax.note": "Not checked by this bot. Look the company up in ANAF's list:",
         "pledges.note": "Pledges and other security are not checked by this bot. Search RNPM, the public register, "
-        "yourself: the site checks that a person is searching.",
+        "yourself: the site has an anti-robot check.",
         "sanctions.none": "No organisation with this name on the EU sanctions list of {date}.",
         "sanctions.one": "The company's name is the same as that of an organisation on the EU sanctions list of "
         "{date}.",
@@ -371,7 +374,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "bot.start": "👋 <b>I check Romanian companies</b>\n\n"
         "Send me the CUI or the name of a company. I show what public data says about it:\n\n"
         "📊 balance sheets\n⚖️ court cases\n👥 legal representatives\n"
-        "🏛 status at ANAF and the trade registry\n\n/check – then a CUI or a name\n"
+        "🏛 status at ANAF and the trade registry\n🏗 public contracts and EU-funded projects\n"
+        "🇪🇺 the EU sanctions list (by name)\n\n/check – then a CUI or a name\n"
         "/watches – the companies you watch",
         "bot.refused": "🔒 <b>Private bot</b>\nYour Telegram ID: {id}\nSend it to the owner to get access.",
         "bot.check_usage": "Write the CUI or the name after the command, for example: /check 14399840",
@@ -383,7 +387,9 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "bot.interrupted": "The check was interrupted because the bot is stopping. Ask again later.",
         "bot.report_gone": "The report is no longer stored.",
         "bot.list_gone": "The list of companies is no longer available. Send the name again.",
-        "bot.watching": "🔔 <b>Watching</b> CUI {cui}\nI check once a day and write only if something changes.",
+        "bot.watching": "🔔 <b>Watching</b> CUI {cui}\nI check once a day and write only if something changes.\n"
+        "I do not watch the VAT number in VIES, public contracts, EU tenders, EU-funded projects or the EU sanctions "
+        "list.",
         "bot.already_watching": "🔔 <b>You already watch</b> CUI {cui}",
         "bot.watching_incomplete": "Not fully checked for this company: {sources}. "
         "Changes there may be reported late or not at all.",
@@ -585,8 +591,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "fact.vat_payer": "Plătitor de TVA",
         "fact.vat_since": "Plătitor de TVA din",
         "fact.vat_cash": "TVA la încasare",
-        "fact.vat_split": "TVA defalcat (split TVA)",
-        "fact.e_invoice": "RO e-Factura",
+        "fact.vat_split": "Plata defalcată a TVA (split TVA)",
+        "fact.e_invoice": "Înscrisă în Registrul RO e-Factura",
         "fact.valid": "Cod de TVA valabil pentru comerțul în UE (VIES)",
         "fact.inactive": "Inactivă la ANAF",
         "fact.inactive_since": "Inactivă din",
@@ -647,11 +653,14 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "de datorii, unde puteți căuta compania:",
         "details.pledges": "Garanții reale mobiliare",
         "details.pledges_note": "Botul nu verifică gajurile și alte garanții asupra bunurilor mobile ale companiei. "
-        "Ele sunt înscrise în registrul public RNPM, unde trebuie să căutați dumneavoastră, pentru că site-ul verifică "
-        "dacă cel care caută este o persoană:",
+        "Ele sunt înscrise în registrul public RNPM, unde trebuie să căutați dumneavoastră, pentru că site-ul cere o "
+        "verificare anti-robot:",
         "details.tenders": "Licitații europene",
         "details.eu_funds": "Proiecte cu fonduri europene",
-        "details.not_in_report": "Nu apare în acest raport. Verificați din nou compania pentru a vedea.",
+        # `one` and `many` as for `status`, and `people` for creditors and representatives.
+        "details.not_in_report.one": "Nu apare în acest raport. Verificați din nou compania pentru a vedea.",
+        "details.not_in_report.many": "Nu apar în acest raport. Verificați din nou compania pentru a le vedea.",
+        "details.not_in_report.people": "Nu apar în acest raport. Verificați din nou compania pentru a-i vedea.",
         "ratio.header": "Indicator",
         "ratio.debt_to_equity": "Datorii totale raportate la capitaluri proprii (datorii totale împărțite la "
         "capitaluri proprii)",
@@ -725,7 +734,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "awards.framework": "acord-cadru",
         "awards.call_off": "în baza unui acord-cadru",
         "awards.notice": "anunțul {number} din {date}",
-        "funds.covered": "Programe verificate, cu data dată de cel care publică listele: {lists}",
+        "funds.covered": "Programe verificate, cu data fiecărei liste, așa cum a fost publicată: {lists}",
         "funds.missing": "Liste care lipsesc sau nu se pot citi: {programmes}. Pot fi mai multe proiecte.",
         "funds.unclear": "Proiecte care pot fi ale altei companii: {count}. O altă companie are sau a avut același "
         "nume ori lista dă altă formă juridică.",
@@ -771,7 +780,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "key.frameworks": "acorduri-cadru: {count}",
         "gaps.failed": "Nu s-au putut verifica: {sources}",
         "gaps.partial": "Verificate doar parțial: {sources}",
-        "gaps.missing": "Nu apar în acest raport: {sources}. Verificați din nou compania pentru a vedea.",
+        "gaps.missing": "Lipsește din acest raport: {sources}. Verificați din nou compania pentru a vedea rezultatul.",
         "years.one": "Bilanțul din {years} nu s-a putut verifica.",
         "years.many": "Cel puțin unul dintre acești ani nu s-a putut verifica: {years}.",
         "years.some": "Nu toți anii s-au putut verifica.",
@@ -818,7 +827,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "finances.zeros": "Toate cifrele sunt zero.",
         "tax.note": "Neverificate de acest bot. Căutați compania în lista ANAF:",
         "pledges.note": "Gajurile și alte garanții nu sunt verificate de acest bot. Căutați dumneavoastră în RNPM, "
-        "registrul public: site-ul verifică dacă cel care caută este o persoană.",
+        "registrul public: site-ul cere o verificare anti-robot.",
         "sanctions.none": "Nicio organizație cu acest nume pe lista de sancțiuni a UE din {date}.",
         "sanctions.one": "Numele companiei este același cu al unei organizații de pe lista de sancțiuni a UE din "
         "{date}.",
@@ -834,7 +843,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "bot.start": "👋 <b>Verific companii din România</b>\n\n"
         "Trimiteți CUI-ul sau numele unei companii. Vă arăt ce spun datele publice despre ea:\n\n"
         "📊 bilanțurile\n⚖️ dosarele din instanțe\n👥 reprezentanții legali\n"
-        "🏛 starea la ANAF și la registrul comerțului\n\n/check – apoi un CUI sau un nume\n"
+        "🏛 starea la ANAF și la registrul comerțului\n🏗 contractele publice și proiectele europene\n"
+        "🇪🇺 lista de sancțiuni a UE (după nume)\n\n/check – apoi un CUI sau un nume\n"
         "/watches – companiile urmărite",
         "bot.refused": "🔒 <b>Bot privat</b>\nID-ul dumneavoastră Telegram: {id}\n"
         "Trimiteți-l proprietarului pentru acces.",
@@ -847,7 +857,9 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "bot.interrupted": "Verificarea a fost întreruptă pentru că botul se oprește. Cereți din nou mai târziu.",
         "bot.report_gone": "Raportul nu mai este păstrat.",
         "bot.list_gone": "Lista de companii nu mai este disponibilă. Trimiteți din nou numele.",
-        "bot.watching": "🔔 <b>Urmăresc</b> CUI {cui}\nVerific o dată pe zi și scriu doar dacă se schimbă ceva.",
+        "bot.watching": "🔔 <b>Urmăresc</b> CUI {cui}\nVerific o dată pe zi și scriu doar dacă se schimbă ceva.\n"
+        "Nu urmăresc codul de TVA în VIES, contractele publice, licitațiile și proiectele europene și nici lista de "
+        "sancțiuni a UE.",
         "bot.already_watching": "🔔 <b>Urmăriți deja</b> CUI {cui}",
         "bot.watching_incomplete": "Neverificate complet pentru această companie: {sources}. "
         "Schimbările de acolo pot fi anunțate târziu sau deloc.",

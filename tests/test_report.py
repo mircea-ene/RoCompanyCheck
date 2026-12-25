@@ -380,6 +380,22 @@ async def test_progress_arrives_once_per_source_as_each_finishes(deps, sources):
     ]
 
 
+async def test_progress_says_what_was_checked_only_in_part(deps, sources):
+    sources.results |= {
+        "courts": courts(partial=True),
+        "tenders": tenders(partial=True, more=True),
+        "vies": SourceResult(source="vies", status="failed", facts=[], partial=True),
+    }
+    events = {}
+
+    async def on_progress(event):
+        events[event.source] = event.status
+
+    await report.build_report(CUI, "en", deps, on_progress)
+
+    assert (events["courts"], events["tenders"], events["vies"]) == ("partial", "partial", "failed")
+
+
 async def test_a_failing_progress_callback_does_not_stop_the_report(deps, caplog):
     async def on_progress(event):
         raise RuntimeError("SECRET NAME")

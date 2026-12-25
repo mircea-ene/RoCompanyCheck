@@ -273,7 +273,7 @@ def _parties_section(
 def suing_section(result: SourceResult, lang: Lang, most: int | None = None) -> Section:
     """Who sues the company, at most so many of them."""
     if result.overview.creditors is None:
-        none = "details.not_in_report"
+        none = "details.not_in_report.many"
     elif result.overview.creditors:
         none = "suing.only_insolvency.gaps" if result.partial else "suing.only_insolvency"
     else:
@@ -286,7 +286,7 @@ def creditors_section(result: SourceResult, lang: Lang, most: int | None = None)
     if not result.overview.own_insolvency:
         return None
     # Every such case has a creditor or is counted as one without, so only an older report has nothing to say.
-    return _parties_section(result, lang, "creditors", most, "details.not_in_report")
+    return _parties_section(result, lang, "creditors", most, "details.not_in_report.people")
 
 
 def _role(role: str, lang: Lang) -> str:
@@ -298,7 +298,7 @@ def people_section(result: SourceResult, lang: Lang) -> Section:
     texts = TEXTS[lang]
     known = result.representatives
     if known is None:
-        return Section(texts["details.people"], [Line(texts["details.not_in_report"])], [], [])
+        return Section(texts["details.people"], [Line(texts["details.not_in_report.people"])], [], [])
     lines = [Line(_role(person.role, lang), person.name) for person in known.people]
     if known.more:
         lines.append(Line(texts["people.more"].format(count=known.more)))
@@ -346,7 +346,7 @@ def awards_section(report: Report, source: str, lang: Lang, most: int | None = N
     texts = TEXTS[lang]
     title, result = texts[AWARD_TITLES[source]], report.result(source)
     if result is None:
-        return Section(title, [Line(texts["details.not_in_report"])], [], [])
+        return Section(title, [Line(texts["details.not_in_report.many"])], [], [])
     if (awards := result.awards) is None:
         return Section(title, [Line(source_line(source, status_of(result), lang))], [], pages(result))
 
@@ -397,7 +397,7 @@ def projects_section(report: Report, lang: Lang, most: int | None = None) -> Sec
     texts = TEXTS[lang]
     title, result = texts["details.eu_funds"], report.result("eu_funds")
     if result is None:
-        return Section(title, [Line(texts["details.not_in_report"])], [], [])
+        return Section(title, [Line(texts["details.not_in_report.many"])], [], [])
     if (projects := result.projects) is None:
         return Section(title, [Line(source_line(result.source, status_of(result), lang))], [], pages(result))
     lines = [Line(text) for text in project_dates(result, lang)]
@@ -452,7 +452,9 @@ def sections(report: Report, lang: Lang) -> list[Section]:
             found.append(creditors)
     else:
         # A report from before the overview has cases, but nothing about their parties.
-        line = texts["details.not_in_report"] if cases.status == "ok" else source_line("courts", cases.status, lang)
+        line = (
+            texts["details.not_in_report.many"] if cases.status == "ok" else source_line("courts", cases.status, lang)
+        )
         found += [without(title, cases, line) for title in ("details.overview", "details.suing")]
     found += [awards_section(report, source, lang) for source in AWARD_TITLES]
     found.append(projects_section(report, lang))

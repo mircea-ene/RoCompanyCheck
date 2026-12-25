@@ -26,7 +26,7 @@ from aiogram.methods import (
     SetMyCommands,
 )
 from aiogram.types import Update
-from facts import HEALTHY_YEAR, SUING, SUING_PERSON, courts, detailed_courts, financials, sanctions
+from facts import HEALTHY_YEAR, SUING, SUING_PERSON, courts, detailed_courts, financials, sanctions, tenders
 from fakes import CUI, RISE, fake_bot, settings
 
 from company_check import bot as app
@@ -322,6 +322,15 @@ async def test_a_check_shows_progress_then_the_brief(chat, text):
     ]
     assert re.fullmatch(rf"watch:{CUI}:en:\d+:brief", watch_button)
     assert_no_previews(chat.session.requests)
+
+
+async def test_a_source_that_was_checked_only_in_part_says_so_while_the_check_runs(chat, sources):
+    sources.results["tenders"] = tenders(partial=True, more=True, unmatched=1)
+
+    await chat.say(str(CUI))
+
+    assert "EU tenders in TED: checked only in part" in chat.session.requests[-2].text
+    assert "EU tenders in TED: no data found" not in chat.session.requests[-2].text
 
 
 async def test_a_recent_report_is_shown_at_once(chat, sources):
@@ -1203,7 +1212,8 @@ async def test_a_watch_keeps_nothing_of_the_sanctions_list(chat, sources):
     await chat.tap(stamped(chat, "watch"))
 
     assert "sanctions" not in await chat.deps.pool.fetchval("SELECT baseline::text FROM watch")
-    assert "sanctions" not in " ".join(chat.texts()[1:])
+    # Nor does the message name the match: only that the list is not watched.
+    assert chat.texts()[1:] == [TEXTS["en"]["bot.watching"].format(cui=f"<code>{CUI}</code>")]
 
 
 async def test_stop_watching_under_the_brief(chat):
@@ -1307,13 +1317,36 @@ async def test_watching_names_the_sources_that_are_incomplete(chat, sources):
     assert "court cases, trade registry statuses" in chat.texts()[-1]
 
 
+@pytest.mark.parametrize(
+    ("lang", "said"),
+    [
+        (
+            "ro",
+            "Nu urmăresc codul de TVA în VIES, contractele publice, licitațiile și proiectele europene și nici lista "
+            "de sancțiuni a UE.",
+        ),
+        (
+            "en",
+            "I do not watch the VAT number in VIES, public contracts, EU tenders, EU-funded projects or the EU "
+            "sanctions list.",
+        ),
+    ],
+)
+async def test_watching_says_what_it_does_not_follow(chat, lang, said):
+    await chat.say(str(CUI), language=lang)
+
+    await chat.tap(stamped(chat, "watch"))
+
+    assert said in chat.texts()[-1]
+
+
 async def test_a_source_that_watches_do_not_follow_is_not_named_when_watching(chat, sources):
     sources.results["vies"] = SourceResult(source="vies", status="failed", facts=[])
     await chat.say(str(CUI))
 
     await chat.tap(stamped(chat, "watch"))
 
-    assert "Watching" in chat.texts()[-1] and "VIES" not in chat.texts()[-1]
+    assert chat.texts()[-1] == TEXTS["en"]["bot.watching"].format(cui=f"<code>{CUI}</code>")
 
 
 @pytest.mark.parametrize("action", ["unwatch", "remove"])

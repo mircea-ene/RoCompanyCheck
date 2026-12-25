@@ -650,7 +650,7 @@ def test_courts_that_were_checked_in_part_not_at_all_or_long_ago(section):
     assert "⚠️ Checked only in part: there may be more." in read(make(cases=partial), section)
     assert "Court cases: could not be checked" in read(make(cases=failed("courts")), section)
     old = courts().model_copy(update={"overview": None})
-    assert TEXTS["en"]["details.not_in_report"] in read(make(cases=old), section)
+    assert TEXTS["en"]["details.not_in_report.many"] in read(make(cases=old), section)
 
 
 # --- Representatives and sources ---
@@ -675,7 +675,7 @@ def test_representatives_of_a_registry_that_failed_altogether():
     report = make(registered=failed("registry"))
     results = [result.model_copy(update={"representatives": None}) for result in report.results]
     text = read(report.model_copy(update={"results": results}), "people")
-    assert "Could not be checked." in text and TEXTS["en"]["details.not_in_report"] not in text
+    assert "Could not be checked." in text and TEXTS["en"]["details.not_in_report.people"] not in text
 
 
 @pytest.mark.parametrize("section", ["people", "sources"])
@@ -850,8 +850,8 @@ def test_the_tax_status_in_romanian():
         "Plătitor de TVA: da\n"
         "Plătitor de TVA din: 01.07.1994\n"
         "TVA la încasare: nu\n"
-        "TVA defalcat (split TVA): da\n"
-        "RO e-Factura: da\n"
+        "Plata defalcată a TVA (split TVA): da\n"
+        "Înscrisă în Registrul RO e-Factura: da\n"
         "Inactivă la ANAF: nu\n"
         "Reactivată la: 06.05.2021\n"
         "Cod de TVA valabil pentru comerțul în UE (VIES): da\n"
@@ -909,7 +909,9 @@ def test_a_report_from_before_a_source_opens_in_every_section(section, lang):
     text = read(old, section, lang)
 
     # Neither an error nor an answer.
-    assert (TEXTS[lang]["details.not_in_report"] in text) == (section in ("tax", "contracts", "sources"))
+    one, many = (TEXTS[lang][f"details.not_in_report.{number}"] for number in ("one", "many"))
+    lacking = {"tax": {one}, "contracts": {many}, "sources": {one, many}}.get(section, set())
+    assert {said for said in (one, many) if said in text} == lacking
     assert TEXTS[lang]["fact.valid"] not in text and TEXTS[lang]["report.no_flags"] not in text.split("\n")
     # Of those it lacks, only the sanctions list can raise a flag.
     missing = TEXTS[lang]["gaps.missing"].format(sources=TEXTS[lang]["source.sanctions"])
@@ -1158,6 +1160,25 @@ def test_the_report_has_the_number_of_contracts_if_there_are_any(seap, line):
     assert (line in text) if line else "🏗" not in text
 
 
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_sources_say_which_tenders_are_left_out(lang):
+    """The tenders are not partial as long as some are certain, so that the report is reused."""
+    texts = TEXTS[lang]
+    minimum = f"⚠️ {texts['tenders.total'].format(count=texts['awards.at_least'].format(count=2))}\n"
+    unclear = f"⚠️ {texts['tenders.unmatched'].format(count=3)}\n"
+
+    def said(**values) -> tuple[bool, bool]:
+        text = read(make(ted=tenders(**values), lang=lang), "sources", lang)
+        return minimum in text, unclear in text
+
+    some = {"contracts": 2, "newest": [eu_award(), eu_award(2)]}
+    assert said(**some, more=True, unmatched=3) == (True, True)
+    assert said(**some, more=True) == (True, False)
+    assert said(**some) == (False, False)
+    assert said(partial=True, more=True, unmatched=3) == (False, True)
+    assert "0" not in read(make(ted=tenders(partial=True, more=True), lang=lang), "sources", lang).split("TED")[1][:60]
+
+
 # --- EU-funded projects ---
 
 
@@ -1175,7 +1196,7 @@ def test_the_eu_projects_in_romanian():
     )
     assert projects_part("ro", funds=funds) == (
         "💶 Proiecte cu fonduri europene\n"
-        "Programe verificate, cu data dată de cel care publică listele: 31.08.2025 (POIM, POR, POCU, POC, POAT), "
+        "Programe verificate, cu data fiecărei liste, așa cum a fost publicată: 31.08.2025 (POIM, POR, POCU, POC, POAT), "
         "16.09.2024 (POCA, POAD)\n"
         "Proiecte găsite: 12\n"
         "Cele mai noi întâi:\n"
@@ -1348,7 +1369,7 @@ def test_the_longest_texts_still_make_one_message(section):
     people = represented(people=[Representative(long, long)] * 10)
     tax = company(registration_status=long, vat_since=long, reactivated_on=long)
     seap = won(contracts=700, newest=[award("call_off", buyer=long, value=10**18)] * 10, missing=["2025-Q1"] * 9)
-    ted = tenders(partial=True, more=True, contracts=250, newest=[eu_award(buyer=long)] * 10)
+    ted = tenders(partial=True, more=True, contracts=250, unmatched=249, newest=[eu_award(buyer=long)] * 10)
     listed = [project(title=long, value=10**18, programme="POAD", stage="terminating")] * 10
     funds = eu_funds(*listed, total=40, missing=["POIM", "POR", "POCU"])
     on_list = sanctions(5, partial=True)
