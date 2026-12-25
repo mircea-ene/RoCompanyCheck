@@ -40,10 +40,10 @@ from aiogram.types import (
 from company_check import db, messages, views
 from company_check.cui import InvalidCui, is_meant_as_cui, parse_cui
 from company_check.find import InvalidName, find_companies
-from company_check.graph import WATCHED_SOURCES, Deps, Progress, open_deps
+from company_check.graph import Deps, Progress, open_deps
 from company_check.logs import kind_of
 from company_check.messages import Button
-from company_check.models import Report
+from company_check.models import WATCHED_SOURCES, Report
 from company_check.pdf import render_pdf
 from company_check.presentation import BUCHAREST, source_line
 from company_check.report import build_report, load_latest

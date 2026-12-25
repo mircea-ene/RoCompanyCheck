@@ -1,13 +1,16 @@
 """Postgres connection pool and tables."""
 
+import json
 from datetime import date, datetime
 
 import asyncpg
 
 from company_check.config import Settings
 
-# Any fixed number: it keeps two processes from creating the tables at once.
+# Advisory locks, any fixed numbers that differ: they keep two processes from creating the tables at once, and two
+# imports of the same dataset apart.
 _SCHEMA_LOCK = 7_301_001
+REGISTRY_LOCK, CONTRACTS_LOCK, FUNDS_LOCK, SANCTIONS_LOCK = 7_301_002, 7_301_003, 7_301_004, 7_301_005
 
 # Which look for new files is whose. They are stored, so they must never change.
 REGISTRY_LOOK, CONTRACTS_LOOK, FUNDS_LOOK, SANCTIONS_LOOK = 1, 2, 3, 4
@@ -191,6 +194,16 @@ async def save_report(pool: asyncpg.Pool, cui: int, lang: str, report: str, crea
     )
 
 
+async def forget_failed(connection: asyncpg.Connection, source: str) -> None:
+    """Drop the stored reports in which this source failed, at the end of the first import of its data.
+
+    Until then every report says that the source could not be checked. This must come last in the import, to leave as
+    little time as possible: a report saved from here to the commit says so until it is no longer fresh.
+    """
+    lacking = {"results": [{"source": source, "status": "failed"}]}
+    await connection.execute("DELETE FROM report_cache WHERE report @> $1::jsonb", json.dumps(lacking))
+
+
 async def count_check(pool: asyncpg.Pool, day: date, limit: int) -> bool:
     """Count one more check on `day`, unless that would pass `limit`. Return whether it was counted."""
     # One statement, so that checks at the same time cannot pass the limit together.
@@ -210,13 +223,11 @@ def _look_table(look_id: int) -> str:
     return "onrc_look" if look_id == REGISTRY_LOOK else "dataset_look"
 
 
-async def fetch_look(pool: asyncpg.Pool, look_id: int = REGISTRY_LOOK) -> asyncpg.Record | None:
+async def fetch_look(pool: asyncpg.Pool, look_id: int) -> asyncpg.Record | None:
     return await pool.fetchrow(f"SELECT looked_at, attempt, next_at FROM {_look_table(look_id)} WHERE id = $1", look_id)
 
 
-async def save_look(
-    pool: asyncpg.Pool, looked_at: datetime, attempt: int, next_at: datetime, look_id: int = REGISTRY_LOOK
-) -> None:
+async def save_look(pool: asyncpg.Pool, looked_at: datetime, attempt: int, next_at: datetime, look_id: int) -> None:
     await pool.execute(
         f"""
         INSERT INTO {_look_table(look_id)} VALUES ($4, $1, $2, $3)

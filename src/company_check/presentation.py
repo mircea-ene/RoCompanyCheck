@@ -6,6 +6,7 @@ from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from company_check.models import FLAG_SOURCES, SOURCES, Company, Fact, Report, SourceResult
+from company_check.sources.sanctions import OLD_AFTER
 from company_check.texts import TEXTS, Lang, format_date, format_quarter
 
 BUCHAREST = ZoneInfo("Europe/Bucharest")
@@ -13,6 +14,10 @@ BUCHAREST = ZoneInfo("Europe/Bucharest")
 _OLD_AFTER_DAYS = 60
 # The sources whose name is singular, and feminine in Romanian.
 _SINGULAR = ("anaf_company", "vies", "sanctions")
+# Those read from a file with a date of its own, which the command line shows beside the day of the import.
+DATED_SOURCES = ("registry", "contracts", "sanctions")
+# Those whose `result_notes` the command line shows among the sources. It leaves out what is always true of the courts.
+NOTED_SOURCES = ("registry", "vies", "tenders", "sanctions")
 _DATE_KEYS = (
     "registration_date",
     "vat_since",
@@ -164,7 +169,7 @@ def _sanction_notes(result: SourceResult, lang: Lang) -> list[str]:
         texts["sanctions.people"],
         texts["sanctions.checked"].format(date=listed_on, checked=day(result.retrieved_at, lang)),
         # Nothing else makes the result partial.
-        *([texts["sanctions.old"]] if result.partial else []),
+        *([texts["sanctions.old"].format(days=OLD_AFTER.days)] if result.partial else []),
     ]
 
 

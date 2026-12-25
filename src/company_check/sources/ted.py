@@ -10,7 +10,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from company_check.models import Award, Awards, SourceResult
-from company_check.sources.common import BUYER_LIMIT, NEWEST_AWARDS, log_failure, request_live
+from company_check.sources.common import BUYER_LIMIT, NEWEST_KEPT, log_failure, request_live
 from company_check.texts import fold, printable
 
 SEARCH_URL = "https://api.ted.europa.eu/v3/notices/search"
@@ -89,7 +89,7 @@ def _buyer(names: Any) -> str:
 def _award(notice: _Notice) -> Award:
     # The values in a notice are for all its winners together, so none is given as the company's.
     published = date.fromisoformat(notice.published[:10])
-    return Award(_buyer(notice.buyers), published, None, "", "notice", f"{NOTICE_URL}{notice.number}")
+    return Award(_buyer(notice.buyers), published, None, "notice", f"{NOTICE_URL}{notice.number}")
 
 
 async def fetch_tenders(client: httpx.AsyncClient, cui: int) -> SourceResult:
@@ -126,7 +126,7 @@ async def fetch_tenders(client: httpx.AsyncClient, cui: int) -> SourceResult:
             call_offs=0,
             # Not shown: one buyer can be written in several ways.
             buyers=len({fold(award.buyer) for award in found if award.buyer}),
-            newest=sorted(found, key=lambda award: award.signed, reverse=True)[:NEWEST_AWARDS],
+            newest=sorted(found, key=lambda award: award.signed, reverse=True)[:NEWEST_KEPT],
             since="",
             more=more,
             unmatched=unmatched,

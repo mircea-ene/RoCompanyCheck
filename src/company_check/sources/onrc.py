@@ -16,7 +16,7 @@ import httpx
 from pydantic import BaseModel
 
 from company_check.cui import InvalidCui, parse_cui
-from company_check.db import NAME_INDEXES
+from company_check.db import NAME_INDEXES, REGISTRY_LOCK
 from company_check.models import Fact, Representative, Representatives, SourceResult
 from company_check.names import search_name
 from company_check.rules import DEREGISTERED, OPERATING
@@ -61,9 +61,6 @@ MIN_FRACTION_OF_PREVIOUS = 0.5
 _PROGRESS_LINES = 500_000
 # Longer names, of which the file has none, would not fit in an index.
 _MAX_NAME = 500
-
-# Any fixed number: it keeps two imports from running at once.
-_IMPORT_LOCK = 7_301_002
 
 # How many of a company's representatives are named.
 _NAMED_PEOPLE = 10
@@ -401,7 +398,7 @@ async def import_latest(
     """
     today = today or datetime.now(ZoneInfo("Europe/Bucharest")).date()
     async with pool.acquire() as connection, connection.transaction():
-        if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", _IMPORT_LOCK):
+        if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", REGISTRY_LOCK):
             raise ImportRunningError("another registry import is running")
 
         file_date, firms = await _find_dataset(client, _FIRMS_QUERY, _FIRMS_TITLE, today)

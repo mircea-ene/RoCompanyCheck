@@ -19,8 +19,6 @@ from langgraph.graph.state import CompiledStateGraph
 from company_check.config import Settings
 from company_check.db import create_pool, init_schema
 from company_check.logs import kind_of
-from company_check.models import SOURCES as SOURCES
-from company_check.models import WATCHED_SOURCES as WATCHED_SOURCES
 from company_check.models import Company, Flag, Representatives, Sentence, SourceResult
 from company_check.presentation import status_of
 from company_check.rules import checked_balance_years, evaluate, facts_by_id

@@ -31,7 +31,6 @@ from company_check.texts import (
     format_quarter,
     lei,
     localized,
-    signed_amount,
 )
 
 # ANAF's list of companies with tax debts. A CAPTCHA protects it, so it can only be linked.
@@ -329,12 +328,7 @@ def _award_line(award: Award, lang: Lang) -> Line:
         url = (award.url or "").replace("/en/", f"/{lang}/", 1)
         return Line(texts["awards.notice"].format(number=url.rpartition("/")[2], date=signed), name, url)
     kind = "" if award.kind == "contract" else texts[f"awards.{award.kind}"]
-    if award.value is None:
-        value = texts["awards.no_value"]
-    elif award.currency == "RON":
-        value = lei(award.value, lang)
-    else:
-        value = f"{signed_amount(award.value, lang)} {award.currency}".strip()
+    value = texts["awards.no_value"] if award.value is None else lei(award.value, lang)
     return Line(" · ".join(filter(None, [signed, value, kind])), name)
 
 

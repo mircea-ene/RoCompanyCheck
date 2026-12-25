@@ -25,12 +25,12 @@ from facts import (
     represented,
 )
 
-from company_check import cli
+from company_check import cli, db
 from company_check.db import SchemaError
 from company_check.find import Found, InvalidName, Match
 from company_check.graph import Progress, mermaid_document
 from company_check.models import Company, Flag, Refusal, Report, Sentence, SourceResult
-from company_check.sources import funds, onrc
+from company_check.sources import funds
 
 
 class FakePool:
@@ -298,7 +298,7 @@ async def test_a_second_import_fails_promptly(pool, database_arguments, monkeypa
     caplog.set_level(logging.INFO)
 
     async with pool.acquire() as first, first.transaction():
-        await first.execute("SELECT pg_advisory_xact_lock($1)", onrc._IMPORT_LOCK)
+        await first.execute("SELECT pg_advisory_xact_lock($1)", db.REGISTRY_LOCK)
         await first.execute("DELETE FROM onrc_company")
         await first.execute("INSERT INTO onrc_company VALUES (1, 'J40/1/2000', NULL)")
 

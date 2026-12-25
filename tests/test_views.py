@@ -931,7 +931,7 @@ def test_a_name_that_is_not_on_the_sanctions_list(lang):
     for section in ("tax", "sources"):
         text = read(report, section, lang)
         assert texts["sanctions.none"].format(date=day) in text and texts["sanctions.people"] in text
-        assert texts["sanctions.unsure"] not in text and texts["sanctions.old"] not in text
+        assert texts["sanctions.unsure"] not in text and texts["sanctions.old"].format(days=7) not in text
         # In Romania it is already the next day.
         checked = "23.12.2026" if lang == "ro" else "23 December 2026"
         assert texts["sanctions.checked"].format(date=day, checked=checked) in text
@@ -966,7 +966,7 @@ def test_a_sanctions_list_that_is_old_or_was_not_checked(lang):
         said = read(old, section, lang)
         checked = "13.12.2026" if lang == "ro" else "13 December 2026"
         assert texts["sanctions.checked"].format(date=day, checked=checked) in said
-        assert texts["sanctions.old"] in said and texts["status.one.partial"] in said
+        assert texts["sanctions.old"].format(days=7) in said and texts["status.one.partial"] in said
         said = read(lost, section, lang)
         assert texts["status.one.failed"] in said and texts["sanctions.none"][:15] not in said
         assert texts["sanctions.people"] not in said and texts["sanctions.checked"][:12] not in said
@@ -1196,7 +1196,8 @@ def test_the_eu_projects_in_romanian():
     )
     assert projects_part("ro", funds=funds) == (
         "💶 Proiecte cu fonduri europene\n"
-        "Programe verificate, cu data fiecărei liste, așa cum a fost publicată: 31.08.2025 (POIM, POR, POCU, POC, POAT), "
+        "Programe verificate, cu data fiecărei liste, așa cum a fost publicată: "
+        "31.08.2025 (POIM, POR, POCU, POC, POAT), "
         "16.09.2024 (POCA, POAD)\n"
         "Proiecte găsite: 12\n"
         "Cele mai noi întâi:\n"

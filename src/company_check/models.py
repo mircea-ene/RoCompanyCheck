@@ -5,10 +5,12 @@ from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
-# The sources that watches follow, and all that a report has, in its order. A stored report can lack the later ones.
+# The sources that watches follow, and all that a report has, in its order. A stored report can lack any that watches do
+# not follow.
 WATCHED_SOURCES = ("anaf_company", "anaf_financials", "courts", "registry")
 SOURCES = (*WATCHED_SOURCES, "vies", "contracts", "tenders", "eu_funds", "sanctions")
-# Later sources that are read from an import: what is missing there stays so until the next one.
+# Those whose partial result does not shorten the reuse of a report: they are read from an import, so what is missing
+# stays so until the next one, and a new check cannot fill it. Not the registry, whose partial result does shorten it.
 IMPORTED_SOURCES = ("contracts", "eu_funds", "sanctions")
 # Those that can raise a flag. Without one of them, "no flags" says less.
 FLAG_SOURCES = (*WATCHED_SOURCES, "sanctions")
@@ -115,10 +117,8 @@ class Award(NamedTuple):
     # Of a notice, the day it was published.
     signed: date | None
     # For the whole contract, also when several companies share it. Never to be added up: the same value is repeated
-    # across lots, partners, framework agreements and the contracts under them.
+    # across lots, partners, framework agreements and the contracts under them. In lei. A notice has none.
     value: int | None
-    # "RON" in SEAP, shown as lei. Empty for a notice, which has no value.
-    currency: str
     # "contract", "framework", "call_off" for a contract under a framework agreement, or "notice".
     kind: str
     url: str | None

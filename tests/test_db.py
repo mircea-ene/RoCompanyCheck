@@ -89,6 +89,22 @@ async def test_the_released_version_finds_only_the_look_for_the_registry(pool):
         assert tuple(await db.fetch_look(pool, look_id)) == (NOW, look_id, later)
 
 
+async def test_forget_failed_drops_only_the_reports_in_which_this_source_failed(pool):
+    failed = '{"source": "contracts", "status": "failed", "facts": []}'
+    reports = {
+        1: f'{{"results": [{{"source": "vies", "status": "ok"}}, {failed}]}}',
+        2: '{"results": [{"source": "contracts", "status": "not_found"}, {"source": "tenders", "status": "failed"}]}',
+        3: '{"results": [{"source": "vies", "status": "failed"}]}',
+    }
+    for cui, text in reports.items():
+        await db.save_report(pool, cui, "en", text, NOW)
+
+    async with pool.acquire() as connection:
+        await db.forget_failed(connection, "contracts")
+
+    assert [row["cui"] for row in await pool.fetch("SELECT cui FROM report_cache ORDER BY cui")] == [2, 3]
+
+
 async def test_init_schema_says_when_it_may_not_add_the_extension(pool, database_arguments):
     await pool.execute("DROP EXTENSION pg_trgm CASCADE")
     # A role that every server has, and that may not create anything.

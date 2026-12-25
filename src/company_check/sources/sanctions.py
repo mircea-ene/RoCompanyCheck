@@ -9,16 +9,16 @@ import asyncio
 import csv
 import io
 import logging
-from contextlib import aclosing
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import asyncpg
 import httpx
 
+from company_check.db import SANCTIONS_LOCK, forget_failed
 from company_check.models import Fact, SourceResult
 from company_check.names import before_state, search_name, up_to_form, without_status
-from company_check.sources.common import ImportFailedError, ImportRunningError, download, log_failure
+from company_check.sources.common import ImportFailedError, ImportRunningError, download_all, log_failure
 
 _SOURCE = "sanctions"
 _HOST = "webgate.ec.europa.eu"
@@ -50,12 +50,9 @@ _MIN_LETTERS = 2
 
 # A list last compared with the official one longer ago may lack changes. Its own date does not tell: that is the day of
 # the last change, which can be weeks ago.
-_OLD_AFTER = timedelta(days=7)
+OLD_AFTER = timedelta(days=7)
 # How many of the organisations with the name are given by their reference.
 _LISTED = 3
-
-# Any fixed number other than those of the other imports and the tables.
-_IMPORT_LOCK = 7_301_005
 
 logger = logging.getLogger(__name__)
 
@@ -121,11 +118,8 @@ def _organisations(names: set[tuple[str, str]]) -> int:
 
 async def _load(client: httpx.AsyncClient) -> bytes:
     logger.info("loading the EU sanctions list")
-    async with (
-        asyncio.timeout(MAX_DOWNLOAD_SECONDS),
-        aclosing(download(client, LIST_URL, _HOST, MAX_FILE_BYTES)) as chunks,
-    ):
-        return b"".join([chunk async for chunk in chunks])
+    async with asyncio.timeout(MAX_DOWNLOAD_SECONDS):
+        return await download_all(client, LIST_URL, _HOST, MAX_FILE_BYTES)
 
 
 async def import_latest(
@@ -138,7 +132,7 @@ async def import_latest(
     # From before the download, so that the check never seems newer than it is.
     now = now or datetime.now(UTC)
     async with pool.acquire() as connection, connection.transaction():
-        if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", _IMPORT_LOCK):
+        if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", SANCTIONS_LOCK):
             raise ImportRunningError("another import of the EU sanctions list is running")
 
         file_date, names = await asyncio.to_thread(_read, await _load(client))
@@ -178,14 +172,8 @@ async def import_latest(
         await connection.execute(
             "INSERT INTO sanctions_import (file_date, imported_at, checked_at) VALUES ($1, now(), $2)", file_date, now
         )
-        # Until the first import, reports say that the list could not be checked. This comes last, to leave as little
-        # time as possible: a report saved from here to the commit says so until it is no longer fresh.
         if before is None:
-            await connection.execute(
-                """
-                DELETE FROM report_cache WHERE report @> '{"results": [{"source": "sanctions", "status": "failed"}]}'
-                """
-            )
+            await forget_failed(connection, _SOURCE)
         logger.info("imported %d names of the EU sanctions list of %s", len(names), file_date)
         return file_date
 
@@ -239,7 +227,7 @@ async def fetch_match(pool: asyncpg.Pool, name: str, now: datetime | None = None
         source=_SOURCE,
         status="ok",
         facts=[fact("matches", len(references)), *listed],
-        partial=(now or datetime.now(UTC)) - checked_at > _OLD_AFTER,
+        partial=(now or datetime.now(UTC)) - checked_at > OLD_AFTER,
         url=PAGE_URL,
         retrieved_at=checked_at,
         as_of=file_date,

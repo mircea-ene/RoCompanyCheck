@@ -11,7 +11,6 @@ import io
 import logging
 import re
 from collections.abc import Iterator
-from contextlib import aclosing
 from datetime import date, datetime
 from itertools import islice
 from typing import NamedTuple
@@ -20,20 +19,22 @@ import asyncpg
 import httpx
 from python_calamine import CalamineWorkbook
 
+from company_check.db import FUNDS_LOCK, forget_failed
 from company_check.models import Project, Projects, SourceResult
 from company_check.names import cut_at_form, legal_form, normalize_name, search_name, up_to_form, without_status
 from company_check.sources.common import (
     DATA_GOV_RO,
     DATASET_URL,
+    NEWEST_KEPT,
     ImportFailedError,
     ImportRunningError,
     Resource,
     cell_text,
-    check_unpacked_size,
-    download,
+    download_all,
     fetch_resources,
     log_failure,
     may_be_temporary,
+    reading_sheet,
     whole_lei,
 )
 from company_check.texts import fold
@@ -90,12 +91,8 @@ MIN_FRACTION_OF_PREVIOUS = 0.8
 # The most characters of a beneficiary. The longest had 3,622. Reading a far longer one would take very long.
 MAX_BENEFICIARY = 5_000
 
-# How many projects are kept in a report, and the most of the title of one.
-_NEWEST = 10
+# The most of the title of a project in a report.
 _TITLE_LIMIT = 300
-
-# Any fixed number other than those of the other imports and the tables.
-_IMPORT_LOCK = 7_301_004
 
 logger = logging.getLogger(__name__)
 
@@ -271,8 +268,7 @@ def _read(content: bytes, programme: str) -> list[_Listed]:
     """
     projects: dict[tuple, _Listed] = {}
     total = bad = sole_traders = 0
-    try:
-        check_unpacked_size(content, programme, MAX_UNPACKED_BYTES, MAX_MEMBERS)
+    with reading_sheet(content, programme, MAX_UNPACKED_BYTES, MAX_MEMBERS):
         for cells in _project_rows(content):
             if not _is_project(cells):
                 continue
@@ -306,11 +302,6 @@ def _read(content: bytes, programme: str) -> list[_Listed]:
                 cut=_cut(beneficiary),
             )
             _add(projects, project)
-    except ImportFailedError:
-        raise
-    # A fault inside the library is not an Exception, and would stop the bot.
-    except BaseException as error:
-        raise ImportFailedError(f"{programme}: the file cannot be read ({type(error).__name__})") from None
     if not projects and not sole_traders:
         raise ImportFailedError(f"{programme}: the file has no projects that can be read")
     if bad > total * MAX_BAD_FRACTION:
@@ -332,8 +323,7 @@ async def _load(client: httpx.AsyncClient, programme: str, url: str) -> list[_Li
     """The projects of one programme, or None if its file is not there or cannot be read."""
     logger.info("loading the projects of %s", programme)
     try:
-        async with aclosing(download(client, url, DATA_GOV_RO, MAX_FILE_BYTES)) as chunks:
-            content = b"".join([chunk async for chunk in chunks])
+        content = await download_all(client, url, DATA_GOV_RO, MAX_FILE_BYTES)
         return await asyncio.to_thread(_read, content, programme)
     except ImportFailedError as error:
         logger.warning("%s", error)
@@ -408,7 +398,7 @@ async def import_latest(pool: asyncpg.Pool, client: httpx.AsyncClient, force: bo
 
 
 async def _import(connection: asyncpg.Connection, client: httpx.AsyncClient, force: bool, registry_date: date) -> date:
-    if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", _IMPORT_LOCK):
+    if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", FUNDS_LOCK):
         raise ImportRunningError("another import of EU-funded projects is running")
 
     files = await _find_files(client)
@@ -452,14 +442,8 @@ async def _import(connection: asyncpg.Connection, client: httpx.AsyncClient, for
             for programme, resource in resources.items()
         ],
     )
-    # Until the first import, reports say that the projects could not be checked. This comes last, to leave as little
-    # time as possible: a report saved from here to the commit says so until it is no longer fresh.
     if not imported:
-        await connection.execute(
-            """
-            DELETE FROM report_cache WHERE report @> '{"results": [{"source": "eu_funds", "status": "failed"}]}'
-            """
-        )
+        await forget_failed(connection, _SOURCE)
     logger.info("imported %d EU-funded projects of %d programmes", count, len(dates))
     return max(dates.values())
 
@@ -520,7 +504,7 @@ async def fetch_projects(pool: asyncpg.Pool, cui: int, name: str) -> SourceResul
                 counts = await connection.fetch(
                     "SELECT form, count(*) FROM eu_project WHERE search = $1 GROUP BY form", search, timeout=10
                 )
-                newest = await connection.fetch(_NEWEST_QUERY, search, _TITLE_LIMIT, _NEWEST, forms, timeout=10)
+                newest = await connection.fetch(_NEWEST_QUERY, search, _TITLE_LIMIT, NEWEST_KEPT, forms, timeout=10)
         if not files:
             raise LookupError("nothing has been imported")
     except Exception as error:

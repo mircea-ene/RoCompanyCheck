@@ -367,8 +367,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "the address and the registration number with the official list before deciding.",
         "sanctions.people": "The company's owners and managers are not checked against the sanctions list.",
         "sanctions.checked": "The list is of {date}, last compared with the official one on {checked}.",
-        "sanctions.old": "The last comparison was more than 7 days before this report. Later changes to the list, if "
-        "any, are missing.",
+        "sanctions.old": "The last comparison was more than {days} days before this report. Later changes to the list, "
+        "if any, are missing.",
         "vies.invalid": "The VAT number is not valid in VIES. A company has to ask to be registered there, so this is "
         "not a problem in itself.",
         "bot.start": "👋 <b>I check Romanian companies</b>\n\n"
@@ -836,8 +836,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "adresa și numărul de înregistrare cu lista oficială înainte de a decide.",
         "sanctions.people": "Proprietarii și administratorii companiei nu sunt căutați în lista de sancțiuni.",
         "sanctions.checked": "Lista este din {date} și a fost comparată ultima dată cu cea oficială la {checked}.",
-        "sanctions.old": "Ultima comparație a fost cu peste 7 zile înainte de acest raport. Schimbările ulterioare ale "
-        "listei, dacă există, lipsesc.",
+        "sanctions.old": "Ultima comparație a fost cu peste {days} zile înainte de acest raport. Schimbările "
+        "ulterioare ale listei, dacă există, lipsesc.",
         "vies.invalid": "Codul de TVA nu este valabil în VIES. Înregistrarea acolo se face la cerere, deci lipsa ei nu "
         "este o problemă în sine.",
         "bot.start": "👋 <b>Verific companii din România</b>\n\n"

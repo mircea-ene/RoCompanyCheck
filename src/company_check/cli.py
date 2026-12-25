@@ -18,6 +18,8 @@ from company_check.graph import Progress, bucharest_today, mermaid_document, ope
 from company_check.logs import configure, kind_of
 from company_check.models import Report, SourceResult
 from company_check.presentation import (
+    DATED_SOURCES,
+    NOTED_SOURCES,
     dates,
     identifiers,
     missing_quarters,
@@ -82,10 +84,9 @@ def _source_lines(report: Report, result: SourceResult, lang: Lang) -> list[str]
     links = []
     for page in pages(result):
         # These are files, so their own date matters too.
-        as_of = page.as_of if result.source in ("registry", "contracts", "sanctions") else None
+        as_of = page.as_of if result.source in DATED_SOURCES else None
         links.append(f"  {page.url} ({dates(page.retrieved_at, as_of, lang)})")
-    noted = result.source in ("registry", "vies", "tenders", "sanctions")
-    notes = [f"  {note}" for note in result_notes(report, result, lang)] if noted else []
+    notes = [f"  {note}" for note in result_notes(report, result, lang)] if result.source in NOTED_SOURCES else []
     about = [*missing_quarters(result, lang), *project_dates(result, lang), *project_gaps(result, lang)]
     notes += [f"  {text}" for text in about]
     return [f"- {source_line(result.source, status_of(result), lang)}", *links, *notes]

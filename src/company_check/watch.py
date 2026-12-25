@@ -18,9 +18,9 @@ from aiogram.exceptions import TelegramForbiddenError
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from company_check import db, messages
-from company_check.graph import WATCHED_SOURCES, Deps, Progress
+from company_check.graph import Deps, Progress
 from company_check.logs import kind_of
-from company_check.models import Fact, Flag, Refusal, Report, SourceResult
+from company_check.models import WATCHED_SOURCES, Fact, Flag, Refusal, Report, SourceResult
 from company_check.presentation import BUCHAREST
 from company_check.report import build_report
 from company_check.rules import evaluate, expected_balance_year
@@ -185,13 +185,9 @@ def merge(old: Report, new: Report) -> tuple[Report, Report]:
     )
 
 
-def _result(report: Report, source: str) -> SourceResult:
-    return next(result for result in report.results if result.source == source)
-
-
 def _values(report: Report, source: str, key: str) -> dict[str, object]:
     """The values of one kind of fact, by the number or year in their ids."""
-    return {_number(fact): fact.value for fact in _result(report, source).facts if fact.key == key}
+    return {_number(fact): fact.value for fact in report.result(source).facts if fact.key == key}
 
 
 def _sources_of(flag: Flag) -> set[str]:
@@ -202,7 +198,7 @@ def _sources_of(flag: Flag) -> set[str]:
 def _years(report: Report) -> dict[int, set[str]]:
     """The figures of each balance sheet year."""
     years: dict[int, set[str]] = {}
-    for fact in _result(report, "anaf_financials").facts:
+    for fact in report.result("anaf_financials").facts:
         if fact.as_of:
             years.setdefault(fact.as_of.year, set()).add(fact.key)
     return years
@@ -227,7 +223,7 @@ def _contradicted(flag: Flag, after: Report) -> bool:
 def _listed_cases(report: Report) -> dict[tuple, dict[str, object]]:
     """The cases that the report lists by number and court, each with its other values by key."""
     listed: dict[str, dict[str, object]] = {}
-    for fact in _result(report, "courts").facts:
+    for fact in report.result("courts").facts:
         if fact.key.startswith("case_") and fact.key != "case_count":
             listed.setdefault(_number(fact), {})[fact.key] = fact.value
     return {(case["case_number"], case["case_court"]): case for case in listed.values()}
@@ -247,7 +243,7 @@ def _searched_on(result: SourceResult) -> date | None:
 
 def _seen_from(courts: Courts, report: Report) -> Courts:
     """What is known of the cases once the watcher was told about this report."""
-    result = _result(report, "courts")
+    result = report.result("courts")
     if result.status == "failed":
         return courts
     full = _comparable(result)
@@ -270,7 +266,7 @@ def _seen_from(courts: Courts, report: Report) -> Courts:
 
 def _case_changes(courts: Courts, new: Report) -> list[Change]:
     """The cases to tell about: every one not seen before, but for old ordinary ones until the first full check."""
-    result, listed = _result(new, "courts"), _listed_cases(new)
+    result, listed = new.result("courts"), _listed_cases(new)
     today = new.created_at.astimezone(BUCHAREST).date()
     changes, untold = [], 0
     # The company's own insolvency cases come first, then the newest.
@@ -323,7 +319,7 @@ def diff_reports(old: Report, new: Report, courts: Courts) -> list[Change]:
     # The sources that are checked in full for the first time, with what the user has not seen.
     seen = {flag.code for flag in old.flags} - _FLAGS_OF_CASES | of_cases | _FLAGS_OF_FACTS
     for source in WATCHED_SOURCES:
-        if not _comparable(_result(old, source)) and _comparable(_result(new, source)):
+        if not _comparable(old.result(source)) and _comparable(new.result(source)):
             unseen = [f.code for f in flags if source in _sources_of(f) and f.code not in seen]
             changes.append(Change("first_check", (source,)))
             changes += [Change("flag_present", (code,)) for code in unseen]
@@ -344,7 +340,7 @@ def diff_reports(old: Report, new: Report, courts: Courts) -> list[Change]:
         statuses.append({code: names.get(n) for n, code in _values(report, "registry", "status_code").items()})
     was, now = statuses
     # The first statuses there are to see are not new at the company.
-    if _result(before, "registry").status != "failed":
+    if before.result("registry").status != "failed":
         changes += [Change("status_added", (name,)) for code, name in now.items() if code not in was]
     changes += [Change("status_removed", (name,)) for code, name in was.items() if code not in now]
     if not renamed:
@@ -396,7 +392,7 @@ def _monitored_sources(
 def begin(baseline: Report, day: date) -> Memory:
     """The memory of a watch that began on `day` with this report, whose gaps were named to the watcher."""
     # A baseline from an earlier version of the code may have been taken after that day.
-    since = _searched_on(_result(baseline, "courts")) or day
+    since = _searched_on(baseline.result("courts")) or day
     return Memory(
         courts=_seen_from(Courts(since=since), baseline),
         sources={source: Monitoring(state=state, told=state) for source, state in _states(baseline).items()},

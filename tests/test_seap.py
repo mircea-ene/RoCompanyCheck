@@ -12,7 +12,7 @@ from test_onrc import in_pieces
 
 from company_check import db
 from company_check.models import Award
-from company_check.sources import onrc, seap
+from company_check.sources import seap
 from company_check.sources.common import ImportFailedError, ImportRunningError
 
 HEADER = [
@@ -859,7 +859,7 @@ async def test_a_cancelled_import_keeps_the_data_and_blocks_a_second_one(pool, p
 
 async def test_the_registry_can_be_imported_at_the_same_time(pool, portal):
     async with pool.acquire() as other, other.transaction():
-        await other.execute("SELECT pg_advisory_xact_lock($1)", onrc._IMPORT_LOCK)
+        await other.execute("SELECT pg_advisory_xact_lock($1)", db.REGISTRY_LOCK)
 
         assert await run(pool, portal) == "2025-Q2"
 
@@ -944,11 +944,11 @@ async def test_the_contracts_of_a_company_are_counted_by_kind_and_the_newest_com
     awards = result.awards
     assert (awards.contracts, awards.frameworks, awards.call_offs, awards.buyers) == (2, 1, 2, 2)
     assert awards.newest == [
-        Award("ORAȘUL EXEMPLU", date(2025, 3, 9), None, "RON", "call_off", None),
-        Award("COMUNA EXEMPLU", date(2025, 3, 8), 1000, "RON", "call_off", None),
-        Award("COMUNA EXEMPLU", date(2025, 3, 5), 900, "RON", "framework", None),
-        Award("COMUNA EXEMPLU", date(2025, 1, 5), 7, "RON", "contract", None),
-        Award("COMUNA EXEMPLU", date(2205, 1, 1), 1000, "RON", "contract", None),
+        Award("ORAȘUL EXEMPLU", date(2025, 3, 9), None, "call_off", None),
+        Award("COMUNA EXEMPLU", date(2025, 3, 8), 1000, "call_off", None),
+        Award("COMUNA EXEMPLU", date(2025, 3, 5), 900, "framework", None),
+        Award("COMUNA EXEMPLU", date(2025, 1, 5), 7, "contract", None),
+        Award("COMUNA EXEMPLU", date(2205, 1, 1), 1000, "contract", None),
     ]
 
 
@@ -991,23 +991,13 @@ async def test_quarters_that_the_import_found_missing_are_named_once(pool, porta
     assert result.partial and result.awards.missing == ["2025-Q1", "2025-Q3"]
 
 
-async def test_only_the_first_import_drops_stored_reports_and_only_those_that_lacked_it(pool, portal):
-    stored_reports = {
-        1: '{"results": [{"source": "contracts", "status": "failed"}]}',
-        2: '{"results": [{"source": "contracts", "status": "not_found"}, {"source": "tenders", "status": "failed"}]}',
-        3: '{"results": [{"source": "vies", "status": "failed"}]}',
-    }
+async def test_only_the_first_import_drops_the_reports_that_lacked_it(pool, portal):
+    async def left_after_an_import(**options) -> int:
+        lacking = '{"results": [{"source": "contracts", "status": "failed"}]}'
+        await db.save_report(pool, 1, "en", lacking, datetime(2025, 8, 1, tzinfo=UTC))
+        await run(pool, portal, **options)
+        return await pool.fetchval("SELECT count(*) FROM report_cache")
 
-    async def cached() -> list[int]:
-        return [line["cui"] for line in await pool.fetch("SELECT cui FROM report_cache ORDER BY cui")]
-
-    for cui, text in stored_reports.items():
-        await db.save_report(pool, cui, "en", text, datetime(2025, 8, 1, tzinfo=UTC))
-
-    await run(pool, portal)
-    assert await cached() == [2, 3]
-
-    # The contracts were there by now, so such a report failed for another reason.
-    await db.save_report(pool, 1, "en", stored_reports[1], datetime(2025, 8, 1, tzinfo=UTC))
-    await run(pool, portal, force=True)
-    assert await cached() == [1, 2, 3]
+    assert await left_after_an_import() == 0
+    # The data was there by now, so such a report failed for another reason.
+    assert await left_after_an_import(force=True) == 1

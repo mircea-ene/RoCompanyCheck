@@ -86,13 +86,13 @@ BUYER = "COMUNA EXEMPLU"
 
 
 def award(kind: str = "contract", **values) -> Award:
-    values = {"buyer": BUYER, "signed": date(2026, 2, 3), "value": 1_234_567, "currency": "RON", "url": None} | values
+    values = {"buyer": BUYER, "signed": date(2026, 2, 3), "value": 1_234_567, "url": None} | values
     return Award(kind=kind, **values)
 
 
 def eu_award(number: int = 1, **values) -> Award:
     url = f"https://ted.europa.eu/en/notice/-/detail/{number}-2026"
-    return award("notice", **{"value": None, "currency": "", "url": url} | values)
+    return award("notice", **{"value": None, "url": url} | values)
 
 
 def _awards(source: str, partial: bool, values: dict) -> SourceResult:

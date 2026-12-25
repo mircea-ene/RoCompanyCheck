@@ -84,9 +84,9 @@ async def test_the_notices_are_counted_and_the_newest_listed_without_a_value():
     awards = result.awards
     assert (awards.contracts, awards.frameworks, awards.call_offs, awards.buyers, awards.more) == (3, 0, 0, 2, False)
     assert awards.newest == [
-        Award("ORAȘUL EXEMPLU", date(2026, 10, 30), None, "", "notice", f"{PAGE}3-2025"),
-        Award("COMUNA EXEMPLU", date(2025, 12, 31), None, "", "notice", f"{PAGE}2-2025"),
-        Award("COMUNA EXEMPLU", date(2025, 3, 4), None, "", "notice", f"{PAGE}1-2025"),
+        Award("ORAȘUL EXEMPLU", date(2026, 10, 30), None, "notice", f"{PAGE}3-2025"),
+        Award("COMUNA EXEMPLU", date(2025, 12, 31), None, "notice", f"{PAGE}2-2025"),
+        Award("COMUNA EXEMPLU", date(2025, 3, 4), None, "notice", f"{PAGE}1-2025"),
     ]
 
 

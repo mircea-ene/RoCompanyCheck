@@ -8,7 +8,6 @@ import io
 import logging
 import re
 from collections.abc import Iterator
-from contextlib import aclosing
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -17,21 +16,22 @@ import httpx
 from python_calamine import CalamineWorkbook
 
 from company_check.cui import InvalidCui, parse_cui
+from company_check.db import CONTRACTS_LOCK, forget_failed
 from company_check.models import Award, Awards, SourceResult
 from company_check.sources.common import (
     BUYER_LIMIT,
     DATA_GOV_RO,
     DATASET_URL,
-    NEWEST_AWARDS,
+    NEWEST_KEPT,
     ImportFailedError,
     ImportRunningError,
     Resource,
     bigint,
     cell_text,
-    check_unpacked_size,
-    download,
+    download_all,
     fetch_resources,
     log_failure,
+    reading_sheet,
     whole_lei,
 )
 
@@ -81,9 +81,6 @@ MAX_FOREIGN_FRACTION = 0.05
 _MIN_ROWS_FOR_FRACTION = 100
 # or if it has fewer contracts than this share of the previous import.
 MIN_FRACTION_OF_PREVIOUS = 0.8
-
-# Any fixed number other than those of the registry import and the tables.
-_IMPORT_LOCK = 7_301_003
 
 logger = logging.getLogger(__name__)
 
@@ -200,8 +197,7 @@ def _read(content: bytes, quarter: str) -> list[tuple]:
     """The contracts in a file, with the repeated ones. It takes seconds, so it must not run in the event loop."""
     records: list[tuple] = []
     total = bad = foreign = 0
-    try:
-        check_unpacked_size(content, quarter, MAX_UNPACKED_BYTES, MAX_MEMBERS)
+    with reading_sheet(content, quarter, MAX_UNPACKED_BYTES, MAX_MEMBERS):
         for cells in _contract_rows(content, quarter):
             total += 1
             try:
@@ -213,11 +209,6 @@ def _read(content: bytes, quarter: str) -> list[tuple]:
                 foreign += 1
             else:
                 records.append(record)
-    except ImportFailedError:
-        raise
-    # A fault inside the library is not an Exception, and would stop the bot.
-    except BaseException as error:
-        raise ImportFailedError(f"{quarter}: the file cannot be read ({type(error).__name__})") from None
     logger.info(
         "%s: %d rows read, %d kept, %d without the CUI of a Romanian company", quarter, total, len(records), foreign
     )
@@ -237,8 +228,7 @@ def _read(content: bytes, quarter: str) -> list[tuple]:
 async def _stage(connection: asyncpg.Connection, client: httpx.AsyncClient, quarter: str, url: str) -> None:
     """Load one file. Its content and rows are freed on return, before the next file."""
     logger.info("loading the contracts of %s", quarter)
-    async with aclosing(download(client, url, DATA_GOV_RO, MAX_FILE_BYTES)) as chunks:
-        content = b"".join([chunk async for chunk in chunks])
+    content = await download_all(client, url, DATA_GOV_RO, MAX_FILE_BYTES)
     # Cancelling ends the import at once, but not the thread: it reads this file to its end, and the result is dropped.
     records = await asyncio.to_thread(_read, content, quarter)
     await connection.copy_records_to_table("seap_stage", records=records)
@@ -276,7 +266,7 @@ async def import_latest(
     """
     today = today or datetime.now(ZoneInfo("Europe/Bucharest")).date()
     async with pool.acquire() as connection, connection.transaction():
-        if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", _IMPORT_LOCK):
+        if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", CONTRACTS_LOCK):
             raise ImportRunningError("another import of public contracts is running")
 
         files, incomplete = await _find_files(client, today)
@@ -325,15 +315,8 @@ async def import_latest(
             missing,
             resources,
         )
-        # Until the first import, reports say that the contracts could not be checked. This comes last, to leave as
-        # little time as possible: a report saved from here to the commit says so until it is no longer fresh.
         if not imported:
-            await connection.execute(
-                """
-                DELETE FROM report_cache
-                WHERE report @> '{"results": [{"source": "contracts", "status": "failed"}]}'
-                """
-            )
+            await forget_failed(connection, _SOURCE)
     logger.info("imported %d public contracts, from %s to %s", count, first, last)
     return last
 
@@ -370,7 +353,7 @@ async def fetch_contracts(pool: asyncpg.Pool, cui: int, today: date | None = Non
             connection.transaction(isolation="repeatable_read", readonly=True),
         ):
             found = await connection.fetchrow(_COUNTS_QUERY, cui, timeout=10)
-            newest = await connection.fetch(_NEWEST_QUERY, cui, today, BUYER_LIMIT, NEWEST_AWARDS, timeout=10)
+            newest = await connection.fetch(_NEWEST_QUERY, cui, today, BUYER_LIMIT, NEWEST_KEPT, timeout=10)
         if not found:
             raise LookupError("nothing has been imported")
     except Exception as error:
@@ -385,7 +368,7 @@ async def fetch_contracts(pool: asyncpg.Pool, cui: int, today: date | None = Non
         frameworks=found["frameworks"],
         call_offs=found["call_offs"],
         buyers=found["buyers"],
-        newest=[Award(row["buyer"], row["signed"], row["value"], "RON", row["kind"], None) for row in newest],
+        newest=[Award(row["buyer"], row["signed"], row["value"], row["kind"], None) for row in newest],
         since=found["first_quarter"],
         until=last,
         missing=missing,

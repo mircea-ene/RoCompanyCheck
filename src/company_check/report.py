@@ -14,15 +14,16 @@ from langsmith import tracing_context
 from pydantic import ValidationError
 
 from company_check import db
-from company_check.graph import SOURCES, WATCHED_SOURCES, Deps, Progress, build_graph
+from company_check.graph import Deps, Progress, build_graph
 from company_check.logs import kind_of
-from company_check.models import IMPORTED_SOURCES, Refusal, Report
+from company_check.models import IMPORTED_SOURCES, SOURCES, WATCHED_SOURCES, Refusal, Report
 from company_check.texts import Lang
 
 # How long a report that lacks something is reused.
 _INCOMPLETE_TTL = timedelta(minutes=15)
 # Some large companies get partial court results every time, and checking them again can take up to two minutes.
-# The sources added later are free services that are often busy, and must not cause a paid check each time.
+# The sources that watches do not follow must not cause a paid check each time either: VIES and TED are free services
+# that are often busy, and an import that is missing can take days.
 _EXPECTED_GAP_TTL = timedelta(hours=6)
 
 logger = logging.getLogger(__name__)

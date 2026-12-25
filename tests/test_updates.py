@@ -56,7 +56,7 @@ async def day_of_ticks(deps, clock, hours=24) -> None:
     """A day of a running bot, without the waiting."""
     end = clock.now + timedelta(hours=hours)
     while clock.now < end:
-        await updates.look_if_due(deps)
+        await updates.look_if_due(deps, updates.REGISTRY)
         clock.now += timedelta(minutes=5)
 
 
@@ -94,21 +94,21 @@ async def test_the_next_look_is_at_a_random_minute_of_the_next_night(bot, clock)
     seen = set()
     for _ in range(20):
         await bot.pool.execute("DELETE FROM onrc_look")
-        await updates.look_if_due(bot)
-        local = (await db.fetch_look(bot.pool))["next_at"].astimezone(BUCHAREST)
+        await updates.look_if_due(bot, updates.REGISTRY)
+        local = (await db.fetch_look(bot.pool, db.REGISTRY_LOOK))["next_at"].astimezone(BUCHAREST)
         assert local.date() == date(2026, 12, 24) and 2 <= local.hour < 6
         seen.add((local.hour, local.minute))
     assert len(seen) > 5
 
 
 async def test_a_broken_download_is_tried_three_times_a_day_with_growing_pauses(bot, portal, clock, caplog):
-    await db.save_look(bot.pool, clock.now, 0, clock.now)
+    await db.save_look(bot.pool, clock.now, 0, clock.now, db.REGISTRY_LOOK)
     break_download(portal)
     tried = []
 
     while clock.now < datetime(2026, 12, 25, 12, tzinfo=UTC):
         before = len(portal.searches)
-        await updates.look_if_due(bot)
+        await updates.look_if_due(bot, updates.REGISTRY)
         if len(portal.searches) > before:
             tried.append(clock.now)
         clock.now += timedelta(minutes=5)
@@ -125,17 +125,17 @@ async def test_a_broken_download_is_tried_three_times_a_day_with_growing_pauses(
 async def test_a_retry_that_works_ends_the_attempts(bot, portal, clock):
     whole = portal.files["od_stare_firma.csv"]
     break_download(portal)
-    await updates.look_if_due(bot)
+    await updates.look_if_due(bot, updates.REGISTRY)
     portal.files["od_stare_firma.csv"] = whole
     clock.now += timedelta(minutes=29)
-    await updates.look_if_due(bot)
+    await updates.look_if_due(bot, updates.REGISTRY)
     assert await file_date(bot.pool) is None
 
     clock.now += timedelta(minutes=1)
-    await updates.look_if_due(bot)
+    await updates.look_if_due(bot, updates.REGISTRY)
 
     assert await file_date(bot.pool) == NEW
-    assert (await db.fetch_look(bot.pool))["next_at"] > clock.now + timedelta(hours=3)
+    assert (await db.fetch_look(bot.pool, db.REGISTRY_LOOK))["next_at"] > clock.now + timedelta(hours=3)
 
 
 @pytest.mark.parametrize(
@@ -165,9 +165,9 @@ async def test_only_failures_of_the_connection_are_tried_again_the_same_day(
 
     monkeypatch.setattr(updates, "import_latest", import_latest)
 
-    await updates.look_if_due(bot)
+    await updates.look_if_due(bot, updates.REGISTRY)
 
-    wait = (await db.fetch_look(bot.pool))["next_at"] - clock.now
+    wait = (await db.fetch_look(bot.pool, db.REGISTRY_LOOK))["next_at"] - clock.now
     assert (wait == timedelta(minutes=30)) == again
     assert again or wait > timedelta(hours=6)
     levels = {record.levelname for record in caplog.records}
@@ -198,7 +198,7 @@ async def test_a_bot_killed_again_and_again_does_not_download_without_end(bot, p
     monkeypatch.setattr(updates, "import_latest", import_latest)
     for _ in range(12 * 12):
         try:
-            await updates.look_if_due(bot)
+            await updates.look_if_due(bot, updates.REGISTRY)
         except Killed:
             pass
         clock.now += timedelta(minutes=5)
@@ -209,9 +209,9 @@ async def test_a_bot_killed_again_and_again_does_not_download_without_end(bot, p
 async def test_an_import_by_hand_and_one_by_the_bot_never_run_together(bot, portal, clock, caplog):
     caplog.set_level(logging.INFO)
     async with bot.pool.acquire() as other, other.transaction():
-        await other.execute("SELECT pg_advisory_xact_lock($1)", onrc._IMPORT_LOCK)
+        await other.execute("SELECT pg_advisory_xact_lock($1)", db.REGISTRY_LOCK)
 
-        await updates.look_if_due(bot)
+        await updates.look_if_due(bot, updates.REGISTRY)
 
     assert portal.requested == []
     assert "another registry import is running" in caplog.text
@@ -220,12 +220,12 @@ async def test_an_import_by_hand_and_one_by_the_bot_never_run_together(bot, port
 
 async def test_old_data_is_logged_as_a_warning(bot, portal, clock, caplog):
     clock.today = NEW + timedelta(days=60)
-    await updates.look_if_due(bot)
+    await updates.look_if_due(bot, updates.REGISTRY)
     assert "WARNING" not in [record.levelname for record in caplog.records]
 
     clock.now += timedelta(days=2)
     clock.today = NEW + timedelta(days=61)
-    await updates.look_if_due(bot)
+    await updates.look_if_due(bot, updates.REGISTRY)
 
     assert "2026-12-03" in [r for r in caplog.records if r.levelname == "WARNING"][0].getMessage()
 
@@ -268,7 +268,7 @@ async def pauses(monkeypatch, deps, most: int, looked: list) -> list[tuple[float
 )
 async def test_after_a_start_the_first_look_waits_unless_the_last_is_a_day_old(bot, clock, monkeypatch, ago, looks):
     if ago:
-        await db.save_look(bot.pool, clock.now - ago, 1, clock.now - timedelta(minutes=1))
+        await db.save_look(bot.pool, clock.now - ago, 1, clock.now - timedelta(minutes=1), db.REGISTRY_LOOK)
 
     slept = await pauses(monkeypatch, bot, 2, [])
 
@@ -317,7 +317,7 @@ async def test_a_bot_that_stops_during_an_import_keeps_the_old_data(bot, portal)
 
     assert free == bot.pool.get_max_size()
     assert await stored(bot.pool) == before and await file_date(bot.pool) == OLDER
-    assert await bot.pool.fetchval("SELECT pg_try_advisory_lock($1)", onrc._IMPORT_LOCK)
+    assert await bot.pool.fetchval("SELECT pg_try_advisory_lock($1)", db.REGISTRY_LOCK)
 
 
 async def test_updates_start_only_once_polling_works(bot, monkeypatch):
@@ -414,7 +414,7 @@ async def test_a_look_that_cannot_be_planned_does_not_stop_the_others(bot, impor
 async def test_each_dataset_has_its_own_schedule(bot, imports, clock, monkeypatch):
     """A bot that already looked for the registry today still looks for the contracts, once."""
     ran, errors = imports
-    await db.save_look(bot.pool, clock.now, 1, clock.now + timedelta(days=1))
+    await db.save_look(bot.pool, clock.now, 1, clock.now + timedelta(days=1), db.REGISTRY_LOOK)
     errors["contracts"] = OSError()
 
     await one_tick(monkeypatch, bot)
@@ -494,7 +494,7 @@ async def test_an_import_that_takes_too_long_is_cancelled_and_the_next_goes_on(b
     assert (await db.fetch_look(bot.pool, 2))["next_at"] == clock.now + timedelta(minutes=30)
     assert await test_seap.stored(bot.pool) == before
     async with bot.pool.acquire() as connection, connection.transaction():
-        assert await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", seap._IMPORT_LOCK)
+        assert await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", db.CONTRACTS_LOCK)
 
 
 async def test_a_registry_that_takes_too_long_keeps_the_old_data(bot, portal, clock, caplog):
@@ -508,7 +508,7 @@ async def test_a_registry_that_takes_too_long_keeps_the_old_data(bot, portal, cl
     assert "the registry update failed, attempt 1 of 3: TimeoutError" in caplog.text
     assert await stored(bot.pool) == before and await file_date(bot.pool) == OLDER
     async with bot.pool.acquire() as connection, connection.transaction():
-        assert await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", onrc._IMPORT_LOCK)
+        assert await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", db.REGISTRY_LOCK)
 
 
 async def test_the_eu_projects_wait_for_the_registry_without_an_error(bot, clock, caplog):

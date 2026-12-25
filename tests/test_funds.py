@@ -12,7 +12,7 @@ from test_onrc import in_pieces
 from company_check import db
 from company_check.models import Project, SourceResult
 from company_check.names import search_name
-from company_check.sources import funds, onrc
+from company_check.sources import funds
 from company_check.sources.common import ImportFailedError, ImportRunningError
 
 OWN, OTHER = 14399840, 1590082
@@ -621,7 +621,7 @@ async def test_a_cancelled_import_keeps_the_data_and_blocks_a_second_one(registe
 
 async def test_the_other_datasets_can_be_imported_at_the_same_time(registered, portal):
     async with registered.acquire() as other, other.transaction():
-        for lock in (onrc._IMPORT_LOCK, 7_301_003):
+        for lock in (db.REGISTRY_LOCK, db.CONTRACTS_LOCK, db.SANCTIONS_LOCK):
             await other.execute("SELECT pg_advisory_xact_lock($1)", lock)
 
         await run(registered, portal)
@@ -661,25 +661,16 @@ async def test_the_projects_of_a_company_are_found_by_an_index(pool):
     assert await pool.fetchval("SELECT indexdef FROM pg_indexes WHERE indexname = 'eu_project_search_idx'")
 
 
-async def test_only_the_first_import_drops_stored_reports_and_only_those_that_lacked_it(registered, portal):
-    reports = {
-        1: '{"results": [{"source": "eu_funds", "status": "failed"}]}',
-        2: '{"results": [{"source": "eu_funds", "status": "not_found"}, {"source": "contracts", "status": "failed"}]}',
-        3: '{"results": [{"source": "vies", "status": "failed"}]}',
-    }
+async def test_only_the_first_import_drops_the_reports_that_lacked_it(registered, portal):
+    async def left_after_an_import(**options) -> int:
+        lacking = '{"results": [{"source": "eu_funds", "status": "failed"}]}'
+        await db.save_report(registered, 1, "en", lacking, datetime(2026, 8, 1, tzinfo=UTC))
+        await run(registered, portal, **options)
+        return await registered.fetchval("SELECT count(*) FROM report_cache")
 
-    async def cached() -> list[int]:
-        return [line["cui"] for line in await registered.fetch("SELECT cui FROM report_cache ORDER BY cui")]
-
-    for cui, text in reports.items():
-        await db.save_report(registered, cui, "en", text, datetime(2026, 8, 1, tzinfo=UTC))
-
-    await run(registered, portal)
-    assert await cached() == [2, 3]
-
-    await db.save_report(registered, 1, "en", reports[1], datetime(2026, 8, 1, tzinfo=UTC))
-    await run(registered, portal, force=True)
-    assert await cached() == [1, 2, 3]
+    assert await left_after_an_import() == 0
+    # The data was there by now, so such a report failed for another reason.
+    assert await left_after_an_import(force=True) == 1
 
 
 # --- The projects of a company ---

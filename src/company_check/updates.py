@@ -99,7 +99,7 @@ def _is_connection_failure(error: Exception) -> bool:
     )
 
 
-async def look_if_due(deps: Deps, dataset: Dataset = REGISTRY) -> None:
+async def look_if_due(deps: Deps, dataset: Dataset) -> None:
     """Look for new files of a dataset, and import them, if it is time to."""
     now, last = deps.now(), await db.fetch_look(deps.pool, dataset.look_id)
     if last and now < last["next_at"]:

@@ -520,16 +520,6 @@ def test_the_command_line_and_the_pdf_say_which_tenders_are_left_out(lang):
     assert heading in pdf_text(report, lang)
 
 
-def test_an_amount_in_another_currency_is_never_shown_as_lei():
-    old = make()
-    seap = won(newest=[award(value=1_500, currency="EUR"), award(value=1_600, currency="")])
-    lines = section(old.model_copy(update={"results": [*old.results, seap]}), "section.contracts")
-
-    assert "COMUNA EXEMPLU: 3 February 2026 · 1,500 EUR" in lines
-    assert "COMUNA EXEMPLU: 3 February 2026 · 1,600" in lines
-    assert not any("lei" in line for line in lines)
-
-
 # --- The EU sanctions list, and what must be looked up by hand ---
 
 
@@ -543,7 +533,7 @@ def test_the_sanctions_list_in_the_command_line_and_in_the_pdf(lang):
 
     said = texts["sanctions.one"].format(date=day)
     matched = with_list(sanctions(1, partial=True))
-    late = texts["sanctions.old"]
+    late = texts["sanctions.old"].format(days=7)
     checked = texts["sanctions.checked"].format(date=day, checked="13.12.2026" if lang == "ro" else "13 December 2026")
     for details in (True, False):
         text = cli._report_text(matched, lang, details)

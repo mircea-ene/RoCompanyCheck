@@ -5,8 +5,8 @@ import io
 import logging
 import math
 import zipfile
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import aclosing, asynccontextmanager, contextmanager
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -29,8 +29,8 @@ LIVE_TIMEOUT_SECONDS = 20
 _CHUNK_BYTES = 2**20
 _MAX_BIGINT = 2**63 - 1
 
-# How many of the contracts that a company won are kept in a report, and the most of the name of a buyer.
-NEWEST_AWARDS = 10
+# How many of a company's contracts, tenders or projects are kept in a report, and the most of the name of a buyer.
+NEWEST_KEPT = 10
 BUYER_LIMIT = 300
 
 logger = logging.getLogger(__name__)
@@ -172,6 +172,12 @@ async def download(
             raise httpx.RemoteProtocolError(f"{name}: {response.num_bytes_downloaded} bytes of {size}")
 
 
+async def download_all(client: httpx.AsyncClient, url: str, host: str, max_bytes: int) -> bytes:
+    """A whole file from this host, for one that cannot be read in parts."""
+    async with aclosing(download(client, url, host, max_bytes)) as chunks:
+        return b"".join([chunk async for chunk in chunks])
+
+
 def check_unpacked_size(content: bytes, what: str, max_bytes: int, max_members: int) -> None:
     """Refuse a file that is far larger than any so far, before the library unpacks it.
 
@@ -193,6 +199,19 @@ def check_unpacked_size(content: bytes, what: str, max_bytes: int, max_members: 
                     size += len(chunk)
                     if size > max_bytes:
                         raise ImportFailedError(f"{what}: the file is too large: more than {max_bytes} bytes unpacked")
+
+
+@contextmanager
+def reading_sheet(content: bytes, what: str, max_bytes: int, max_members: int) -> Iterator[None]:
+    """Check the size of a spreadsheet, then turn whatever goes wrong while it is read into an ImportFailedError."""
+    try:
+        check_unpacked_size(content, what, max_bytes, max_members)
+        yield
+    except ImportFailedError:
+        raise
+    # A fault inside the library is not an Exception, and would stop the bot.
+    except BaseException as error:
+        raise ImportFailedError(f"{what}: the file cannot be read ({type(error).__name__})") from None
 
 
 def cell_text(value: object) -> str:

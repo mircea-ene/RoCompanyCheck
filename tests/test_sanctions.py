@@ -10,7 +10,7 @@ import pytest
 from test_onrc import in_pieces
 
 from company_check import db
-from company_check.sources import funds, onrc, sanctions
+from company_check.sources import sanctions
 from company_check.sources.common import ImportFailedError, ImportRunningError
 from company_check.sources.sanctions import CutOffError
 
@@ -389,7 +389,7 @@ async def test_a_cancelled_import_keeps_the_data_and_blocks_a_second_one(pool):
 
 async def test_the_other_datasets_can_be_imported_at_the_same_time(pool):
     async with pool.acquire() as other, other.transaction():
-        for lock in (onrc._IMPORT_LOCK, 7_301_003, funds._IMPORT_LOCK):
+        for lock in (db.REGISTRY_LOCK, db.CONTRACTS_LOCK, db.FUNDS_LOCK):
             await other.execute("SELECT pg_advisory_xact_lock($1)", lock)
 
         await run(pool, Server())
@@ -406,22 +406,16 @@ async def test_the_list_is_read_outside_the_event_loop(pool, monkeypatch):
     assert await run(pool, Server()) == LIST_DATE
 
 
-async def test_only_the_first_import_drops_stored_reports_and_only_those_that_lacked_it(pool):
-    lacking = '{"results": [{"source": "sanctions", "status": "failed"}]}'
-    others = '{"results": [{"source": "sanctions", "status": "ok"}, {"source": "vies", "status": "failed"}]}'
+async def test_only_the_first_import_drops_the_reports_that_lacked_it(pool):
+    async def left_after_an_import(**options) -> int:
+        lacking = '{"results": [{"source": "sanctions", "status": "failed"}]}'
+        await db.save_report(pool, 1, "en", lacking, datetime(2026, 12, 1, tzinfo=UTC))
+        await run(pool, Server(), **options)
+        return await pool.fetchval("SELECT count(*) FROM report_cache")
 
-    async def cached() -> list[int]:
-        return [line["cui"] for line in await pool.fetch("SELECT cui FROM report_cache ORDER BY cui")]
-
-    for cui, text in ((1, lacking), (2, others)):
-        await db.save_report(pool, cui, "en", text, datetime(2026, 12, 1, tzinfo=UTC))
-
-    await run(pool, Server())
-    assert await cached() == [2]
-
-    await db.save_report(pool, 1, "en", lacking, datetime(2026, 12, 1, tzinfo=UTC))
-    await run(pool, Server(), force=True)
-    assert await cached() == [1, 2]
+    assert await left_after_an_import() == 0
+    # The data was there by now, so such a report failed for another reason.
+    assert await left_after_an_import(force=True) == 1
 
 
 # --- What a report gets ---

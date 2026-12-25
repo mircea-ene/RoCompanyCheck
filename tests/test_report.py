@@ -36,7 +36,7 @@ from langchain_core.tracers.context import tracing_v2_enabled
 from langchain_core.tracers.langchain import LangChainTracer
 from langsmith import utils as langsmith_utils
 
-from company_check import graph, report
+from company_check import graph, models, report
 from company_check.models import Company, Refusal, Report, SourceResult
 from company_check.summary import SummaryUnavailable
 
@@ -871,7 +871,7 @@ async def test_representatives_that_were_never_imported(deps, sources, claude, c
 # --- Sources that came later ---
 
 
-@pytest.mark.parametrize("source", graph.SOURCES[len(graph.WATCHED_SOURCES) :])
+@pytest.mark.parametrize("source", models.SOURCES[len(models.WATCHED_SOURCES) :])
 async def test_a_stored_report_that_lacks_a_source_still_loads_but_is_made_again(deps, sources, claude, source):
     claude.answers = [[RISE], [RISE]]
     built = await build(deps)
