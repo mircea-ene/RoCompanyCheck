@@ -21,6 +21,7 @@ from company_check.details import (
     creditors_section,
     figures_by_year,
     people_section,
+    periods,
     projects_section,
     suing_section,
     tax_section,
@@ -29,6 +30,7 @@ from company_check.messages import (
     MESSAGE_LIMIT,
     SECTIONS,
     Rich,
+    base_section,
     closing_line,
     heading,
     report_company_lines,
@@ -73,10 +75,17 @@ _REVENUE_DROP = 30
 def view(report: Report, section: str, lang: Lang) -> list[str]:
     """The message that shows this section, or the report itself for "brief"."""
     results = {result.source: result for result in report.results}
+    opened = section
     if section == "brief":
         return _brief(report, results, lang)
-    if section == "finances" and balance(results["anaf_financials"], lang).years:
-        return [_finances_table(report, results["anaf_financials"], lang)]
+    if base_section(section) == "finances":
+        sheets, section = results["anaf_financials"], "finances"
+        if sheets.older is None:
+            # A report from before the older years: what it has, under no years.
+            if balance(sheets, lang).years:
+                return [_finances_table(report, sheets, lang)]
+        elif found := periods(sheets):
+            return [_period_table(report, sheets, found, _period_index(opened, found), lang)]
     body = []
     for most in _LISTED:
         match section:
@@ -106,7 +115,35 @@ def keyboard(
     report: Report, lang: Lang, watched: bool, opened: str = "brief", chosen: bool = False
 ) -> InlineKeyboardMarkup:
     """The buttons under a message with this report."""
-    return report_keyboard(report.company.cui, lang, watched, stamp(report), opened, _offered(report), chosen)
+    around = []
+    if base_section(opened) == "finances":
+        sheets = next(result for result in report.results if result.source == "anaf_financials")
+        found = periods(sheets) if sheets.older else []
+        index = _period_index(opened, found)
+        opened = _period_section(index)
+        # The older period on the left.
+        if index + 1 < len(found):
+            around.append((f"◀ {_years(found[index + 1])}", _period_section(index + 1)))
+        if index:
+            around.append((f"{_years(found[index - 1])} ▶", _period_section(index - 1)))
+    cui, offered = report.company.cui, _offered(report)
+    return report_keyboard(cui, lang, watched, stamp(report), opened, offered, chosen, around)
+
+
+def _period_section(index: int) -> str:
+    """The section of the period of this index, the newest having 0."""
+    return f"finances{index + 1}" if index else "finances"
+
+
+def _period_index(section: str, found: list[tuple[int, int]]) -> int:
+    """Which period the section is of. The newest if the report does not have it, as a newer report may not."""
+    index = int(section.removeprefix("finances") or 1) - 1
+    return index if index < len(found) else 0
+
+
+def _years(period: tuple[int, int]) -> str:
+    first, last = period
+    return str(first) if first == last else f"{first}–{last}"
 
 
 def _offered(report: Report) -> list[str]:
@@ -385,8 +422,69 @@ def _by_hand(lang: Lang) -> list[list[str]]:
     ]
 
 
-def _finances_table(report: Report, result: SourceResult, lang: Lang) -> Rich:
+def _missing_runs(years: Sequence[int], lang: Lang) -> list[str]:
+    """That these years, in order, could not be checked: a line for each run of years that follow each other."""
+    runs: list[list[int]] = []
+    for year in years:
+        if runs and year == runs[-1][-1] + 1:
+            runs[-1].append(year)
+        else:
+            runs.append([year])
+    texts = TEXTS[lang]
+    return [
+        f"⚠️ {texts['years.one'].format(years=run[0])}"
+        if len(run) == 1
+        else f"⚠️ {texts['years.range'].format(first=run[0], last=run[-1])}"
+        for run in runs
+    ]
+
+
+def _period_notes(
+    report: Report, result: SourceResult, found: list[tuple[int, int]], index: int, lang: Lang
+) -> list[str]:
+    """What the period lacks: the years that could not be checked, and those without a balance sheet.
+
+    A period answers for more than its own years: for those down to the period before it, and the newest and the
+    oldest for all that are newer or older. So no year that could not be checked goes unsaid.
+    """
+    first, last = found[index]
+    floor = found[index + 1][1] + 1 if index + 1 < len(found) else result.older.since
+    ceiling = last if index else report.created_at.year
+    there = {fact.as_of.year for fact in [*result.facts, *result.older.facts] if fact.value is not None and fact.as_of}
+    asked = checked_balance_years(report.created_at.astimezone(BUCHAREST).date())
+    unknown = [year for year in asked if year not in there] if result.partial or result.status == "failed" else []
+    notes = []
+    if any(floor <= year <= ceiling for year in asked):
+        notes += _missing_runs(asked, lang) if result.status == "failed" else _unchecked_years(report, result, lang)
+    missing = [year for year in result.older.missing if floor <= year <= ceiling]
+    if inside := [year for year in missing if first <= year <= last]:
+        key = "years.one" if len(inside) == 1 else "years.many"
+        notes.append(f"⚠️ {TEXTS[lang][key].format(years=', '.join(map(str, inside)))}")
+    notes += _missing_runs([year for year in missing if not first <= year <= last], lang)
+    if none := [year for year in range(first, last + 1) if year not in {*there, *missing, *unknown}]:
+        notes.append(TEXTS[lang]["finances.no_sheet"].format(years=", ".join(map(str, none))))
+    return notes
+
+
+def _period_table(report: Report, result: SourceResult, found: list[tuple[int, int]], index: int, lang: Lang) -> Rich:
+    first, last = found[index]
+    facts = [fact for fact in [*result.older.facts, *result.facts] if fact.as_of and first <= fact.as_of.year <= last]
+    shown = result.model_copy(update={"facts": sorted(facts, key=lambda fact: fact.as_of)})
+    title = f"{TEXTS[lang]['section.finances']} · {_years(found[index])}"
+    return _finances_table(report, shown, lang, title, _period_notes(report, result, found, index, lang))
+
+
+def _finances_table(
+    report: Report, result: SourceResult, lang: Lang, title: str = "", notes: list[str] | None = None
+) -> Rich:
     """The whole message, because a table can only be in a rich one."""
+    title = title or TEXTS[lang]["section.finances"]
+    notes = _unchecked_years(report, result, lang) if notes is None else notes
+    # The imported years and ANAF's are from different sites, and each has its own line.
+    hosts: dict[str, list[Page]] = {}
+    for page in pages(result):
+        hosts.setdefault(urlsplit(page.url).netloc, []).append(page)
+    origin = [line for found in hosts.values() for line in _origin(found, lang)]
 
     def paragraph(lines: Sequence[str]) -> str:
         return f"<p>{'<br>'.join(lines)}</p>"
@@ -395,10 +493,10 @@ def _finances_table(report: Report, result: SourceResult, lang: Lang) -> Rich:
         "\n".join(
             [
                 paragraph(report_company_lines(report)),
-                paragraph([heading("📊", TEXTS[lang]["section.finances"]), *_unchecked_years(report, result, lang)]),
+                paragraph([heading("📊", title), *notes]),
                 _figures(result, lang),
                 *map(paragraph, _by_hand(lang)),
-                paragraph(_origin(pages(result), lang)),
+                paragraph(origin),
                 paragraph([closing_line(report, lang)]),
             ]
         )
@@ -411,6 +509,7 @@ def _finances(result: SourceResult, lang: Lang) -> list[str]:
     return [
         heading("📊", TEXTS[lang]["section.finances"]),
         _source_line(result, lang),
+        *_missing_runs(result.older.missing if result.older else [], lang),
         *(line for block in _by_hand(lang) for line in ("", *block)),
         *(["", *origin] if origin else []),
     ]

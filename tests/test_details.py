@@ -31,8 +31,8 @@ from facts import (
 from pypdf import PdfReader
 
 from company_check import cli
-from company_check.details import sections
-from company_check.models import Company, CourtParty, Report, Representative, Sentence, SourceResult
+from company_check.details import periods, sections
+from company_check.models import Company, CourtParty, Older, Report, Representative, Sentence, SourceResult
 from company_check.pdf import render_pdf
 from company_check.presentation import summary_texts
 from company_check.rules import evaluate
@@ -597,3 +597,29 @@ def test_the_register_of_pledges_is_linked_beside_the_tax_debts(lang):
     note = TEXTS[lang]["details.pledges_note"]
     assert f"{note}\nhttps://mj.rnpm.ro/\n" in cli._report_text(make(), lang, True)
     assert squashed(note) + "https://mj.rnpm.ro/" in pdf_text(make(), lang)
+
+
+# --- Periods of three years ---
+
+
+def history(older: list[int], live: list[int] | None = None) -> SourceResult:
+    facts = financials(dict.fromkeys(older, HEALTHY_YEAR)).facts
+    result = financials(dict.fromkeys(live or [], HEALTHY_YEAR))
+    return result.model_copy(update={"older": Older(facts=facts, since=2008)})
+
+
+def test_periods_count_back_from_the_newest_year():
+    assert periods(history([2019, 2020, 2021], [2022, 2023, 2024])) == [(2022, 2024), (2019, 2021)]
+    # Also when the live ones have nothing.
+    assert periods(history([2017, 2018, 2019])) == [(2017, 2019)]
+
+
+def test_a_period_without_balance_sheets_is_skipped():
+    assert periods(history([2015, 2016], [2024, 2025])) == [(2023, 2025), (2015, 2016)]
+
+
+def test_the_oldest_period_can_be_shorter():
+    assert periods(history([2021, 2022], [2023, 2024, 2025])) == [(2023, 2025), (2021, 2022)]
+    assert periods(history([2022], [2023, 2024, 2025])) == [(2023, 2025), (2022, 2022)]
+    assert periods(history([], [2024, 2025])) == [(2024, 2025)]
+    assert periods(history([])) == []

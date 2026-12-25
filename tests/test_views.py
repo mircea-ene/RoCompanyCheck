@@ -36,7 +36,15 @@ from facts import (
 from fakes import CUI
 
 from company_check import messages, views
-from company_check.models import CategoryCount, Company, CourtParty, Report, Representative, SourceResult
+from company_check.models import (
+    CategoryCount,
+    Company,
+    CourtParty,
+    Older,
+    Report,
+    Representative,
+    SourceResult,
+)
 from company_check.rules import evaluate
 from company_check.summary import template_summary
 from company_check.texts import TEXTS
@@ -1395,3 +1403,191 @@ def test_the_date_of_retrieval_is_that_in_romania():
         facts=[fact("courts", "case_count", 0, as_of=date(2026, 12, 24)).model_copy(update={"retrieved_at": late})],
     )
     assert "retrieved 24 December 2026\n" in read(make(cases=result), "sources")
+
+
+# --- Periods of three years ---
+
+
+def history(older=(), live=(2023, 2024, 2025), missing=(), lang="en", status=None, partial=False, **values) -> Report:
+    """A report with the balance sheets of these years, each from its own page, as imported ones and ANAF's are."""
+
+    def facts(years, host):
+        return [
+            f.model_copy(update={"source_url": f"https://{host}/{f.as_of.year}"})
+            for f in financials(dict.fromkeys(years, YEAR)).facts
+        ]
+
+    result = financials(dict.fromkeys(live, YEAR), partial=partial).model_copy(
+        update={
+            "facts": facts(live, "anaf.example"),
+            "older": Older(facts=facts(older, "data.example"), since=2008, missing=list(missing)),
+        }
+    )
+    if status:
+        result = result.model_copy(update={"status": status})
+    return make(result, lang=lang, **values)
+
+
+def title_and_notes(report: Report, section="finances", lang="en") -> list[str]:
+    """The paragraph above the table."""
+    text = raw(report, section, lang)
+    (found,) = re.findall(r"<p>(📊.*?)</p>", text)
+    return shown(found.replace("<br>", "\n")).split("\n")
+
+
+def years_of(report: Report, section: str) -> list[str]:
+    return re.findall(r'<th align="right">(\d+)</th>', raw(report, section))
+
+
+def period_buttons(report: Report, section: str, lang="en") -> list[tuple[str, str]]:
+    first = views.keyboard(report, lang, watched=False, opened=section).inline_keyboard[0]
+    found = [b for b in first if b.text.startswith("◀") or b.text.endswith("▶")]
+    return [(b.text, messages.parse_callback(b.callback_data).section) for b in found]
+
+
+FULL = tuple(range(2008, 2023))
+
+
+def test_each_period_has_its_table_under_its_years():
+    report = history(FULL)
+    for section, title, years in (
+        ("finances", "📊 Finances · 2023–2025", ["2023", "2024", "2025"]),
+        ("finances2", "📊 Finances · 2020–2022", ["2020", "2021", "2022"]),
+        ("finances6", "📊 Finances · 2008–2010", ["2008", "2009", "2010"]),
+    ):
+        assert title_and_notes(report, section) == [title]
+        assert years_of(report, section) == years
+
+
+def test_the_buttons_name_their_years():
+    report = history(FULL)
+    assert period_buttons(report, "finances2") == [("◀ 2017–2019", "finances3"), ("2023–2025 ▶", "finances")]
+    keyboard = views.keyboard(report, "en", watched=False, opened="finances2").inline_keyboard
+    assert len(keyboard[0]) == 2
+    # Finances stays marked as open, and the watch button knows the period.
+    assert [b.callback_data for row in keyboard for b in row if b.text == "▾ 📊 Finances"] == [f"open:{CUI}:en:brief"]
+    assert keyboard[-1][-1].callback_data.endswith(":finances2")
+    # Only under Finances.
+    for section in ("brief", "tax"):
+        assert period_buttons(report, section) == []
+
+
+def test_the_first_and_last_period_have_one_button():
+    report = history(FULL)
+    assert period_buttons(report, "finances") == [("◀ 2020–2022", "finances2")]
+    assert period_buttons(report, "finances6") == [("2011–2013 ▶", "finances5")]
+    assert period_buttons(history((2022,)), "finances") == [("◀ 2022", "finances2")]
+    assert period_buttons(history(), "finances") == []
+
+
+@pytest.mark.parametrize(
+    ("lang", "said"),
+    [("en", "No balance sheet found for 2021."), ("ro", "Nu s-a găsit bilanț pentru 2021.")],
+)
+def test_a_year_without_a_balance_sheet_is_said(lang, said):
+    report = history((2019, 2020, 2022), lang=lang)
+    assert title_and_notes(report, "finances2", lang)[1:] == [said]
+    assert years_of(report, "finances2") == ["2020", "2022"]
+
+
+def test_a_year_that_is_not_out_yet_is_not_said_to_have_none():
+    report = history((2021, 2022), live=(2023, 2024))
+    assert title_and_notes(report) == ["📊 Finances · 2022–2024"]
+    assert "2025" not in read(report, "finances").split("🏛")[0]
+
+
+def test_a_year_that_failed_is_not_called_a_year_without_one():
+    # An imported year, and one that ANAF was asked for.
+    report = history((2019, 2022), missing=(2020,))
+    assert title_and_notes(report, "finances2") == [
+        "📊 Finances · 2020–2022",
+        "⚠️ The balance sheet for 2020 could not be checked.",
+        "No balance sheet found for 2021.",
+    ]
+    report = history((2022,), live=(2024, 2025), partial=True)
+    assert title_and_notes(report) == [
+        "📊 Finances · 2023–2025",
+        "⚠️ The balance sheet for 2023 could not be checked.",
+    ]
+
+
+def test_a_live_year_that_failed_is_noted_on_every_period_that_has_it():
+    # The newest figures are of 2023, so 2023 and the years after are all in the newest period.
+    report = history(FULL, live=(2023,), partial=True)
+    said = "⚠️ At least one of these years could not be checked: 2024, 2025."
+    assert said in title_and_notes(report) and said not in title_and_notes(report, "finances2")
+    # Here the newest figures are of 2024, and 2023 is older than all of them.
+    report = history((), live=(2024, 2025), partial=True)
+    assert "⚠️ The balance sheet for 2023 could not be checked." in title_and_notes(report)
+
+
+@pytest.mark.parametrize(
+    ("lang", "said"),
+    [("en", "The years 2008–2018 could not be checked."), ("ro", "Anii 2008–2018 nu s-au putut verifica.")],
+)
+def test_the_years_that_were_never_imported_are_said_in_the_oldest_period(lang, said):
+    report = history((2019, 2020, 2021, 2022), missing=range(2008, 2019), lang=lang)
+    assert title_and_notes(report, "finances", lang)[1:] == []
+    assert title_and_notes(report, "finances3", lang)[1:] == [f"⚠️ {said}"]
+
+
+def test_years_that_failed_between_or_after_the_periods_are_not_lost():
+    report = history((2015,), missing=(2009, 2018, 2019))
+    assert title_and_notes(report)[1:] == ["⚠️ The years 2018–2019 could not be checked."]
+    assert title_and_notes(report, "finances2")[1:] == [
+        "⚠️ The balance sheet for 2009 could not be checked.",
+        "No balance sheet found for 2016.",
+    ]
+    report = history((2018,), live=(), missing=(2021, 2022))
+    assert title_and_notes(report)[1:] == ["⚠️ The years 2021–2022 could not be checked."]
+
+
+def test_older_figures_are_shown_when_the_live_ones_failed():
+    report = history((2021, 2022), live=(), status="failed")
+    assert title_and_notes(report) == [
+        "📊 Finances · 2021–2022",
+        "⚠️ The years 2023–2025 could not be checked.",
+    ]
+    assert years_of(report, "finances") == ["2021", "2022"]
+
+
+def test_years_that_could_not_be_checked_are_said_when_there_are_no_figures():
+    report = history(live=(), missing=range(2008, 2023))
+    text = read(report, "finances")
+    assert "ANAF balance sheets: no data found\n⚠️ The years 2008–2022 could not be checked." in text
+
+
+@pytest.mark.parametrize("section", ["finances2", "finances9"])
+def test_a_period_that_is_gone_opens_the_newest(section):
+    report = history()
+    assert raw(report, section) == raw(report, "finances")
+    keyboard = views.keyboard(report, "en", watched=False, opened=section)
+    assert keyboard == views.keyboard(report, "en", watched=False, opened="finances")
+
+
+def test_a_report_from_before_the_history_looks_as_before():
+    report = make()
+    assert title_and_notes(report) == ["📊 Finances"]
+    assert raw(report, "finances3") == raw(report, "finances")
+    assert period_buttons(report, "finances") == []
+
+
+def test_each_year_is_linked_to_where_it_is_from():
+    report = history((2022, 2023), live=(2024, 2025))
+    lines = raw(report, "finances").split("🔗 ", 1)[1].split("</p>")[0].split("<br>")
+    assert [shown(line).removeprefix("🔗 ").split(" · retrieved")[0] for line in lines] == [
+        "data.example",
+        "anaf.example: 2024 · 2025",
+    ]
+    assert 'href="https://data.example/2023"' in lines[0] and "data.example/2022" not in raw(report, "finances")
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_every_period_fits_a_message(lang):
+    large = {key: -(10**15) for key in YEAR}
+    older = Older(facts=financials(dict.fromkeys(range(2008, 2023), large)).facts, since=2008, missing=[2009, 2011])
+    result = financials(dict.fromkeys(range(2023, 2026), large)).model_copy(update={"older": older})
+    report = make(result, name=HOSTILE, lang=lang)
+    for section in ("finances", *(f"finances{number}" for number in range(2, 8))):
+        text = raw(report, section, lang)
+        assert messages.visible_length(text) <= messages.MESSAGE_LIMIT and len(text) <= 32768

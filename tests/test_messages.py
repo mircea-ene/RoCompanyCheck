@@ -236,3 +236,15 @@ def test_an_alert_names_the_company_and_leaves_a_line_between_its_parts():
         "Identificate după nume.\n\n"
         "Verificat la 23.12.2026 · Doar cu scop informativ. Bazat pe date publice; verificați înainte de a decide."
     )
+
+
+def test_callback_data_stays_within_64_bytes():
+    for number in range(2, 10):
+        section = f"finances{number}"
+        keyboard = messages.report_keyboard(9999999999, "ro", False, 10**17 - 1, section)
+        assert all(len(b.callback_data.encode()) <= 64 for row in keyboard.inline_keyboard for b in row)
+        assert messages.parse_callback(f"open:14399840:en:{section}") == ("open", 14399840, "en", 0, section)
+        assert messages.parse_callback(f"watch:14399840:en:17:{section}") == ("watch", 14399840, "en", 17, section)
+        assert keyboard.inline_keyboard[0][0].text == f"▾ {TEXTS['ro']['button.finances']}"
+    for bad in ("finances1", "finances10", "tax2"):
+        assert messages.parse_callback(f"open:14399840:en:{bad}") is None, bad

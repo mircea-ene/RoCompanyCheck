@@ -314,6 +314,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "years.one": "The balance sheet for {years} could not be checked.",
         "years.many": "At least one of these years could not be checked: {years}.",
         "years.some": "Not every year could be checked.",
+        "years.range": "The years {first}–{last} could not be checked.",
         "chat.nobody": "Nobody.",
         "chat.nobody.gaps": "Nobody, in what could be checked.",
         "chat.nobody_else": "Nobody, besides those in the company's own insolvency, listed below.",
@@ -355,6 +356,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "finances.zero_equity": "zero equity",
         "finances.no_debt": "no debt",
         "finances.zeros": "All the figures are zero.",
+        "finances.no_sheet": "No balance sheet found for {years}.",
         "tax.note": "Not checked by this bot. Look the company up in ANAF's list:",
         "pledges.note": "Pledges and other security are not checked by this bot. Search RNPM, the public register, "
         "yourself: the site has an anti-robot check.",
@@ -782,6 +784,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "years.one": "Bilanțul din {years} nu s-a putut verifica.",
         "years.many": "Cel puțin unul dintre acești ani nu s-a putut verifica: {years}.",
         "years.some": "Nu toți anii s-au putut verifica.",
+        "years.range": "Anii {first}–{last} nu s-au putut verifica.",
         "chat.nobody": "Nimeni.",
         "chat.nobody.gaps": "Nimeni, în ce s-a putut verifica.",
         "chat.nobody_else": "Nimeni, în afară de cei din insolvența companiei, de mai jos.",
@@ -823,6 +826,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "finances.zero_equity": "capitaluri proprii zero",
         "finances.no_debt": "fără datorii",
         "finances.zeros": "Toate cifrele sunt zero.",
+        "finances.no_sheet": "Nu s-a găsit bilanț pentru {years}.",
         "tax.note": "Neverificate de acest bot. Căutați compania în lista ANAF:",
         "pledges.note": "Gajurile și alte garanții nu sunt verificate de acest bot. Căutați dumneavoastră în RNPM, "
         "registrul public: site-ul cere o verificare anti-robot.",

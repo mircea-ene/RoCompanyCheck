@@ -42,7 +42,8 @@ _NUMBER = re.compile(r"\+?\d(?:[ ().\-]?\d){6,}")
 _TRIGGER = re.compile(r"([@#$/\\.:])(?=\S)")
 # The buttons that watch or stop watching also say which report they are under, and what it shows. Under an alert, and
 # in messages from an earlier version of the code, they do not say what.
-_SECTION = rf"(brief|{'|'.join(SECTIONS)})"
+# Finances also has its older periods of three years: "finances2" is the one before the newest.
+_SECTION = rf"(brief|finances[2-9]|{'|'.join(SECTIONS)})"
 _CALLBACK = re.compile(
     r"(?:(check|pick|list|details|pdf|src|remove|lang|report)|(watch|unwatch)|(open)):([0-9]{1,10}):(ro|en)"
     rf"(?(2):([0-9]{{1,17}})(?::{_SECTION})?)(?(3):{_SECTION})"
@@ -52,6 +53,11 @@ _ATTEMPTS = 3
 # The longest flood wait sat out for someone who is waiting.
 _MAX_WAIT_SECONDS = 60
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
+
+
+def base_section(section: str) -> str:
+    """The section without the number of its period."""
+    return "finances" if section.startswith("finances") else section
 
 
 def inert(text: str) -> str:
@@ -302,8 +308,11 @@ def report_keyboard(
     opened: str = "brief",
     offered: Collection[str] = SECTIONS,
     chosen: bool = False,
+    around: Sequence[tuple[str, str]] = (),
 ) -> InlineKeyboardMarkup:
     """The buttons under a report: for the sections `offered`, and for the open one in any case.
+
+    `around`: the label and section of each button above them, for the periods next to the one shown.
 
     Each says what a tap is to show, so a second tap changes nothing. `chosen`: the company was picked from a list,
     which a button brings back.
@@ -311,16 +320,18 @@ def report_keyboard(
     texts = TEXTS[lang]
     sections = []
     for section in SECTIONS:
-        if section not in offered and section != opened:
+        if section not in offered and section != base_section(opened):
             continue
         text = texts[f"button.{section}"]
-        if section == opened:
+        if section == base_section(opened):
             sections.append(button(f"▾ {text}", "open", cui, lang, section="brief"))
         else:
             sections.append(button(text, "open", cui, lang, section=section))
     if opened != "brief":
         sections.append(button(texts["button.back"], "open", cui, lang, section="brief"))
     rows = [sections[start : start + 2] for start in range(0, len(sections), 2)]
+    if around:
+        rows.insert(0, [button(text, "open", cui, lang, section=section) for text, section in around])
     if chosen:
         rows.append([button(texts["button.list"], "list", cui, lang)])
     pdf = button(texts["button.pdf"], "pdf", cui, lang)

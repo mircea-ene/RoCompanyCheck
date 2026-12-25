@@ -31,7 +31,7 @@ from fakes import CUI, RISE, fake_bot, settings
 
 from company_check import bot as app
 from company_check import db, messages
-from company_check.models import SourceResult
+from company_check.models import Older, SourceResult
 from company_check.names import search_name
 from company_check.texts import TEXTS
 
@@ -778,7 +778,7 @@ async def test_the_pdf_button(chat, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("action", "title"), [("details", "📊 <b>Finanțe</b>"), ("src", "🔗 <b>Surse</b>"), ("report", "📝 <b>Rezumat</b>")]
+    ("action", "title"), [("details", "📊 <b>Finanțe"), ("src", "🔗 <b>Surse</b>"), ("report", "📝 <b>Rezumat</b>")]
 )
 async def test_the_buttons_of_earlier_messages_and_of_alerts(chat, action, title):
     await chat.say(str(CUI), language="ro")
@@ -795,7 +795,7 @@ async def test_the_buttons_of_earlier_messages_and_of_alerts(chat, action, title
 # --- Sections ---
 
 SECTIONS = {
-    "finances": "📊 <b>Finances</b>",
+    "finances": "📊 <b>Finances",
     "tax": "🏛 <b>Tax status</b>",
     "courts": "⚖️ <b>Court cases</b>",
     "suing": "👤 <b>Who is suing the company</b>",
@@ -1488,3 +1488,24 @@ async def test_a_token_in_use_elsewhere_is_said_clearly(chat, caplog, monkeypatc
     assert "another process uses this bot token" in caplog.text
     # A second instance checks nothing and sends no alerts.
     assert started == []
+
+
+async def test_watching_from_an_older_period_keeps_it_open(chat, sources):
+    sources.older = Older(facts=financials({2021: HEALTHY_YEAR, 2022: HEALTHY_YEAR}).facts, since=2008)
+    await chat.say(str(CUI))
+
+    await chat.tap(f"open:{CUI}:en:finances2", message_id=SHOWN)
+
+    (edit,) = chat.session.of(EditMessageText)
+    assert "<b>Finances · 2021–2022</b>" in text_of(edit) and state(chat) == ("finances", "finances")
+    newer = f"open:{CUI}:en:finances"
+    assert edit.reply_markup.inline_keyboard[0][0].callback_data == newer
+
+    for action, other in (("watch", "unwatch"), ("unwatch", "watch")):
+        await chat.tap(stamped(chat, action), message_id=SHOWN)
+        (edit,) = chat.session.of(EditMessageText)
+        assert "<b>Finances · 2021–2022</b>" in text_of(edit)
+        assert edit.reply_markup.inline_keyboard[0][0].callback_data == newer
+        watch = edit.reply_markup.inline_keyboard[-1][-1].callback_data
+        assert watch.startswith(f"{other}:") and watch.endswith(":finances2")
+        chat.session.requests[:] = [edit]

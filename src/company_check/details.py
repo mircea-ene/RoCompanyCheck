@@ -173,6 +173,20 @@ def balance(result: SourceResult, lang: Lang) -> Balance:
     return Balance(years, figures, [row for row in ratios if any(row[1])])
 
 
+def periods(result: SourceResult) -> list[tuple[int, int]]:
+    """The first and last year of each period of three years with balance sheets, the newest first.
+
+    They are counted back from the newest year with figures. The oldest starts at the oldest year with figures.
+    """
+    facts = [*result.facts, *(result.older.facts if result.older else [])]
+    years = {fact.as_of.year for fact in facts if fact.value is not None and fact.as_of}
+    if not years:
+        return []
+    newest, oldest = max(years), min(years)
+    lasts = sorted({newest - (newest - year) // 3 * 3 for year in years}, reverse=True)
+    return [(max(last - 2, oldest), last) for last in lasts]
+
+
 def _by_year(years: list[int], rows: list[tuple[str, list[str | None]]]) -> list[Line]:
     return [
         Line(f"{label}: {', '.join(f'{text} ({year})' for year, text in zip(years, row, strict=True) if text)}")
