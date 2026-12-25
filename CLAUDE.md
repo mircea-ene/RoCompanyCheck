@@ -39,6 +39,7 @@ One check is a LangGraph workflow (`graph.py`, drawn in `docs/graph.md`): `compa
 - `Deps` (`graph.py`) carries the HTTP client, pool, Claude client, settings and clock. Tests replace them there.
 - Sources (`sources/`) return a `SourceResult` made of `Fact`s with stable IDs, a URL and dates. `contracts`, `tenders` and `eu_funds` have no facts but `awards` or `projects`, which rules, summary and watches do not see. Sources report failure as `status="failed"` or `partial=True` rather than raising. `rules.py` turns facts into flags.
 - `models.py` lists the sources: `SOURCES` (all), `WATCHED_SOURCES` (followed by watches), `IMPORTED_SOURCES` (later sources read from an import, so not `registry`: a partial result of theirs does not shorten the reuse of a report) and `FLAG_SOURCES` (can raise a flag). A new source goes into each list it belongs to, into `graph._FETCHING`, and into `texts.py` as `source.<name>`; `presentation._SINGULAR` needs it if its Romanian name is singular. A stored report that lacks a source says so and is not reused.
+- A new imported dataset also needs a lock and a look id in `db.py` and a time limit in `updates.Dataset`. `onrc_look` holds only the registry's row, because released versions read it without a filter; the others use `dataset_look`. A new live source goes through `common.request_live`, so that it cannot delay a check for long.
 - `sources/onrc.py`, `sources/seap.py`, `sources/funds.py` and `sources/sanctions.py` are different: they import published files into Postgres, each in one transaction that replaces the old data at the end. `updates.py` does this in the background of the running bot, on a schedule for each dataset, and an advisory lock for each keeps two imports apart.
 - The value of a public contract must never be added up: each partner has the full value, and a framework states a maximum that its later contracts repeat.
 - `watch.py` rechecks watched companies daily. It compares with its own stored baseline and its memory of court cases, not with the report cache.
@@ -58,7 +59,7 @@ One check is a LangGraph workflow (`graph.py`, drawn in `docs/graph.md`): `compa
 - EU projects and the sanctions list are also matched by name. A project that may be another company's is counted as unclear, never attributed. A sanctions match means only the same name, and no match is never worded as "not sanctioned".
 - ANAF can write a company's state into its name ("... SRL - ÎN INSOLVENȚĂ"). Use the helpers in `names.py` before comparing it with a stored name.
 - People on the sanctions list and sole traders in the lists of EU projects are dropped at the import: never stored, never logged.
-- An imported list that is cut off or much shorter than the last one is refused, and the old data stays.
+- An imported list that is cut off, much shorter than the last one, or lacks a quarter or programme imported before is refused, and the old data stays.
 
 ## Working mode
 
