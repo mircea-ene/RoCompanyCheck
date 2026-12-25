@@ -21,7 +21,7 @@ from facts import (
     sanctions,
 )
 
-from company_check.models import Fact, FlagCode, Sentence, SourceResult
+from company_check.models import Fact, FlagCode, Older, Sentence, SourceResult
 from company_check.rules import evaluate
 from company_check.summary import SummaryUnavailable, summarize, template_summary, verify
 from company_check.texts import TEXTS
@@ -701,6 +701,214 @@ def test_the_financial_templates_pass_verify(lang):
 def test_missing_values_are_left_out():
     results = [financials({2025: HEALTHY_YEAR | {"net_revenue": None, "total_equity": None}})]
     assert not any("revenue" in text or "equity" in text for text in summary_texts(results))
+
+
+# The history of the figures, which code writes
+
+
+def history(
+    revenue: dict[int, int | None],
+    *,
+    losses: tuple[int, ...] = (),
+    missing: tuple[int, ...] = (),
+    live=(2023, 2024, 2025),
+    older: bool = True,
+    partial: bool = False,
+    status: str = "ok",
+) -> SourceResult:
+    """Balance sheets with this revenue, those of the years in `live` checked now and the others older."""
+    years = {year: {"net_revenue": value, "net_loss": 5 if year in losses else 0} for year, value in revenue.items()}
+    result = financials({year: values for year, values in years.items() if year in live}, partial=partial)
+    earlier = financials({year: values for year, values in years.items() if year not in live}).facts
+    found = Older(facts=earlier, since=2008, missing=list(missing)) if older else None
+    return result.model_copy(update={"older": found, "status": status})
+
+
+def told(result: SourceResult, lang: str = "en") -> list[str]:
+    """The sentences about the history: what the older years add to the summary, at its end."""
+    without = [sentence.text for sentence in template_summary([result.model_copy(update={"older": None})], [], lang)]
+    texts = [sentence.text for sentence in template_summary([result], [], lang)]
+    assert texts[: len(without)] == without
+    return texts[len(without) :]
+
+
+# Every year from 2008 to 2025, with a loss in four of them.
+WHOLE = {year: 100_000 + (year - 2008) * 1_000 for year in range(2008, 2026)} | {2008: 60_499, 2025: 996_087}
+LOSSES = (2009, 2010, 2020, 2024)
+
+
+@pytest.mark.parametrize(
+    ("lang", "said"),
+    [
+        (
+            "en",
+            [
+                "Net revenue rose from 60,499 lei (2008) to 996,087 lei (2025), with its highest value in 2025.",
+                "4 of the 18 yearly balance sheets found show a net loss.",
+            ],
+        ),
+        (
+            "ro",
+            [
+                "Cifra de afaceri netă a crescut de la 60.499 lei (2008) la 996.087 lei (2025), cu valoarea cea mai "
+                "mare în 2025.",
+                "4 din cele 18 bilanțuri anuale găsite arată pierdere netă.",
+            ],
+        ),
+    ],
+)
+def test_the_whole_history_is_told(lang, said):
+    assert told(history(WHOLE, losses=LOSSES), lang) == said
+
+
+@pytest.mark.parametrize(
+    ("lang", "first", "last", "said"),
+    [
+        ("en", 900, 100, "Net revenue fell from 900 lei (2020) to 100 lei (2025), with its highest value in 2020."),
+        (
+            "ro",
+            900,
+            100,
+            "Cifra de afaceri netă a scăzut de la 900 lei (2020) la 100 lei (2025), cu valoarea cea mai mare în 2020.",
+        ),
+        (
+            "en",
+            100,
+            100,
+            "Net revenue was the same in the first and the last year: 100 lei (2020) and 100 lei (2025), with its "
+            "highest value in 2025.",
+        ),
+        (
+            "ro",
+            100,
+            100,
+            "Cifra de afaceri netă a fost aceeași în primul și în ultimul an: 100 lei (2020) și 100 lei (2025), cu "
+            "valoarea cea mai mare în 2025.",
+        ),
+    ],
+)
+def test_revenue_that_fell_or_stayed(lang, first, last, said):
+    revenue = {2020: first, 2021: 50, 2022: 60, 2023: 70, 2024: 80, 2025: last}
+    assert told(history(revenue), lang)[0] == said
+
+
+def test_the_newest_of_the_highest_years_is_named():
+    revenue = {2021: 10, 2022: 900, 2023: 900, 2024: 30, 2025: 20}
+    assert told(history(revenue))[0].endswith("with its highest value in 2023.")
+
+
+def test_revenue_is_told_between_the_years_that_have_some():
+    revenue = {2019: 0, 2020: 10, 2021: 20, 2022: 0, 2023: 40, 2024: 30, 2025: 0}
+    assert told(history(revenue))[0] == (
+        "Net revenue rose from 10 lei (2020) to 30 lei (2024), with its highest value in 2023."
+    )
+
+
+@pytest.mark.parametrize("revenue", [dict.fromkeys(range(2020, 2026), 0), {2022: 0, 2023: 0, 2024: 7, 2025: 0}])
+def test_revenue_without_two_years_that_have_some_is_left_out(revenue):
+    assert told(history(revenue)) == [f"None of the {len(revenue)} yearly balance sheets found shows a net loss."]
+
+
+@pytest.mark.parametrize(
+    ("years", "losses", "lang", "said"),
+    [
+        (18, 1, "en", "1 of the 18 yearly balance sheets found shows a net loss."),
+        (18, 0, "en", "None of the 18 yearly balance sheets found shows a net loss."),
+        (18, 1, "ro", "1 din cele 18 bilanțuri anuale găsite arată pierdere netă."),
+        (18, 0, "ro", "Niciunul dintre cele 18 bilanțuri anuale găsite nu arată pierdere netă."),
+        (19, 2, "ro", "2 din cele 19 bilanțuri anuale găsite arată pierdere netă."),
+        (20, 20, "ro", "20 din cele 20 de bilanțuri anuale găsite arată pierdere netă."),
+        (20, 0, "ro", "Niciunul dintre cele 20 de bilanțuri anuale găsite nu arată pierdere netă."),
+    ],
+)
+def test_the_losses_are_counted(years, losses, lang, said):
+    revenue = dict.fromkeys(range(2026 - years, 2026), 100)
+    assert told(history(revenue, losses=tuple(revenue)[:losses]), lang)[1] == said
+
+
+def test_a_year_without_a_balance_sheet_leaves_out_the_highest_value_only():
+    revenue = {year: value for year, value in WHOLE.items() if year != 2015}
+    assert told(history(revenue, losses=LOSSES)) == [
+        "Net revenue rose from 60,499 lei (2008) to 996,087 lei (2025).",
+        "4 of the 17 yearly balance sheets found show a net loss.",
+    ]
+    assert told(history(WHOLE | {2015: None}))[0].endswith("to 996,087 lei (2025).")
+
+
+@pytest.mark.parametrize(
+    ("options", "gap"),
+    [
+        ({"missing": (2015,)}, ["The balance sheet of 2015 could not be checked."]),
+        ({"partial": True}, []),
+        ({"status": "failed", "live": ()}, []),
+    ],
+)
+def test_a_year_that_could_not_be_checked_leaves_out_the_highest_value_and_the_losses(options, gap):
+    revenue = {year: value for year, value in WHOLE.items() if year not in options.get("missing", ())}
+    if "status" in options:
+        revenue = {year: value for year, value in revenue.items() if year < 2023}
+    newest = max(revenue)
+    said = f"Net revenue rose from 60,499 lei (2008) to {revenue[newest]:,} lei ({newest})."
+    assert told(history(revenue, losses=LOSSES, **options)) == [said, *gap]
+
+
+def test_a_year_outside_the_found_ones_that_could_not_be_checked_does_not_hide_the_losses():
+    revenue = {year: value for year, value in WHOLE.items() if year > 2010}
+    texts = told(history(revenue, losses=LOSSES, missing=(2008, 2009, 2010)))
+    assert texts[0].endswith("with its highest value in 2025.")
+    assert texts[1] == "2 of the 15 yearly balance sheets found show a net loss."
+    assert texts[2] == "The balance sheets of 2008–2010 could not be checked."
+
+
+@pytest.mark.parametrize(
+    ("lang", "missing", "said"),
+    [
+        ("en", range(2008, 2019), "The balance sheets of 2008–2018 could not be checked."),
+        ("ro", range(2008, 2019), "Bilanțurile din 2008–2018 nu s-au putut verifica."),
+        ("ro", (2020,), "Bilanțul din 2020 nu s-a putut verifica."),
+        ("en", (2008, 2009, 2012, 2015), "The balance sheets of 2008–2009, 2012 and 2015 could not be checked."),
+        ("ro", (2008, 2009, 2012, 2015), "Bilanțurile din 2008–2009, 2012 și 2015 nu s-au putut verifica."),
+        ("en", (2012, 2015), "The balance sheets of 2012 and 2015 could not be checked."),
+    ],
+)
+def test_the_unchecked_years_are_named(lang, missing, said):
+    # Also with too few balance sheets for the other sentences.
+    assert told(history({2024: 1, 2025: 2}, missing=tuple(missing)), lang) == [said]
+
+
+def test_three_years_with_figures_have_no_history():
+    assert told(history({2023: 1, 2024: 2, 2025: 3})) == []
+    assert len(told(history({2022: 1, 2023: 2, 2024: 3, 2025: 4}))) == 2
+
+
+def test_a_stored_report_has_no_history():
+    result = history(WHOLE, older=False, live=tuple(WHOLE))
+    texts = summary_texts([result])
+    assert not any("balance sheets" in text or "rose" in text for text in texts)
+
+
+def test_the_history_names_its_facts():
+    revenue = {2021: 10, 2022: 900, 2023: 40, 2024: 30, 2025: 20}
+    sentences = template_summary([history(revenue, losses=(2021, 2024), missing=(2008,))], [], "en")
+    assert [sentence.fact_ids for sentence in sentences[-3:]] == [
+        [f"anaf_financials.net_revenue.{year}" for year in (2021, 2025, 2022)],
+        [f"anaf_financials.net_loss.{year}" for year in (2021, 2024)],
+        [],
+    ]
+
+
+def test_the_history_follows_the_sentences_of_claude():
+    written = [Sentence(text="Net revenue was 20 lei (2025).", fact_ids=["anaf_financials.net_revenue.2025"])]
+    result = history({2022: 10, 2023: 40, 2024: 30, 2025: 20})
+    texts = [sentence.text for sentence in template_summary([result], [], "en", written)]
+    assert texts.index(written[0].text) == len(texts) - 3
+
+
+async def test_claude_does_not_get_the_older_years():
+    client = FakeClient()
+    await ask(client, all_facts([history(WHOLE)]))
+    prompt = client.request["messages"][0]["content"]
+    assert "2025" in prompt and "2008" not in prompt
 
 
 # Claude

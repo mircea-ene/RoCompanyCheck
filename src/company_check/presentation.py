@@ -38,6 +38,17 @@ class Page(NamedTuple):
     facts: list[Fact]
 
 
+def year_runs(years: Sequence[int]) -> list[tuple[int, int]]:
+    """The first and last year of each run of years that follow each other, of years in order."""
+    runs: list[tuple[int, int]] = []
+    for year in years:
+        if runs and year == runs[-1][1] + 1:
+            runs[-1] = (runs[-1][0], year)
+        else:
+            runs.append((year, year))
+    return runs
+
+
 def number_of(source: str) -> str:
     """Whether the name of the source is singular or plural, which decides the words about it in Romanian."""
     return "one" if source in _SINGULAR else "many"

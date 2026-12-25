@@ -10,7 +10,7 @@ from anthropic import AsyncAnthropicBedrock
 from pydantic import BaseModel
 
 from company_check.models import SOURCES, Fact, Flag, Sentence, SourceResult
-from company_check.presentation import has_gaps
+from company_check.presentation import has_gaps, year_runs
 from company_check.rules import facts_by_id
 from company_check.texts import TEXTS, VOCABULARY, Lang, Vocabulary, format_amount, format_date
 
@@ -24,6 +24,8 @@ _OPERATING = 1048
 _DEREGISTERED = 1084
 # The flags whose sentence gives the figures themselves.
 _FLAGS_WITH_FIGURES = ("negative_equity", "net_loss", "revenue_drop")
+# With fewer years that have figures, the sentences about the newest ones say enough.
+_HISTORY_YEARS = 4
 
 
 class SummaryUnavailable(Exception):
@@ -47,14 +49,22 @@ def _says_nothing(fact: Fact) -> bool:
     return fact.key in ("net_profit", "net_loss") and fact.value <= 0
 
 
+def _counted(noun: str, number: int, lang: Lang) -> str:
+    """The noun as it stands after this number: Romanian says "19 salariați" but "20 de salariați".
+
+    Without a noun, only the word that the number needs before it, if any.
+    """
+    if lang == "ro" and number and not 1 <= number % 100 <= 19:
+        return f"de {noun}".rstrip()
+    return noun
+
+
 def _shown(fact: Fact, lang: Lang) -> str:
     """A balance sheet value with its unit and year."""
     unit = "lei"
     if fact.key == "employees":
         unit = TEXTS[lang]["employee" if fact.value == 1 else "employees"]
-        # Romanian says "19 salariați" but "20 de salariați".
-        if lang == "ro" and fact.value and not 1 <= fact.value % 100 <= 19:
-            unit = f"de {unit}"
+        unit = _counted(unit, fact.value, lang)
     return f"{format_amount(fact.value, lang)} {unit} ({fact.as_of.year})"
 
 
@@ -396,13 +406,63 @@ def _newest_figures(facts: dict[str, Fact], lang: Lang) -> list[Sentence]:
     ]
 
 
+def _unchecked_sentence(years: Sequence[int], lang: Lang) -> Sentence:
+    """Name the older years that could not be checked, as balance sheets: "the years" alone is unclear here."""
+    runs = [str(first) if first == last else f"{first}–{last}" for first, last in year_runs(years)]
+    named = runs[-1]
+    if len(runs) > 1:
+        named = f"{', '.join(runs[:-1])}{TEXTS[lang]['summary.unchecked.and']}{named}"
+    return _sentence(lang, "summary.unchecked.one" if len(years) == 1 else "summary.unchecked", years=named)
+
+
+def _history(results: Sequence[SourceResult], lang: Lang) -> list[Sentence]:
+    """What the balance sheets of all the years show. A report from before the older years has no such sentence.
+
+    Nothing is said that a balance sheet of an unchecked year, or one that the files lack, could prove wrong.
+    """
+    result = next((result for result in results if result.source == "anaf_financials"), None)
+    if result is None or (older := result.older) is None:
+        return []
+    facts = [fact for fact in [*older.facts, *result.facts] if fact.value is not None and fact.as_of]
+    years = sorted({fact.as_of.year for fact in facts})
+    revenue = {fact.as_of.year: fact for fact in facts if fact.key == "net_revenue"}
+    losses = sorted((f for f in facts if f.key == "net_loss" and f.value > 0), key=lambda fact: fact.as_of)
+    # Which of the newest years failed is not known.
+    live_checked = result.status != "failed" and not result.partial
+    sentences = []
+    if len(years) >= _HISTORY_YEARS:
+        positive = sorted(year for year, fact in revenue.items() if fact.value > 0)
+        if len(positive) > 1:
+            first, last = revenue[positive[0]], revenue[positive[-1]]
+            stated, highest = [first, last], ""
+            span = range(positive[0], positive[-1] + 1)
+            if live_checked and all(year in revenue for year in span):
+                # Of equal values, the newest.
+                top = max((revenue[year] for year in span), key=lambda fact: (fact.value, fact.as_of))
+                highest = TEXTS[lang]["summary.revenue.highest"].format(year=top.as_of.year)
+                stated += [top] if top not in stated else []
+            change = "rose" if last.value > first.value else "fell" if last.value < first.value else "same"
+            values = {"first": _shown(first, lang), "last": _shown(last, lang), "highest": highest}
+            sentences.append(_sentence(lang, f"summary.revenue.{change}", stated, **values))
+        if live_checked and not any(years[0] <= year <= years[-1] for year in older.missing):
+            key = "summary.losses" if len(losses) > 1 else f"summary.losses.{'one' if losses else 'none'}"
+            # The number with what joins it to its noun: "18", or "20 de" in Romanian.
+            total = _counted("", len(years), lang)
+            values = {"losses": len(losses), "total": f"{len(years)} {total}".strip()}
+            sentences.append(_sentence(lang, key, losses, **values))
+    if older.missing:
+        sentences.append(_unchecked_sentence(older.missing, lang))
+    return sentences
+
+
 def template_summary(
     results: Sequence[SourceResult], flags: Sequence[Flag], lang: Lang, financial: Sequence[Sentence] = ()
 ) -> list[Sentence]:
     """Return the whole summary: what code says about flags, statuses and sources, then the figures.
 
     `financial` are the sentences that `verify` kept. One that says no more than the figures a flag sentence already
-    gave is left out. If none is left, code writes the newest figures, leaving out the same ones.
+    gave is left out. If none is left, code writes the newest figures, leaving out the same ones. The history of the
+    figures comes last.
     """
     facts = facts_by_id(results)
     sentences = [sentence for flag in flags for sentence in _flag_sentences(flag, facts, lang)]
@@ -415,4 +475,4 @@ def template_summary(
     def unsaid(figures: Sequence[Sentence]) -> list[Sentence]:
         return [sentence for sentence in figures if not set(sentence.fact_ids) <= stated]
 
-    return sentences + (unsaid(financial) or unsaid(_newest_figures(facts, lang)))
+    return sentences + (unsaid(financial) or unsaid(_newest_figures(facts, lang))) + _history(results, lang)

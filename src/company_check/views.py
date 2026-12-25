@@ -55,6 +55,7 @@ from company_check.presentation import (
     status_of,
     status_text,
     summary_texts,
+    year_runs,
 )
 from company_check.rules import checked_balance_years
 from company_check.sources.common import DATASET_URL
@@ -425,18 +426,12 @@ def _by_hand(lang: Lang) -> list[list[str]]:
 
 def _missing_runs(years: Sequence[int], lang: Lang) -> list[str]:
     """That these years, in order, could not be checked: a line for each run of years that follow each other."""
-    runs: list[list[int]] = []
-    for year in years:
-        if runs and year == runs[-1][-1] + 1:
-            runs[-1].append(year)
-        else:
-            runs.append([year])
     texts = TEXTS[lang]
     return [
-        f"⚠️ {texts['years.one'].format(years=run[0])}"
-        if len(run) == 1
-        else f"⚠️ {texts['years.range'].format(first=run[0], last=run[-1])}"
-        for run in runs
+        f"⚠️ {texts['years.one'].format(years=first)}"
+        if first == last
+        else f"⚠️ {texts['years.range'].format(first=first, last=last)}"
+        for first, last in year_runs(years)
     ]
 
 
