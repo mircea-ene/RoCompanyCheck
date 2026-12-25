@@ -124,7 +124,9 @@ async def _show_preliminary(
         await asyncio.wait_for(courts_done.wait(), _PRELIMINARY_AFTER_SECONDS)
         return
     except TimeoutError:
-        pass
+        # It can time out although the courts have just answered.
+        if courts_done.is_set():
+            return
     try:
         await on_preliminary(build())
     except Exception as error:
@@ -173,6 +175,7 @@ async def _run(
                         show = _show_preliminary(
                             courts_done, partial(_without_courts, state, lang, deps), on_preliminary
                         )
+                        # A slow `on_progress` holds up this loop and so the start of the wait. It is let be.
                         preliminary = asyncio.create_task(show)
         except NodeCancelledError:
             # A node raised CancelledError itself, which LangGraph turns into an error of its own.
@@ -212,7 +215,8 @@ async def build_report(
     Every other call counts towards the daily limit.
 
     If the courts are much slower than the rest, `on_preliminary` gets the report without them first. It is not stored,
-    and the call is cancelled if it is still running when the final report is ready.
+    and the call is cancelled if it is still running when the final report is ready: what it has sent off and must not
+    be overtaken, it has to shield.
     """
     if not force:
         cached = await _stored(deps.pool, cui, lang)

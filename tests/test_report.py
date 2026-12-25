@@ -1258,3 +1258,23 @@ async def test_a_cancelled_check_stops_the_preliminary_report_too(deps, sources,
 
     assert events == ([] if while_ == "waiting" else ["called", "cancelled"])
     assert all(other.done() for other in before - {asyncio.current_task()})
+
+
+async def test_courts_that_answer_as_the_wait_ends_give_no_preliminary_report(monkeypatch):
+    """`wait_for` can time out although the event was set meanwhile."""
+    answered = asyncio.Event()
+
+    async def timed_out(waited, timeout):  # noqa: ASYNC109 - the signature of `wait_for`
+        waited.close()
+        answered.set()
+        raise TimeoutError
+
+    monkeypatch.setattr(report.asyncio, "wait_for", timed_out)
+    shown = []
+
+    async def on_preliminary(result):
+        shown.append(result)
+
+    await report._show_preliminary(answered, lambda: "report", on_preliminary)
+
+    assert shown == []

@@ -259,7 +259,8 @@ class Report(_Frozen):
     created_at: datetime
     # Claude was asked for sentences and did not answer usably.
     summary_failed: bool = False
-    # The sources still being checked. Only in a report that is shown before the final one, which is never stored.
+    # The sources still being checked. Only in the preliminary report, which is never stored and which only the "brief"
+    # of views can show.
     pending: list[str] = []
 
     def result(self, source: str) -> SourceResult | None:

@@ -1586,22 +1586,6 @@ async def test_a_preliminary_report_that_cannot_be_sent(chat, slow_courts, caplo
     assert "secret" not in caplog.text
 
 
-async def test_a_preliminary_report_that_hangs_does_not_hold_the_final_one(chat, slow_courts, monkeypatch):
-    make_request = chat.session.make_request
-
-    async def hang(bot, method, timeout=None):  # noqa: ASYNC109 - aiogram's signature
-        if isinstance(method, EditMessageText) and PENDING in method.text:
-            slow_courts.set()
-            await asyncio.Event().wait()
-        return await make_request(bot, method, timeout)
-
-    monkeypatch.setattr(chat.session, "make_request", hang)
-
-    requests = await asyncio.wait_for(chat.say(str(CUI)), 10)
-
-    assert "EXEMPLU SRL" in requests[-1].text and requests[-1].reply_markup
-
-
 async def test_progress_does_not_cover_the_preliminary_report(chat, slow_courts):
     """The courts' progress line comes after it, and is not shown."""
     requests = await checking(chat, slow_courts)
@@ -1619,3 +1603,125 @@ async def test_stopping_the_bot_after_the_preliminary_report_says_interrupted(ch
         await check
 
     assert chat.texts()[-1] == said("bot.interrupted")
+
+
+# --- A preliminary report that Telegram applies late ---
+
+_LIMIT = 0.3
+
+
+class Screen:
+    """What the messages end up showing: an edit of the preliminary report takes `delay` seconds, or never ends."""
+
+    def __init__(self, chat, release, delay):
+        self.messages: dict[int, tuple[str, bool]] = {}
+        self.started = False
+        make_request = chat.session.make_request
+
+        async def apply(bot, method, timeout=None):  # noqa: ASYNC109 - aiogram's signature
+            if isinstance(method, EditMessageText) and PENDING in method.text:
+                self.started = True
+                release.set()
+                await (asyncio.Event().wait() if delay is None else asyncio.sleep(delay))
+            result = await make_request(bot, method, timeout)
+            if isinstance(method, (SendMessage, EditMessageText)):
+                number = result.message_id if isinstance(method, SendMessage) else method.message_id
+                self.messages[number] = (method.text, method.reply_markup is not None)
+            return result
+
+        chat.session.make_request = apply
+
+    def states(self) -> list[tuple[bool, bool]]:
+        """Of each message: whether it says that the courts are being checked, and whether it has buttons."""
+        return [(PENDING in text, keyboard) for _, (text, keyboard) in sorted(self.messages.items())]
+
+
+@pytest.fixture
+def limit(monkeypatch):
+    monkeypatch.setattr(app, "_PRELIMINARY_EDIT_SECONDS", _LIMIT)
+
+
+async def test_an_edit_that_ends_in_time_is_followed_by_the_final_report(chat, slow_courts, limit):
+    screen = Screen(chat, slow_courts, _LIMIT / 2)
+
+    await asyncio.wait_for(chat.say(str(CUI)), 10)
+
+    assert screen.states() == [(False, True)]
+
+
+async def test_an_edit_that_ends_too_late_cannot_cover_the_final_report(chat, slow_courts, limit):
+    screen = Screen(chat, slow_courts, _LIMIT * 2)
+
+    await asyncio.wait_for(chat.say(str(CUI)), 10)
+
+    # The first message got the preliminary report after all, and the final one is a message of its own.
+    assert screen.states() == [(True, False), (False, True)]
+
+
+async def test_an_edit_that_never_ends_leaves_no_task_when_the_bot_stops(chat, slow_courts, limit):
+    screen = Screen(chat, slow_courts, None)
+    before = asyncio.all_tasks()
+    check = asyncio.create_task(chat.say(str(CUI)))
+    await until(lambda: any(keyboard for _, keyboard in screen.messages.values()))
+    assert screen.states() == [(False, False), (False, True)]
+    # A new check does not wait for that edit.
+    await asyncio.sleep(0.05)
+    again = asyncio.create_task(chat.dispatcher.feed_update(chat.bot, message(USER, "/check " + str(CUI))))
+    await asyncio.wait_for(again, 5)
+    assert not any(text == said("bot.busy", icon="⏳") for text in chat.texts())
+
+    check.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await check
+    await asyncio.sleep(0.05)
+
+    assert asyncio.all_tasks() <= before
+
+
+async def test_the_buttons_and_the_list_belong_to_the_message_sent_anew(chat, slow_courts, limit):
+    reply = await listed(chat)
+    Screen(chat, slow_courts, _LIMIT * 2)
+
+    await asyncio.wait_for(pick(chat, reply), 10)
+
+    (sent,) = chat.session.of(SendMessage)
+    assert f"list:{CUI}:en" in chat.buttons() and sent.reply_markup
+    number = chat.session.requests.index(sent) + 1
+    await chat.tap(f"list:{CUI}:en", message_id=number)
+    (edit,) = chat.session.of(EditMessageText)
+    assert edit.message_id == number and same_buttons(edit, reply)
+
+
+@pytest.mark.parametrize("delay", [None, _LIMIT / 4])
+async def test_stopping_the_bot_during_the_preliminary_edit(chat, slow_courts, monkeypatch, delay):
+    monkeypatch.setattr(app, "_SHUTDOWN_SECONDS", 1)
+    # The courts stay open.
+    screen = Screen(chat, asyncio.Event(), delay)
+    before = asyncio.all_tasks()
+    check = asyncio.create_task(chat.dispatcher.feed_update(chat.bot, message(USER, str(CUI))))
+    await until(lambda: screen.started)
+
+    check.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(check, 3)
+    await asyncio.sleep(0.05)
+
+    shown = [text for _, (text, _) in sorted(screen.messages.items())]
+    assert shown[-1] == said("bot.interrupted")
+    assert len(shown) == (2 if delay is None else 1)
+    assert asyncio.all_tasks() <= before
+
+
+async def test_no_preliminary_report_while_telegram_asks_to_wait(chat, slow_courts, claude):
+    def fail(method):
+        if isinstance(method, EditMessageText) and "EXEMPLU" not in method.text:
+            return TelegramRetryAfter(method, "flood", 30)
+
+    chat.session.fail = fail
+    check = asyncio.create_task(chat.say(str(CUI)))
+    await until(lambda: claude.requests)
+    await asyncio.sleep(0.3)
+    slow_courts.set()
+    requests = await check
+
+    assert not any(PENDING in (getattr(request, "text", None) or "") for request in requests)
