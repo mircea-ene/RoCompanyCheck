@@ -115,6 +115,37 @@ async def test_each_layout_gives_the_same_figures(pool, portal):
     assert row["years"] == [2008, 2011, 2016] and row["imported_at"]
 
 
+# The I column of each figure in the files of 23, 22 and 21 columns. Written out by name: the columns must not move
+# if `details.FIGURES` is put in another order.
+COLUMNS = {
+    "net_revenue": (14, 13, 12),
+    "total_income": (15, 14, 13),
+    "total_expenses": (16, 15, 14),
+    "net_profit": (19, 18, 17),
+    "net_loss": (20, 19, 18),
+    "fixed_assets": (1, 1, 1),
+    "current_assets": (2, 2, 2),
+    "inventories": (3, 3, 3),
+    "receivables": (4, 4, 4),
+    "cash": (5, 5, 5),
+    "total_equity": (10, 10, 10),
+    "total_debt": (7, 7, 7),
+    "employees": (21, 20, 19),
+}
+
+
+@pytest.mark.parametrize(("position", "width"), list(enumerate((23, 22, 21))))
+async def test_each_figure_is_read_from_its_own_column(pool, portal, position, width):
+    header = ",".join(["CUI", "CAEN", *(f"I{number}" for number in range(1, width - 1))])
+    # Each cell has the number of its column.
+    row = ",".join(["11", "6201", *map(str, range(1, width - 1))])
+    portal.add(2019, "WEB_UU_AN2019.txt", f"{header}\r\n{row}\r\n".encode())
+
+    await run(pool, portal)
+
+    assert (await stored(pool))[11, 2019] == {key: numbers[position] for key, numbers in COLUMNS.items()}
+
+
 async def test_blank_and_zero_figures_are_null_and_negative_ones_are_kept(pool, portal):
     portal.add(2019, "WEB_UU_AN2019.txt", table((11, {"total_equity": -5, "cash": 0})))
 
@@ -153,6 +184,15 @@ async def test_a_file_with_the_kind_in_its_name_counts_before_one_without(pool, 
     await run(pool, portal)
 
     assert await revenues(pool) == {(11, 2009): 100}
+
+
+async def test_an_updated_file_counts_before_one_with_the_kind_in_its_name(pool, portal):
+    portal.add(2009, "web_BL_BS_SL_an2009.txt", table((11, 100), width=23), changed="2025-01-01T00:00:00")
+    portal.add(2009, "web_2009 - actualizat.txt", table((11, 300), width=23))
+
+    await run(pool, portal)
+
+    assert await revenues(pool) == {(11, 2009): 300}
 
 
 async def test_files_of_other_forms_are_not_read(pool, portal):
@@ -280,6 +320,25 @@ async def test_a_lost_year_is_refused_unless_forced(pool, portal):
     assert await run(pool, portal, force=True) == 2019
     assert {year for _, year in await stored(pool)} == {2019}
     assert await pool.fetchval("SELECT years FROM balance_import") == [2019]
+
+
+@pytest.mark.parametrize("kind", ["BL_BS_SL", "UU", "IR"])
+async def test_a_lost_kind_of_file_is_refused_unless_forced(pool, portal, kind):
+    files = {
+        name: portal.add(2019, f"WEB_{name}_AN2019.txt", table((cui, 100)))
+        for cui, name in enumerate(("BL_BS_SL", "UU", "IR"), start=11)
+    }
+    await run(pool, portal)
+    before = await stored(pool)
+    resources = portal.datasets["situatii_financiare_2019"]
+    resources[:] = [resource for resource in resources if resource["id"] != files[kind]]
+
+    with pytest.raises(ImportFailedError, match=f"2019 {kind}"):
+        await run(pool, portal)
+    assert await stored(pool) == before
+
+    await run(pool, portal, force=True)
+    assert len(await stored(pool)) == 2
 
 
 @pytest.mark.parametrize("force", [False, True])

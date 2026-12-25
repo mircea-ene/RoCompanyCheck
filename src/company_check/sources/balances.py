@@ -35,6 +35,7 @@ _NAME = re.compile(r"web(blbssl|uu|ir)?(?:an)?(20\d\d)")
 # more than one, the first counts.
 _LISTED, _FULL, _SMALL = 1, 2, 3
 _KINDS = {"ir": _LISTED, "blbssl": _FULL, None: _FULL, "uu": _SMALL}
+_KIND_NAMES = {_LISTED: "IR", _FULL: "BL_BS_SL", _SMALL: "UU"}
 
 # Which I column has each of KEYS, by the number of columns of the file, with CUI and CAEN. The files that name the
 # columns are wrong in some years, so they are not used.
@@ -78,7 +79,7 @@ async def _find_files(client: httpx.AsyncClient) -> dict[tuple[int, int], Resour
             if not (parsed := _parse_name(resource.name)):
                 continue
             year, kind, named, updated = parsed
-            rank = (dataset, named, updated, resource.modified)
+            rank = (dataset, updated, named, resource.modified)
             if FIRST_YEAR <= year <= dataset and ((year, kind) not in best or rank > best[year, kind][0]):
                 best[year, kind] = rank, resource
     if not best:
@@ -151,15 +152,17 @@ async def import_latest(pool: asyncpg.Pool, client: httpx.AsyncClient, force: bo
         if missing := sorted(_DATASETS.keys() - set(years)):
             logger.warning("no file of balance sheets was found for %s", ", ".join(map(str, missing)))
         resources = [f"{year} {kind} {file.id} {file.modified}" for (year, kind), file in files.items()]
-        imported = await connection.fetchrow("SELECT years, resources FROM balance_import")
+        imported = await connection.fetchrow("SELECT resources FROM balance_import")
         if imported and not force:
             if imported["resources"] == resources:
                 logger.info("the balance sheets up to %d are already imported", years[-1])
                 return years[-1]
-            if lost := sorted(set(imported["years"]) - set(years)):
+            had = {(int(year), int(kind)) for year, kind, *_ in map(str.split, imported["resources"])}
+            if lost := sorted(had - files.keys()):
+                named = ", ".join(f"{year} {_KIND_NAMES[kind]}" for year, kind in lost)
                 raise ImportFailedError(
-                    f"the balance sheets of {', '.join(map(str, lost))}, imported before, have no file now: to go on "
-                    "without them, use --force"
+                    f"files of balance sheets imported before are missing now: {named}. To go on without them, use "
+                    "--force"
                 )
 
         rows = await connection.fetch("SELECT year, count(*) FROM balance_sheet GROUP BY year")
