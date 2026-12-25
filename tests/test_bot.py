@@ -319,7 +319,7 @@ async def test_a_check_shows_progress_then_the_brief(chat, text):
     *others, watch_button = chat.buttons()
     assert others == [
         # Nothing was found at the courts. The representatives are not imported, which their section says.
-        *(f"open:{CUI}:en:{section}" for section in ("finances", "tax", "people", "sources")),
+        *(f"open:{CUI}:en:{section}" for section in ("risk", "finances", "tax", "people", "sources")),
         f"pdf:{CUI}:en",
     ]
     assert re.fullmatch(rf"watch:{CUI}:en:\d+:brief", watch_button)
@@ -798,6 +798,7 @@ async def test_the_buttons_of_earlier_messages_and_of_alerts(chat, action, title
 # --- Sections ---
 
 SECTIONS = {
+    "risk": "📉 <b>Risk</b>",
     "finances": "📊 <b>Finances · 2024–2025</b>",
     "tax": "🏛 <b>Tax status</b>",
     "courts": "⚖️ <b>Court cases</b>",

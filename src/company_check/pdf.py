@@ -19,6 +19,8 @@ from company_check.details import (
     overview_section,
     people_section,
     projects_section,
+    risk_line,
+    risk_section,
     suing_section,
 )
 from company_check.models import CourtParty, Fact, Report, SourceResult
@@ -305,6 +307,8 @@ def render_pdf(report: Report, lang: Lang) -> bytes:
     document.line_of_text(company.name, size=16, bold=True)
     document.line_of_text(identifiers(company))
     document.line_of_text(texts["report.checked_on"].format(date=day(report.created_at, lang)))
+    if level := risk_line(report, lang, marked=False):
+        document.line_of_text(level, bold=True)
 
     document.heading(texts["report.flags"])
     for flag in report.flags:
@@ -317,11 +321,13 @@ def render_pdf(report: Report, lang: Lang) -> bytes:
     for sentence in summary_texts(report):
         document.line_of_text(f"• {sentence}")
 
+    _write_section(document, risk_section(report, lang))
+
     document.heading(texts["report.sources"])
     for result in report.results:
         _write_source(document, report, result, lang)
     for name, text in not_in_report(report, lang):
-        document.heading(f"{name}: {text}", size=11, follows=0)
+        document.heading(f"{name}: {text}", size=11, follows=1)
 
     for key, url in (("details.taxes", TAX_DEBTS_URL), ("details.pledges", RNPM_URL)):
         document.heading(texts[key], size=11)

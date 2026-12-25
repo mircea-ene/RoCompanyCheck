@@ -1278,3 +1278,37 @@ async def test_courts_that_answer_as_the_wait_ends_give_no_preliminary_report(mo
     await report._show_preliminary(answered, lambda: "report", on_preliminary)
 
     assert shown == []
+
+
+# --- The risk level ---
+
+
+async def test_the_report_has_a_risk_level_and_stores_it(deps, pool):
+    built = await build(deps)
+
+    assert built.risk.level == "low"
+    assert (await report.load_latest(deps.pool, CUI, "en")).risk == built.risk
+
+
+async def test_the_preliminary_report_has_no_risk_level(deps, sources, soon):
+    release = held(sources)
+    early = []
+
+    async def on_preliminary(result):
+        early.append(result)
+        release.set()
+
+    final = await build_both(deps, on_preliminary)
+
+    assert early[0].risk is None and final.risk is not None
+
+
+async def test_a_report_from_before_the_risk_level_still_opens_but_is_made_again(deps, sources):
+    stored = json.loads((await build(deps)).model_dump_json())
+    del stored["risk"]
+    await deps.pool.execute("UPDATE report_cache SET report = $1", json.dumps(stored))
+    sources.calls.clear()
+
+    assert (await report.load_latest(deps.pool, CUI, "en")).risk is None
+    assert (await build(deps)).risk is not None
+    assert sources.calls

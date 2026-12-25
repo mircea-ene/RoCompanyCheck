@@ -278,6 +278,48 @@ class Sentence(_Frozen):
     fact_ids: list[str]
 
 
+class Reason(_Frozen):
+    """One thing behind a risk level: a sign, a state of the company, a note, or why there is no level."""
+
+    code: Literal[
+        # Signs.
+        "no_balance_sheet",
+        "revenue_drop",
+        "net_loss",
+        "debt_ratio",
+        "low_cash",
+        "receivables",
+        "large_debt",
+        # States, named as their flags.
+        "inactive_anaf",
+        "deregistered",
+        "insolvency_status",
+        "dissolution_status",
+        "insolvency_case",
+        # Notes.
+        "small_debt",
+        "state_unchecked",
+        # Why there is no level.
+        "failed",
+        "partial",
+        "none",
+        "new",
+        "old",
+    ]
+    year: int | None = None
+    # In lei, in the order that the text of the code names them.
+    amounts: list[int] = []
+
+
+class Risk(_Frozen):
+    """How likely the company is to become insolvent. For the user, not for watches or Claude."""
+
+    level: Literal["low", "medium", "high", "state", "unknown"]
+    # Never shown.
+    points: int
+    reasons: list[Reason]
+
+
 class Report(_Frozen):
     company: Company
     results: list[SourceResult]
@@ -290,6 +332,8 @@ class Report(_Frozen):
     # The sources still being checked. Only in the preliminary report, which is never stored and which only the "brief"
     # of views can show.
     pending: list[str] = []
+    # None: the report is preliminary, or from before the risk level.
+    risk: Risk | None = None
 
     def result(self, source: str) -> SourceResult | None:
         """What this source gave. None: the report is from before the source was added."""

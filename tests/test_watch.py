@@ -1101,3 +1101,18 @@ def test_a_watch_does_not_report_older_years():
     new = make(healthy_results(anaf_financials=newer.model_copy(update={"older": Older(facts=bad, since=2008)})))
 
     assert diff_reports(old, new) == []
+
+
+async def test_a_baseline_keeps_no_risk_level(work, sources):
+    async def stored() -> str:
+        return await work.deps.pool.fetchval("SELECT baseline::text FROM watch")
+
+    await work.add(1)
+    built = await report.load_latest(work.deps.pool, CUI, "en")
+    assert built.risk is not None
+    assert '"risk"' not in watch.first_baseline(built)
+
+    await work.run()
+
+    assert (await work.baseline(1)).created_at == NEXT_SLOT
+    assert '"risk"' not in await stored()

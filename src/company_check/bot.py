@@ -531,7 +531,7 @@ class _Handlers:
                     await self._open(query, bot, button, button.section, arrival)
                 # The buttons of an earlier version of the code.
                 case "details":
-                    await self._open(query, bot, button, messages.SECTIONS[0], arrival)
+                    await self._open(query, bot, button, "finances", arrival)
                 case "src":
                     await self._open(query, bot, button, "sources", arrival)
                 case "report" | "pdf" | "watch":

@@ -18,6 +18,7 @@ from company_check import db
 from company_check.graph import FETCHING, Deps, Progress, build_graph
 from company_check.logs import kind_of
 from company_check.models import IMPORTED_SOURCES, SOURCES, WATCHED_SOURCES, Refusal, Report, SourceResult
+from company_check.risk import assess
 from company_check.rules import evaluate
 from company_check.summary import template_summary
 from company_check.texts import Lang
@@ -76,6 +77,9 @@ def _is_fresh(report: Report, deps: Deps) -> bool:
         return False
     # Made before the older balance sheets.
     if report.result("anaf_financials").older is None:
+        return False
+    # Made before the risk level.
+    if report.risk is None:
         return False
     # A new check costs money, and cannot fill the gaps of an import.
     partial = {result.source for result in report.results if result.partial} - set(IMPORTED_SOURCES)
@@ -191,10 +195,12 @@ async def _run(
         return Refusal(reason="not_found" if state["results"][0].status == "not_found" else "unavailable")
     if not company.is_legal_entity:
         return Refusal(reason="not_legal_entity")
+    results = _results(state)
     return Report(
         company=company,
-        results=_results(state),
+        results=results,
         flags=state["flags"],
+        risk=assess(results, state["flags"], deps.today()),
         sentences=state["summary"],
         created_at=deps.now(),
         summary_failed=state["summary_failed"],

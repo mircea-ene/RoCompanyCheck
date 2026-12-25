@@ -723,18 +723,21 @@ NONE = represented(people=[])
 @pytest.mark.parametrize(
     ("values", "expected"),
     [
-        ({"cases": detailed_courts()}, ["finances", "tax", "courts", "suing", "people", "sources"]),
+        ({"cases": detailed_courts()}, ["risk", "finances", "tax", "courts", "suing", "people", "sources"]),
         # Nothing found.
-        ({}, ["finances", "tax", "people", "sources"]),
-        ({"people": NONE}, ["finances", "tax", "sources"]),
-        ({"balance": financials({}), "people": NONE}, ["finances", "tax", "sources"]),
+        ({}, ["risk", "finances", "tax", "people", "sources"]),
+        ({"people": NONE}, ["risk", "finances", "tax", "sources"]),
+        ({"balance": financials({}), "people": NONE}, ["risk", "finances", "tax", "sources"]),
         # Cases, but nobody who sues.
-        ({"cases": detailed_courts(suing=[], creditors=[])}, ["finances", "tax", "courts", "people", "sources"]),
+        (
+            {"cases": detailed_courts(suing=[], creditors=[])},
+            ["risk", "finances", "tax", "courts", "people", "sources"],
+        ),
         # Somebody who is not named.
         *(
             (
                 {"cases": detailed_courts(**{"suing": [], "creditors": []} | missing)},
-                ["finances", "tax", "courts", "suing", "people", "sources"],
+                ["risk", "finances", "tax", "courts", "suing", "people", "sources"],
             )
             for missing in (
                 {"suing_unnamed": 1},
@@ -745,19 +748,19 @@ NONE = represented(people=[])
             )
         ),
         # What was not checked is explained in the section.
-        ({"cases": failed("courts")}, ["finances", "tax", "courts", "suing", "people", "sources"]),
-        ({"cases": courts(partial=True)}, ["finances", "tax", "courts", "suing", "people", "sources"]),
+        ({"cases": failed("courts")}, ["risk", "finances", "tax", "courts", "suing", "people", "sources"]),
+        ({"cases": courts(partial=True)}, ["risk", "finances", "tax", "courts", "suing", "people", "sources"]),
         (
             {"cases": courts().model_copy(update={"overview": None})},
-            ["finances", "tax", "courts", "suing", "people", "sources"],
+            ["risk", "finances", "tax", "courts", "suing", "people", "sources"],
         ),
         *(
-            ({"people": represented(status, people=[])}, ["finances", "tax", "people", "sources"])
+            ({"people": represented(status, people=[])}, ["risk", "finances", "tax", "people", "sources"])
             for status in ("partial", "unavailable", "failed", "not_imported")
         ),
-        ({"people": NONE, "registered": failed("registry")}, ["finances", "tax", "people", "sources"]),
+        ({"people": NONE, "registered": failed("registry")}, ["risk", "finances", "tax", "people", "sources"]),
         *(
-            (values, ["finances", "tax", "contracts", "people", "sources"])
+            (values, ["risk", "finances", "tax", "contracts", "people", "sources"])
             for values in (
                 {"seap": won()},
                 {"ted": tenders(contracts=1, newest=[eu_award()])},
@@ -782,9 +785,9 @@ def test_there_is_a_button_for_each_section_with_something_in_it(values, expecte
 def test_an_old_button_opens_a_section_that_has_none_now():
     """It is then there, marked as open, until it is closed."""
     values = {"people": NONE}
-    assert offered("suing", **values) == ["finances", "tax", "brief", "sources", "brief"]
+    assert offered("suing", **values) == ["risk", "finances", "tax", "brief", "sources", "brief"]
     assert "Nobody." in read(make(**values), "suing")
-    assert offered("people", **values) == ["finances", "tax", "brief", "sources", "brief"]
+    assert offered("people", **values) == ["risk", "finances", "tax", "brief", "sources", "brief"]
     assert TEXTS["en"]["people.none"] in read(make(**values), "people")
     assert "Cases found: 0" in read(make(**values), "courts")
 

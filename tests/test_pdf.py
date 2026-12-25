@@ -20,7 +20,7 @@ from facts import (
 from pypdf import PdfReader
 
 from company_check import pdf
-from company_check.models import Company, Report, SourceResult
+from company_check.models import Company, Reason, Report, Risk, SourceResult
 from company_check.pdf import render_pdf
 from company_check.rules import evaluate
 from company_check.summary import template_summary
@@ -347,3 +347,26 @@ def test_the_tax_status_and_vies(lang):
     assert squashed(f"{name}: {texts['details.not_in_report.one']}") in old
     for text in (busy, old):
         assert squashed(texts["fact.valid"]) not in text
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_pdf_has_the_risk_level_and_its_section(lang):
+    risk = Risk(level="high", points=5, reasons=[Reason(code="net_loss", year=2025, amounts=[370_000])])
+    report = make_report(lang=lang).model_copy(update={"risk": risk})
+    texts = TEXTS[lang]
+
+    text = squashed(" ".join(pages(render_pdf(report, lang))))
+
+    line = f"{texts['risk.line']}: {texts['risk.level.high']} · {texts['risk.signs.one']}"
+    assert text.count(squashed(line)) == 2
+    assert text.index(squashed(line)) < text.index(squashed(texts["report.flags"]))
+    for key in ("risk.frequency.high", "risk.limits"):
+        assert squashed(texts[key]) in text
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_the_pdf_of_a_report_from_before_the_risk_level(lang):
+    text = squashed(" ".join(pages(render_pdf(make_report(lang=lang), lang))))
+
+    assert squashed(TEXTS[lang]["risk.not_in_report"]) in text
+    assert squashed(TEXTS[lang]["risk.line"]) not in text

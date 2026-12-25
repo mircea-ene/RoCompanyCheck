@@ -23,6 +23,8 @@ from company_check.details import (
     people_section,
     periods,
     projects_section,
+    risk_line,
+    risk_section,
     suing_section,
     tax_section,
 )
@@ -92,6 +94,8 @@ def view(report: Report, section: str, lang: Lang) -> list[str]:
     body = []
     for most in _LISTED:
         match section:
+            case "risk":
+                body = _risk(report, lang)
             case "finances":
                 body = _finances(results["anaf_financials"], lang)
             case "tax":
@@ -294,8 +298,9 @@ def _brief(report: Report, results: dict[str, SourceResult], lang: Lang) -> list
     if not flags and not pending:
         mark, none = ("⚠️", "report.no_flags.gaps") if gaps else ("✅", "report.no_flags")
         flags = [f"{mark} {texts['report.flags']}: {texts[none]}"]
+    level = risk_line(report, lang)
     blocks = [
-        report_company_lines(report),
+        [*report_company_lines(report), *([level] if level else [])],
         [*flags, *pending, *gaps, *old],
         _key_figures(report, results["anaf_financials"], lang),
         _case_counts(results["courts"], lang) if "courts" in results else [],
@@ -492,6 +497,15 @@ def _finances_table(
             ]
         )
     )
+
+
+def _risk(report: Report, lang: Lang) -> list[str]:
+    section = risk_section(report, lang)
+    # The bot's own words and figures, so nothing to make inert.
+    lines = [html.escape(line.text, quote=False) for line in section.lines]
+    if level := risk_line(report, lang):
+        lines = [level, *(f"• {line}" for line in lines[1:])]
+    return [heading("📉", section.title), *lines, *(line for note in section.notes for line in ("", note))]
 
 
 def _finances(result: SourceResult, lang: Lang) -> list[str]:

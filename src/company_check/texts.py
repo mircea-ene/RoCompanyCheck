@@ -339,6 +339,44 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "chat.pdf_all": "The PDF has all of them.",
         "chat.pdf_first": "The PDF has the first {count}.",
         "chat.pdf_newest": "The PDF has the newest {count}.",
+        "risk.line": "Insolvency risk",
+        "risk.level.high": "high",
+        "risk.level.medium": "medium",
+        "risk.level.low": "low",
+        "risk.level.unknown": "cannot be worked out",
+        "risk.signs.none": "no signs",
+        "risk.signs.one": "1 sign",
+        "risk.signs.many": "{count} signs",
+        "risk.reason.no_balance_sheet": "No balance sheet for {year}; the newest one is of {newest}",
+        "risk.reason.revenue_drop": "Revenue down by more than 30%: {before} ({previous}), then {after} ({year}), "
+        "{change}",
+        "risk.reason.net_loss": "Net loss: {amount} ({year})",
+        "risk.reason.debt_ratio": "Debt is {percent}% of assets: {debt} of {assets} ({year})",
+        "risk.reason.debt_without_assets": "Debt without any assets: {debt} ({year})",
+        "risk.reason.low_cash": "Cash is below 3% of debt: {part} against {whole} ({year})",
+        "risk.reason.receivables": "Receivables are above half of assets: {part} of {whole} ({year})",
+        "risk.reason.large_debt": "Debt of at least 1,000,000 lei: {amount} ({year})",
+        "risk.reason.failed": "The balance sheets could not be checked.",
+        "risk.reason.partial": "ANAF answered only in part, and the balance sheets of both {before} and {year} are "
+        "needed.",
+        "risk.reason.none": "No balance sheet was found for the years checked.",
+        "risk.reason.new": "The company is too new to have a balance sheet.",
+        "risk.reason.old": "The newest balance sheet is of {year}, which is too old to tell.",
+        "risk.state": "The company's state is shown instead of a level.",
+        "risk.small_debt": "Debt is under 200,000 lei. Companies with small debts are more often dissolved than "
+        "declared insolvent.",
+        "risk.state_unchecked": "The company's state could not be fully checked: court cases or trade registry data "
+        "are missing.",
+        "risk.frequency.high": "Of the companies at this level in 2021-2023, about 6 in 100 were insolvent within "
+        "about two years.",
+        "risk.frequency.medium": "Of the companies at this level in 2021-2023, about 3 in 100 were insolvent within "
+        "about two years.",
+        "risk.frequency.low": "Of the companies at this level in 2021-2023, fewer than 1 in 100 were insolvent within "
+        "about two years.",
+        "risk.limits": "Most companies at high risk did not become insolvent. About half of the insolvencies were "
+        "among companies at low risk. Court cases are not part of this measurement. This is not advice.",
+        "risk.not_in_report": "This report is from before the risk level. Check the company again to see it.",
+        "section.risk": "Risk",
         "section.finances": "Finances",
         "section.tax": "Tax status",
         "section.courts": "Court cases",
@@ -426,6 +464,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "button.language": "English",
         "button.check_again": "🔄 Check again",
         "button.report": "📋 Open the report",
+        "button.risk": "📉 Risk",
         "button.finances": "📊 Finances",
         "button.tax": "🏛 Tax status",
         "button.courts": "⚖️ Court cases",
@@ -821,6 +860,46 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "chat.pdf_all": "PDF-ul le are pe toate.",
         "chat.pdf_first": "PDF-ul are primele {count}.",
         "chat.pdf_newest": "PDF-ul le are pe cele mai noi {count}.",
+        "risk.line": "Risc de insolvență",
+        "risk.level.high": "mare",
+        "risk.level.medium": "mediu",
+        "risk.level.low": "mic",
+        "risk.level.unknown": "nu se poate calcula",
+        "risk.signs.none": "niciun semn",
+        "risk.signs.one": "1 semn",
+        "risk.signs.many": "{count} semne",
+        "risk.reason.no_balance_sheet": "Lipsește bilanțul din {year}; cel mai nou este din {newest}",
+        "risk.reason.revenue_drop": "Cifra de afaceri a scăzut cu peste 30%: {before} ({previous}), apoi {after} "
+        "({year}), {change}",
+        "risk.reason.net_loss": "Pierdere netă: {amount} ({year})",
+        "risk.reason.debt_ratio": "Datoriile sunt {percent}% din active: {debt} din {assets} ({year})",
+        "risk.reason.debt_without_assets": "Datorii fără niciun activ: {debt} ({year})",
+        "risk.reason.low_cash": "Numerarul este sub 3% din datorii: {part} față de {whole} ({year})",
+        "risk.reason.receivables": "Creanțele sunt peste jumătate din active: {part} din {whole} ({year})",
+        "risk.reason.large_debt": "Datorii de cel puțin 1.000.000 lei: {amount} ({year})",
+        "risk.reason.failed": "Bilanțurile nu s-au putut verifica.",
+        "risk.reason.partial": "ANAF a răspuns doar parțial, iar bilanțurile din {before} și {year} sunt amândouă "
+        "necesare.",
+        "risk.reason.none": "Nu s-a găsit niciun bilanț pentru anii verificați.",
+        "risk.reason.new": "Compania este prea nouă ca să aibă un bilanț.",
+        "risk.reason.old": "Cel mai nou bilanț este din {year}, prea vechi pentru a putea spune.",
+        "risk.state": "În locul unui nivel este arătată starea companiei.",
+        "risk.small_debt": "Datoriile sunt sub 200.000 lei. Companiile cu datorii mici sunt mai des dizolvate decât "
+        "intrate în insolvență.",
+        "risk.state_unchecked": "Starea companiei nu s-a putut verifica pe deplin: lipsesc date despre dosare sau din "
+        "registrul comerțului.",
+        "risk.frequency.high": "Dintre companiile de la acest nivel din 2021-2023, aproximativ 6 din 100 au ajuns în "
+        "insolvență în circa doi ani.",
+        "risk.frequency.medium": "Dintre companiile de la acest nivel din 2021-2023, aproximativ 3 din 100 au ajuns în "
+        "insolvență în circa doi ani.",
+        "risk.frequency.low": "Dintre companiile de la acest nivel din 2021-2023, mai puțin de 1 din 100 au ajuns în "
+        "insolvență în circa doi ani.",
+        "risk.limits": "Cele mai multe companii cu risc mare nu au ajuns în insolvență. Aproximativ jumătate din "
+        "insolvențe au fost la companii cu risc mic. Dosarele din instanță nu fac parte din această "
+        "măsurătoare. Acesta nu este un sfat.",
+        "risk.not_in_report": "Acest raport este dinainte de nivelul de risc. Verificați din nou compania pentru a-l "
+        "vedea.",
+        "section.risk": "Risc",
         "section.finances": "Finanțe",
         "section.tax": "Situație fiscală",
         "section.courts": "Dosare în instanță",
@@ -911,6 +990,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "button.language": "Română",
         "button.check_again": "🔄 Verifică din nou",
         "button.report": "📋 Vezi raportul",
+        "button.risk": "📉 Risc",
         "button.finances": "📊 Finanțe",
         "button.tax": "🏛 Situație fiscală",
         "button.courts": "⚖️ Dosare",

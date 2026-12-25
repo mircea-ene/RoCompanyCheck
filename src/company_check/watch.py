@@ -45,10 +45,11 @@ _UNTOLD_DAYS = 7
 _TOLD_CASES = 10
 # From the best to the worst.
 _STATES = ("full", "partial", "failed")
-# What a baseline goes without: the details, which are not watched and can hold names, and the older balance sheets,
-DETAILS = {"results": {"__all__": {"overview", "representatives", "older"}}}
+# What a baseline goes without: the details, which are not watched and can hold names, the older balance sheets and the
+# risk level,
+DETAILS = {"risk": True, "results": {"__all__": {"overview", "representatives", "older"}}}
 # and, once the memory holds them in a smaller form, the keys.
-_NOT_KEPT = {"results": {"__all__": {"case_keys", "overview", "representatives", "older"}}}
+_NOT_KEPT = {"risk": True, "results": {"__all__": {"case_keys", "overview", "representatives", "older"}}}
 
 type State = Literal["full", "partial", "failed"]
 

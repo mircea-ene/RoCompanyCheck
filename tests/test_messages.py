@@ -195,21 +195,22 @@ def test_the_buttons_under_a_report(lang):
             [b.text for b in row] for row in messages.report_keyboard(CUI, lang, stamp=1, **options).inline_keyboard
         ]
 
-    finances, tax, courts_, suing, contracts, people, sources = (
+    risk, finances, tax, courts_, suing, contracts, people, sources = (
         texts[f"button.{section}"] for section in messages.SECTIONS
     )
     assert labels(watched=False) == [
-        [finances, tax],
-        [courts_, suing],
-        [contracts, people],
-        [sources],
+        [risk, finances],
+        [tax, courts_],
+        [suing, contracts],
+        [people, sources],
         [texts["button.pdf"], texts["button.watch"]],
     ]
     assert labels(watched=True, opened="courts") == [
-        [finances, tax],
-        [f"▾ {courts_}", suing],
-        [contracts, people],
-        [sources, texts["button.back"]],
+        [risk, finances],
+        [tax, f"▾ {courts_}"],
+        [suing, contracts],
+        [people, sources],
+        [texts["button.back"]],
         [texts["button.pdf"], texts["button.unwatch"]],
     ]
     assert labels(watched=False, chosen=True)[-2:] == [
@@ -245,6 +246,6 @@ def test_callback_data_stays_within_64_bytes():
         assert all(len(b.callback_data.encode()) <= 64 for row in keyboard.inline_keyboard for b in row)
         assert messages.parse_callback(f"open:14399840:en:{section}") == ("open", 14399840, "en", 0, section)
         assert messages.parse_callback(f"watch:14399840:en:17:{section}") == ("watch", 14399840, "en", 17, section)
-        assert keyboard.inline_keyboard[0][0].text == f"▾ {TEXTS['ro']['button.finances']}"
+        assert keyboard.inline_keyboard[0][1].text == f"▾ {TEXTS['ro']['button.finances']}"
     for bad in ("finances1", "finances10", "tax2"):
         assert messages.parse_callback(f"open:14399840:en:{bad}") is None, bad

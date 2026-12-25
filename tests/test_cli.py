@@ -31,9 +31,10 @@ from company_check import cli, db
 from company_check.db import SchemaError
 from company_check.find import Found, InvalidName, Match
 from company_check.graph import Progress, mermaid_document
-from company_check.models import Company, Flag, Refusal, Report, Sentence, SourceResult
+from company_check.models import Company, Flag, Reason, Refusal, Report, Risk, Sentence, SourceResult
 from company_check.presentation import OlderOnly
 from company_check.sources import funds
+from company_check.texts import TEXTS
 
 
 class FakePool:
@@ -606,3 +607,19 @@ def test_bot_runs_until_stopped(monkeypatch):
 
     assert ran == [True]
     assert logging.getLogger("httpx").level == logging.WARNING
+
+
+@pytest.mark.parametrize(
+    ("lang", "line"), [("en", "🟠 Insolvency risk: medium · 1 sign"), ("ro", "🟠 Risc de insolvență: mediu · 1 semn")]
+)
+def test_check_prints_the_risk_level_and_with_details_its_section(check, capsys, lang, line):
+    risk = Risk(level="medium", points=3, reasons=[Reason(code="no_balance_sheet", year=2025)])
+    check["outcome"] = REPORT.model_copy(update={"risk": risk})
+
+    cli.main(["check", "14399840", "--lang", lang])
+    out = capsys.readouterr().out
+    assert f"\n{line}\n" in out and TEXTS[lang]["risk.limits"] not in out
+
+    cli.main(["check", "14399840", "--lang", lang, "--details"])
+    out = capsys.readouterr().out
+    assert f"\n{TEXTS[lang]['section.risk']}\n" in out and TEXTS[lang]["risk.limits"] in out

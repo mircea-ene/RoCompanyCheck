@@ -8,7 +8,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal, NamedTuple
 
-from company_check.models import Award, Awards, CourtOverview, Project, Report, SourceResult
+from company_check.models import Award, Awards, CourtOverview, Project, Reason, Report, Risk, SourceResult
 from company_check.presentation import (
     Page,
     missing_quarters,
@@ -32,6 +32,7 @@ from company_check.texts import (
     format_quarter,
     lei,
     localized,
+    percent_change,
 )
 
 # ANAF's list of companies with tax debts. A CAPTCHA protects it, so it can only be linked.
@@ -71,6 +72,9 @@ AWARD_TITLES = {"contracts": "section.contracts", "tenders": "details.tenders"}
 COURT_GROUPS = ("started", "against", "own_insolvency", "creditor", "criminal", "other")
 # How many of the suing parties, and of the creditors, the command line lists. The PDF lists all that the report has.
 _LISTED_PARTIES = 10
+# A level is never marked as good.
+_RISK_MARKS = {"high": "🔴", "medium": "🟠", "low": "⚪", "unknown": "⚪", "state": "🔴"}
+_RISK_NOTES = ("small_debt", "state_unchecked")
 # The roles in the registry file, in lowercase and without diacritics. Others are shown as they are.
 _ROLES = {
     "administrator": "administrator",
@@ -424,6 +428,83 @@ def projects_section(report: Report, lang: Lang, most: int | None = None) -> Sec
     return Section(title, lines, notes, pages(result))
 
 
+def _state_names(risk: Risk, lang: Lang) -> str:
+    names = [TEXTS[lang][f"flag.{r.code}.title"] for r in risk.reasons if r.code not in _RISK_NOTES]
+    return ", ".join(names)
+
+
+def _signs(risk: Risk) -> list[Reason]:
+    return [reason for reason in risk.reasons if reason.code not in _RISK_NOTES]
+
+
+def _level_text(risk: Risk, lang: Lang) -> str:
+    texts = TEXTS[lang]
+    if risk.level == "state":
+        return f"{texts['risk.line']}: {_state_names(risk, lang)}"
+    if risk.level == "unknown":
+        return f"{texts['risk.line']}: {texts['risk.level.unknown']}"
+    count = len(_signs(risk))
+    key = "risk.signs.none" if not count else "risk.signs.one" if count == 1 else "risk.signs.many"
+    return f"{texts['risk.line']}: {texts[f'risk.level.{risk.level}']} · {texts[key].format(count=count)}"
+
+
+def risk_line(report: Report, lang: Lang, marked: bool = True) -> str | None:
+    """The level in one line. None: the report has none. Without a mark for the PDF, whose font lacks them."""
+    if (risk := report.risk) is None:
+        return None
+    mark = f"{_RISK_MARKS[risk.level]} " if marked else ""
+    return f"{mark}{_level_text(risk, lang)}"
+
+
+def _debt_share(debt: int, assets: int) -> int:
+    """In whole percent, and never so rounded that it is not above the limit of 80."""
+    return max((200 * debt + assets) // (2 * assets), 81)
+
+
+def _sign_text(reason: Reason, lang: Lang) -> str:
+    texts = TEXTS[lang]
+    key, year = f"risk.reason.{reason.code}", reason.year
+    amounts = [lei(amount, lang) for amount in reason.amounts]
+    match reason.code:
+        case "no_balance_sheet":
+            return texts[key].format(year=year, newest=year - 1)
+        case "revenue_drop":
+            change = percent_change(*reason.amounts, lang, limit=30)
+            return texts[key].format(before=amounts[0], after=amounts[1], previous=year - 1, year=year, change=change)
+        case "debt_ratio":
+            debt, assets = reason.amounts
+            if not assets:
+                return texts["risk.reason.debt_without_assets"].format(debt=amounts[0], year=year)
+            share = _debt_share(debt, assets)
+            return texts[key].format(percent=share, debt=amounts[0], assets=amounts[1], year=year)
+        case "net_loss" | "large_debt":
+            return texts[key].format(amount=amounts[0], year=year)
+        case "low_cash" | "receivables":
+            return texts[key].format(part=amounts[0], whole=amounts[1], year=year)
+        case "partial":
+            return texts[key].format(before=year - 1, year=year)
+        case _:
+            return texts[key].format(year=year)
+
+
+def risk_section(report: Report, lang: Lang) -> Section:
+    """The level with what is behind it, how often it came true, and its limits."""
+    texts = TEXTS[lang]
+    title = texts["section.risk"]
+    if (risk := report.risk) is None:
+        return Section(title, [Line(texts["risk.not_in_report"])], [], [])
+    lines = [_level_text(risk, lang)]
+    notes = [texts[f"risk.{r.code}"] for r in risk.reasons if r.code in _RISK_NOTES]
+    if risk.level == "state":
+        # The line of the level names the states.
+        notes.insert(0, texts["risk.state"])
+    else:
+        lines += [_sign_text(reason, lang) for reason in _signs(risk)]
+        if risk.level != "unknown":
+            notes += [texts[f"risk.frequency.{risk.level}"], texts["risk.limits"]]
+    return Section(title, [Line(line) for line in lines], notes, [])
+
+
 def sections(report: Report, lang: Lang) -> list[Section]:
     """The details for the command line, but for the link to the list of tax debts."""
     texts = TEXTS[lang]
@@ -432,7 +513,7 @@ def sections(report: Report, lang: Lang) -> list[Section]:
     def without(title: str, result: SourceResult, text: str) -> Section:
         return Section(texts[title], [Line(text)], [], pages(result))
 
-    found = []
+    found = [risk_section(report, lang)]
     sheets = results["anaf_financials"]
     rows = balance(sheets, lang)
     if rows.years:

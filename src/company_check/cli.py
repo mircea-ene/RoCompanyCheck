@@ -12,7 +12,7 @@ from company_check.bot import run_bot
 from company_check.config import LogSettings, Settings
 from company_check.cui import InvalidCui, parse_cui
 from company_check.db import SchemaError, create_pool, init_schema
-from company_check.details import RNPM_URL, TAX_DEBTS_URL, sections
+from company_check.details import RNPM_URL, TAX_DEBTS_URL, risk_line, sections
 from company_check.find import InvalidName, find_companies
 from company_check.graph import Progress, bucharest_today, mermaid_document, open_deps
 from company_check.logs import configure, kind_of
@@ -113,10 +113,12 @@ def _report_text(report: Report, lang: Lang, details: bool) -> str:
     texts = TEXTS[lang]
     company = report.company
     flags = [f"- {texts[f'flag.{f.code}.title']}: {texts[f'flag.{f.code}.explanation']}" for f in report.flags]
+    level = risk_line(report, lang)
     lines = [
         "",
         company.name,
         identifiers(company),
+        *([level] if level else []),
         "",
         texts["report.summary"],
         *(f"- {sentence}" for sentence in summary_texts(report)),
