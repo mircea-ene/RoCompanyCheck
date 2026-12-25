@@ -1,5 +1,6 @@
 """The LangGraph workflow of one check: the sources, the flags and the verified summary."""
 
+import asyncio
 import logging
 import operator
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -22,7 +23,7 @@ from company_check.logs import kind_of
 from company_check.models import Company, Flag, Representatives, Sentence, SourceResult
 from company_check.presentation import status_of
 from company_check.rules import checked_balance_years, evaluate, facts_by_id
-from company_check.sources import anaf, courts, funds, onrc, sanctions, seap, ted, vies
+from company_check.sources import anaf, balances, courts, funds, onrc, sanctions, seap, ted, vies
 from company_check.summary import SummaryUnavailable, TooFewFigures, summarize, template_summary, verify
 from company_check.texts import Lang
 
@@ -130,7 +131,12 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
 
     async def financials(state: CheckState) -> dict:
         years = checked_balance_years(deps.today())
-        return await source("anaf_financials", anaf.fetch_financials(deps.http, state["cui"], years))
+        fetch = anaf.fetch_financials(deps.http, state["cui"], years)
+        live = asyncio.create_task(_checked("anaf_financials", fetch, lambda failed: failed))
+        # The older years are for the user only, and are there also when the live ones failed.
+        history = balances.fetch_older(deps.pool, deps.http, state["cui"], years[0], after=live)
+        result, older = await asyncio.gather(live, history)
+        return _finished(result.model_copy(update={"older": older}))
 
     async def court_cases(state: CheckState) -> dict:
         return await source("courts", courts.fetch_cases(deps.http, state["company"].name))

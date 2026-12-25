@@ -1,4 +1,5 @@
 import asyncio
+import json
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
@@ -37,7 +38,7 @@ from langchain_core.tracers.langchain import LangChainTracer
 from langsmith import utils as langsmith_utils
 
 from company_check import graph, models, report
-from company_check.models import Company, Refusal, Report, SourceResult
+from company_check.models import Company, Older, Refusal, Report, SourceResult
 from company_check.summary import SummaryUnavailable
 
 SOURCES = [
@@ -74,6 +75,8 @@ class FakeSources:
             "eu_funds": eu_funds(),
             "sanctions": sanctions(),
         }
+        # The balance sheets of the older years.
+        self.older = Older(facts=[], since=2008)
         self.behaviour = {}
         self.calls = []
 
@@ -111,6 +114,10 @@ class FakeSources:
     async def fetch_match(self, pool, name, now):
         return await self._fetch("sanctions", name, now)
 
+    async def fetch_older(self, pool, client, cui, before, after=None):
+        self.older_before = before
+        return self.older
+
     async def fetch_representatives(self, pool, cui):
         return represented()
 
@@ -139,6 +146,7 @@ def sources(monkeypatch):
     sources = FakeSources()
     monkeypatch.setattr(graph.anaf, "fetch_company", sources.fetch_company)
     monkeypatch.setattr(graph.anaf, "fetch_financials", sources.fetch_financials)
+    monkeypatch.setattr(graph.balances, "fetch_older", sources.fetch_older)
     monkeypatch.setattr(graph.courts, "fetch_cases", sources.fetch_cases)
     monkeypatch.setattr(graph.onrc, "fetch_status", sources.fetch_status)
     monkeypatch.setattr(graph.vies, "fetch_vat", sources.fetch_vat)
@@ -1011,3 +1019,55 @@ async def test_a_sanctions_list_that_could_not_be_checked_is_named_in_the_summar
     said = [sentence.text for sentence in built.sentences]
     assert "These sources could not be checked: EU sanctions list." in said
     assert built.flags == [] and "None of the automatic checks raised a flag." not in said
+
+
+# --- The older years ---
+
+
+async def test_the_older_years_reach_the_report(deps, sources):
+    sources.older = Older(facts=financials({2015: HEALTHY_YEAR}).facts, since=2008, missing=[2009])
+
+    result = await build(deps)
+
+    assert sources.older_before == 2023
+    assert result.result("anaf_financials").older == sources.older
+
+
+async def test_older_years_are_kept_when_the_live_ones_fail(deps, sources):
+    sources.results["anaf_financials"] = failed("anaf_financials")
+    sources.older = Older(facts=financials({2015: HEALTHY_YEAR}).facts, since=2008)
+
+    financial = (await build(deps)).result("anaf_financials")
+
+    assert (financial.status, financial.partial, financial.older) == ("failed", False, sources.older)
+
+
+async def test_older_years_do_not_change_the_status(deps, sources):
+    sources.older = Older(facts=[], since=2008, missing=list(range(2008, 2023)))
+
+    financial = (await build(deps)).result("anaf_financials")
+
+    assert (financial.status, financial.partial) == ("ok", False)
+
+
+async def test_a_report_from_before_the_history_is_not_reused(deps, sources):
+    old = await build(deps)
+    results = [result.model_copy(update={"older": None}) for result in old.results]
+    await deps.pool.execute(
+        "UPDATE report_cache SET report = $1", old.model_copy(update={"results": results}).model_dump_json()
+    )
+    sources.calls.clear()
+
+    await build(deps)
+
+    assert sources.calls
+
+
+async def test_a_stored_report_without_the_field_still_parses(deps):
+    stored = json.loads((await build(deps)).model_dump_json())
+    for result in stored["results"]:
+        del result["older"]
+
+    parsed = Report.model_validate_json(json.dumps(stored))
+
+    assert parsed.result("anaf_financials").older is None

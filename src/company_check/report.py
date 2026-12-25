@@ -69,6 +69,9 @@ def _is_fresh(report: Report, deps: Deps) -> bool:
     courts = report.result("courts")
     if courts.status == "ok" and (courts.overview is None or courts.overview.creditors is None):
         return False
+    # Made before the older balance sheets.
+    if report.result("anaf_financials").older is None:
+        return False
     # A new check costs money, and cannot fill the gaps of an import.
     partial = {result.source for result in report.results if result.partial} - set(IMPORTED_SOURCES)
     failed = {

@@ -2,12 +2,14 @@
 
 import asyncio
 import logging
+from datetime import date
 
 import httpx
 import pytest
 
 from company_check import db
 from company_check.details import FIGURES
+from company_check.models import Fact, SourceResult
 from company_check.sources import balances
 from company_check.sources.common import ImportFailedError, ImportRunningError
 
@@ -404,3 +406,142 @@ async def test_a_year_without_a_file_is_logged(pool, portal, caplog):
 
     (warning,) = [record for record in caplog.records if record.levelno == logging.WARNING]
     assert "2008" in warning.getMessage() and "2023" in warning.getMessage()
+
+
+# --- The older years of a report ---
+
+
+class Anaf:
+    """Answers each year as `answers` says: with a balance sheet, or "failed", "partial" or "none"."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.answers: dict[int, str] = {}
+        self.asked: list[list[int]] = []
+        monkeypatch.setattr(balances.anaf, "fetch_financials", self.fetch_financials)
+
+    async def fetch_financials(self, client, cui, years):
+        self.asked.append(years)
+        (year,) = years
+        answer = self.answers.get(year, "ok")
+        facts = [] if answer in ("failed", "none") else [anaf_fact(year)]
+        status = {"failed": "failed", "none": "not_found"}.get(answer, "ok")
+        return SourceResult(source="anaf_financials", status=status, facts=facts, partial=answer == "partial")
+
+
+def anaf_fact(year: int) -> Fact:
+    return Fact(
+        id=f"anaf_financials.net_revenue.{year}",
+        key="net_revenue",
+        value=year,
+        source="anaf_financials",
+        source_url="https://source.example/page",
+        retrieved_at="2026-12-23T10:00:00Z",
+        as_of=date(year, 12, 31),
+    )
+
+
+@pytest.fixture
+def anaf(monkeypatch):
+    return Anaf(monkeypatch)
+
+
+def revenue_years(older) -> list[int]:
+    return [int(fact.id.rpartition(".")[2]) for fact in older.facts if fact.key == "net_revenue"]
+
+
+async def test_imported_years_come_from_the_table(pool, portal, anaf):
+    portal.add(2015, "WEB_UU_AN2015.txt", table((11, {"net_revenue": 500, "total_equity": -5}), (12, 100)))
+    portal.add(2023, "WEB_UU_AN2023.txt", table((11, 900)))
+    await run(pool, portal)
+    imported_at = await pool.fetchval("SELECT imported_at FROM balance_import")
+
+    older = await balances.fetch_older(pool, None, 11, 2023)
+
+    # 2023 is not before 2023.
+    from_files = [fact for fact in older.facts if fact.source_url.startswith("https://data.gov.ro/")]
+    assert {fact.as_of.year for fact in from_files} == {2015}
+    facts = {fact.id: fact for fact in older.facts}
+    assert {f"anaf_financials.{key}.2015" for key in FIGURES} <= facts.keys()
+    revenue = facts["anaf_financials.net_revenue.2015"]
+    assert (revenue.key, revenue.value, revenue.source) == ("net_revenue", 500, "anaf_financials")
+    assert revenue.source_url == "https://data.gov.ro/dataset/situatii_financiare_2015"
+    assert (revenue.as_of, revenue.retrieved_at) == (date(2015, 12, 31), imported_at)
+    assert facts["anaf_financials.total_equity.2015"].value == -5
+    # Blank in the file, which ANAF writes as zero.
+    assert facts["anaf_financials.cash.2015"].value == 0
+    assert older.since == 2008
+    assert older.missing == [year for year in range(2008, 2019) if year != 2015]
+    assert anaf.asked == [[2019], [2020], [2021], [2022]]
+
+
+async def test_an_imported_year_without_the_company_is_not_missing(pool, portal, anaf):
+    portal.add(2015, "WEB_UU_AN2015.txt", table((12, 100)))
+    await run(pool, portal)
+
+    older = await balances.fetch_older(pool, None, 11, 2016)
+
+    assert older.facts == []
+    assert 2015 not in older.missing
+
+
+async def test_an_imported_recent_year_is_not_asked_from_anaf(pool, portal, anaf):
+    portal.add(2023, "WEB_UU_AN2023.txt", table((11, 900)))
+    await run(pool, portal)
+
+    older = await balances.fetch_older(pool, None, 11, 2024)
+
+    assert anaf.asked == [[2019], [2020], [2021], [2022]]
+    facts = {fact.id: fact for fact in older.facts}
+    assert facts["anaf_financials.net_revenue.2023"].source_url == (
+        "https://data.gov.ro/dataset/situatii_financiare2023"
+    )
+
+
+async def test_a_recent_year_that_is_not_imported_is_asked_from_anaf(pool, anaf):
+    anaf.answers = {2020: "failed", 2021: "partial", 2022: "none"}
+
+    older = await balances.fetch_older(pool, None, 11, 2024)
+
+    assert anaf.asked == [[2019], [2020], [2021], [2022], [2023]]
+    assert revenue_years(older) == [2019, 2023]
+    assert older.missing == [*range(2008, 2019), 2020, 2021]
+
+
+async def test_without_an_import_the_years_before_2019_are_missing(pool, anaf):
+    older = await balances.fetch_older(pool, None, 11, 2023)
+
+    assert (older.since, older.missing) == (2008, list(range(2008, 2019)))
+    assert revenue_years(older) == [2019, 2020, 2021, 2022]
+
+
+async def test_a_database_error_does_not_fail_the_check(pool, anaf, caplog):
+    await pool.execute("DROP TABLE balance_sheet")
+
+    older = await balances.fetch_older(pool, None, 11, 2023)
+
+    assert older.missing == list(range(2008, 2019))
+    assert revenue_years(older) == [2019, 2020, 2021, 2022]
+    assert "UndefinedTableError" in caplog.text
+
+
+async def test_an_unexpected_error_of_anaf_leaves_the_year_missing(pool, monkeypatch):
+    async def fail(client, cui, years):
+        raise KeyError("SECRET")
+
+    monkeypatch.setattr(balances.anaf, "fetch_financials", fail)
+
+    older = await balances.fetch_older(pool, None, 11, 2021)
+
+    assert older.missing == list(range(2008, 2021))
+
+
+async def test_anaf_is_asked_for_older_years_only_after_the_newer_ones(pool, anaf):
+    newer = asyncio.get_running_loop().create_future()
+    task = asyncio.create_task(balances.fetch_older(pool, None, 11, 2021, after=newer))
+    await asyncio.sleep(0.2)
+    assert anaf.asked == []
+
+    newer.set_result(None)
+    await asyncio.wait_for(task, 5)
+
+    assert anaf.asked == [[2019], [2020]]

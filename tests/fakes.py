@@ -25,7 +25,7 @@ from facts import (
 
 from company_check import graph
 from company_check.config import Settings
-from company_check.models import Company
+from company_check.models import Company, Older
 
 TOKEN = "42:" + "a" * 35
 
@@ -86,6 +86,8 @@ class FakeSources:
             "eu_funds": eu_funds(),
             "sanctions": sanctions(),
         }
+        # The balance sheets of the older years.
+        self.older = Older(facts=[], since=2008)
         self.behaviour = {}
         self.calls = []
 
@@ -123,6 +125,9 @@ class FakeSources:
     async def fetch_match(self, pool, name, now):
         return await self._fetch("sanctions", name, now)
 
+    async def fetch_older(self, pool, client, cui, before, after=None):
+        return self.older
+
     def called(self):
         return [call[0] for call in self.calls]
 
@@ -148,6 +153,7 @@ def sources(monkeypatch):
     sources = FakeSources()
     monkeypatch.setattr(graph.anaf, "fetch_company", sources.fetch_company)
     monkeypatch.setattr(graph.anaf, "fetch_financials", sources.fetch_financials)
+    monkeypatch.setattr(graph.balances, "fetch_older", sources.fetch_older)
     monkeypatch.setattr(graph.courts, "fetch_cases", sources.fetch_cases)
     monkeypatch.setattr(graph.onrc, "fetch_status", sources.fetch_status)
     monkeypatch.setattr(graph.vies, "fetch_vat", sources.fetch_vat)

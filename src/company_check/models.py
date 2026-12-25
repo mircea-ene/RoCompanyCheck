@@ -182,6 +182,14 @@ class Projects(_Frozen):
     unlisted: bool = False
 
 
+class Older(_Frozen):
+    # The balance sheets from before the years in `facts`. For the user, not for rules, watches or Claude.
+    facts: list[Fact]
+    # The first year looked at, and the years that could not be checked.
+    since: int
+    missing: list[int] = []
+
+
 class SourceResult(_Frozen):
     source: str
     status: Literal["ok", "not_found", "failed"]
@@ -203,6 +211,8 @@ class SourceResult(_Frozen):
     awards: Awards | None = None
     # EU-funded projects only, likewise.
     projects: Projects | None = None
+    # Balance sheets only. None in what was stored before this field.
+    older: Older | None = None
 
 
 class Company(_Frozen):

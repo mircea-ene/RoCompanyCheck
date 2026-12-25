@@ -1,28 +1,39 @@
 """Balance sheets of 2008-2023: the yearly files of the Ministry of Finance, imported from data.gov.ro.
 
-A file has a CUI and figures for each company, and no names.
+A file has a CUI and figures for each company, and no names. A report reads the years before those that it asks ANAF
+for anyway.
 """
 
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import aclosing
+from datetime import date
 
 import asyncpg
 import httpx
 
 from company_check.db import BALANCES_LOCK
 from company_check.details import FIGURES as KEYS
+from company_check.logs import kind_of
+from company_check.models import Fact, Older
+from company_check.sources import anaf
 from company_check.sources.common import (
     DATA_GOV_RO,
+    DATASET_URL,
     ImportFailedError,
     ImportRunningError,
     Resource,
     download,
     fetch_resources,
+    log_failure,
 )
 
 FIRST_YEAR, LAST_YEAR = 2008, 2023
+# ANAF's service has nothing for the years before.
+FIRST_LIVE_YEAR = 2019
+# The older figures are those of ANAF, from its own yearly files, so their facts are named as ANAF's are.
+_FINANCIALS_SOURCE = "anaf_financials"
 # The name of the dataset of 2023 is written in another way.
 _DATASETS = {year: f"situatii_financiare_{year}" for year in range(FIRST_YEAR, LAST_YEAR)}
 _DATASETS[LAST_YEAR] = f"situatii_financiare{LAST_YEAR}"
@@ -196,3 +207,68 @@ async def import_latest(pool: asyncpg.Pool, client: httpx.AsyncClient, force: bo
         await connection.execute("INSERT INTO balance_import VALUES ($1, $2, now())", years, resources)
     logger.info("imported %d balance sheets, from %d to %d", total, years[0], years[-1])
     return years[-1]
+
+
+# One statement, so that the years and the rows are of the same import. No row: nothing has been imported.
+_OLDER_QUERY = """
+SELECT i.years, i.imported_at, b.*
+FROM balance_import AS i LEFT JOIN balance_sheet AS b ON b.cui = $1 AND b.year < $2
+ORDER BY b.year
+"""
+
+
+def _imported_facts(row: asyncpg.Record) -> list[Fact]:
+    year = row["year"]
+    return [
+        Fact(
+            id=f"{_FINANCIALS_SOURCE}.{key}.{year}",
+            key=key,
+            # As ANAF writes a blank figure.
+            value=row[key] or 0,
+            source=_FINANCIALS_SOURCE,
+            source_url=DATASET_URL + _DATASETS[year],
+            retrieved_at=row["imported_at"],
+            as_of=date(year, 12, 31),
+        )
+        for key in KEYS
+    ]
+
+
+async def _read_imported(pool: asyncpg.Pool, cui: int, before: int) -> tuple[set[int], list[Fact]]:
+    """The imported years, and the company's figures of those before `before`."""
+    async with pool.acquire(timeout=10) as connection:
+        rows = await connection.fetch(_OLDER_QUERY, cui, before, timeout=10)
+    facts = [fact for row in rows if row["year"] is not None for fact in _imported_facts(row)]
+    return set(rows[0]["years"] if rows else ()), facts
+
+
+async def fetch_older(
+    pool: asyncpg.Pool, client: httpx.AsyncClient, cui: int, before: int, after: Awaitable | None = None
+) -> Older:
+    """The company's balance sheets of the years from FIRST_YEAR to `before`, which is not one of them.
+
+    An imported year is read from the table. ANAF is asked for a later one that is not imported, once `after` is done:
+    it allows one request a second, and the newer years must not wait for these.
+    """
+    imported, facts = set(), []
+    try:
+        imported, facts = await _read_imported(pool, cui, before)
+    except Exception as error:
+        log_failure(logger, _FINANCIALS_SOURCE, error)
+    missing = [year for year in range(FIRST_YEAR, min(before, FIRST_LIVE_YEAR)) if year not in imported]
+    live = [year for year in range(FIRST_LIVE_YEAR, before) if year not in imported]
+    if live and after:
+        await after
+    # One year at a time, because the answer for several does not say which of them failed.
+    for year in live:
+        try:
+            result = await anaf.fetch_financials(client, cui, [year])
+        except Exception as error:
+            logger.error("an older balance sheet could not be fetched: %s", kind_of(error))
+            missing.append(year)
+            continue
+        if result.status == "failed" or result.partial:
+            missing.append(year)
+        else:
+            facts += result.facts
+    return Older(facts=sorted(facts, key=lambda fact: fact.as_of), since=FIRST_YEAR, missing=missing)

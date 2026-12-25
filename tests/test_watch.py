@@ -33,7 +33,7 @@ from fakes import CUI, NOW, RISE, fake_bot, settings
 from pypdf import PdfReader
 
 from company_check import cli, db, messages, report, views, watch
-from company_check.models import Company, Refusal, Report, SourceResult
+from company_check.models import Company, Older, Refusal, Report, SourceResult
 from company_check.pdf import render_pdf
 from company_check.rules import evaluate, facts_by_id
 from company_check.texts import TEXTS
@@ -1075,3 +1075,12 @@ async def test_a_watch_is_not_alerted_when_the_name_gets_on_the_sanctions_list_o
         await work.run(NEXT_SLOT + timedelta(days=days))
         assert work.told() == []
         assert "sanctions" not in (await work.baseline(1)).model_dump_json()
+
+
+def test_a_watch_does_not_report_older_years():
+    bad = financials({2015: HEALTHY_YEAR | {"net_loss": 5, "total_equity": -5}}).facts
+    newer = healthy_results()[1]
+    old = make(healthy_results(anaf_financials=newer.model_copy(update={"older": Older(facts=[], since=2008)})))
+    new = make(healthy_results(anaf_financials=newer.model_copy(update={"older": Older(facts=bad, since=2008)})))
+
+    assert diff_reports(old, new) == []
