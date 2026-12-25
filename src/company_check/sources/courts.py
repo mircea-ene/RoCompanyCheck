@@ -18,7 +18,7 @@ import httpx
 from defusedxml import ElementTree
 
 from company_check.models import CaseKey, CategoryCount, CourtOverview, CourtParty, Fact, SourceResult
-from company_check.names import NAME_FORM, fold_upper, normalize_name, without_status
+from company_check.names import NAME_FORM, fold_upper, normalize_name, without_state, without_status
 from company_check.sources.common import log_failure, request
 
 # Plain HTTP, because the service does not work over HTTPS (it answers 525).
@@ -55,7 +55,8 @@ _NAME_LENGTH = 120
 
 # What courts write after a party's name: its status, or who acts for it. Matched against normalized names.
 _PARTY_SUFFIX = re.compile(
-    r"((SOCIETATE )?IN (JUDICIAL )?(INSOLVENTA|FALIMENT|REORGANIZARE|LICHIDARE|PROCEDURA)|PRIN)\b"
+    r"((SOCIETATE )?(IN (JUDICIAL )?(INSOLVENTA|FALIMENT|REORGANIZARE|LICHIDARE|PROCEDURA|DIZOLVARE|CONCORDAT)"
+    r"|RADIATA|SUSPENDATA|DIZOLVATA)|PRIN)\b"
 )
 # Matched against names as written, to build the search term.
 _WRITTEN_PREFIX = re.compile(r"^\W*S\.?\s*C\b\.?", re.IGNORECASE)
@@ -213,7 +214,7 @@ def _today() -> date:
 
 def name_searched(company_name: str) -> str:
     """What decides which cases are matched: two names with the same result find the same cases."""
-    return normalize_name(without_status(company_name))
+    return normalize_name(without_state(company_name))
 
 
 def _search_term(company_name: str) -> str:
@@ -748,7 +749,7 @@ async def fetch_cases(client: httpx.AsyncClient, company_name: str) -> SourceRes
     today = _today()
     failed = SourceResult(source=_SOURCE, status="failed", facts=[])
     try:
-        name = without_status(company_name)
+        name = without_state(company_name)
         term = _search_term(name)
         if not term:
             raise ValueError("there is no name to search for")

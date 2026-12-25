@@ -1,6 +1,6 @@
 import pytest
 
-from company_check.names import before_state, search_name, up_to_form, without_status
+from company_check.names import before_state, search_name, up_to_form, without_state, without_status
 
 
 @pytest.mark.parametrize(
@@ -86,3 +86,28 @@ def test_a_name_up_to_its_legal_form(written, name):
 )
 def test_a_name_before_a_state(written, name):
     assert before_state(written) == name
+
+
+@pytest.mark.parametrize(
+    ("written", "name"),
+    [
+        ("EXEMPLU SRL", "EXEMPLU SRL"),
+        ("EXEMPLU SRL - ÎN INSOLVENȚĂ", "EXEMPLU SRL"),
+        ("EXEMPLU SRL - ÎN DIZOLVARE", "EXEMPLU SRL"),
+        ("EXEMPLU SRL SUCEAVA (RADIATA)", "EXEMPLU SRL"),
+        ("EXEMPLU SCS ÎN DIZOLVARE", "EXEMPLU SCS"),
+        # The last dot goes too, which changes nothing in a search.
+        ("S.C. EXEMPLU S.A. - ÎN INSOLVENȚĂ, IN INSOLVENCY", "S.C. EXEMPLU S.A"),
+        ("EXEMPLU-COOP (RADIATĂ)", "EXEMPLU-COOP"),
+        ("EXEMPLU RADIATĂ", "EXEMPLU"),
+        # Not a state, or not surely one: the name stays whole, so that no other company's cases are found.
+        ("EXEMPLU SRL SUCEAVA", "EXEMPLU SRL SUCEAVA"),
+        ("EXEMPLU RADIATĂ SRL", "EXEMPLU RADIATĂ SRL"),
+        ("EXEMPLU ÎN DIZOLVARE CONSULT SRL", "EXEMPLU ÎN DIZOLVARE CONSULT SRL"),
+        ("ASOCIAȚIA EXEMPLU ÎN PROCEDURI CIVILE", "ASOCIAȚIA EXEMPLU ÎN PROCEDURI CIVILE"),
+        ("EXEMPLU RADIATOARE", "EXEMPLU RADIATOARE"),
+        ("RADIATĂ", "RADIATĂ"),
+    ],
+)
+def test_without_state(written, name):
+    assert without_state(written) == name

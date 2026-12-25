@@ -31,6 +31,13 @@ _STATE = re.compile(
     r"^(.+?) (SOCIETATE )?(RADIATA|SUSPENDATA|DIZOLVATA|(IN|EN) (INSOLVEN|FALIMENT|BANKRUPTCY|FAILLITE|LICHIDARE"
     r"|LIQUIDATION|DIZOLVARE|REORGANIZARE|CONCORDAT|PROCEDUR)\w*)\b"
 )
+# The same in a name as written, once diacritics are gone. Without a sign before it, it is one only at the very end.
+_STATE_WORDS = (
+    r"(RADIATA|SUSPENDATA|DIZOLVATA|IN\s+(INSOLVEN|FALIMENT|LICHIDARE|DIZOLVARE|REORGANIZARE|CONCORDAT|PROCEDUR)\w*)\b"
+)
+_STATE_WRITTEN = re.compile(
+    rf"(\s*[,(\-\u2013\u2014]\s*(SOCIETATE\s+)?{_STATE_WORDS}|\s+(SOCIETATE\s+)?{_STATE_WORDS}\W*$)", re.IGNORECASE
+)
 
 
 def fold_upper(text: str) -> str:
@@ -67,6 +74,21 @@ def without_status(company_name: str) -> str:
     plain = "".join(fold_upper(char)[:1] or char for char in name)
     status = _OWN_STATUS.search(plain)
     return name[: status.start()] if status else name
+
+
+def without_state(company_name: str) -> str:
+    """A company's own name without its state, in any words. Unlike `without_status`, it is not for other parties.
+
+    The registry can also write a place between the legal form and the state: "X SRL SUCEAVA (RADIATA)".
+    """
+    name = without_status(company_name)
+    if legal_form(name):
+        return name
+    if before_state(name) and (start := cut_at_form(name)):
+        return start
+    plain = "".join(fold_upper(char)[:1] or char for char in name)
+    state = _STATE_WRITTEN.search(plain)
+    return name[: state.start()] if state and state.start() else name
 
 
 def cut_at_form(name: str) -> str | None:

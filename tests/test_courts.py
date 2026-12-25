@@ -124,6 +124,9 @@ def test_other_names_differ(other):
         "ALFA SRL - societate în insolvenţă",
         "ALFA SRL in lichidare",
         "ALFA SRL - în procedură de insolvenţă",
+        "ALFA SRL - în dizolvare",
+        "ALFA SRL (radiată)",
+        "ALFA SRL, în concordat preventiv",
         "ALFA SRL prin administrator judiciar BETA SPRL",
         "ALFA SRL, prin lichidator BETA SPRL",
     ],
@@ -587,6 +590,35 @@ def term_of(request: httpx.Request) -> str:
 async def test_status_and_quotes_in_the_company_name_are_left_out(name):
     result, [request] = await fetch(answer(case()), name=name)
     assert term_of(request) == "ALFA"
+    assert values(result)["case_count"] == 1
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "- ÎN DIZOLVARE",
+        "ÎN DIZOLVARE",
+        "(RADIATĂ)",
+        "- SUSPENDATĂ",
+        "SUCEAVA (RADIATA)",
+        "ÎN LICHIDARE VOLUNTARĂ",
+        "- ÎN CONCORDAT PREVENTIV",
+        "ÎN PROCEDURA INSOLVENȚEI",
+        "- ÎN INSOLVENȚĂ, IN INSOLVENCY, EN PROCEDURE COLLECTIVE",
+    ],
+)
+@pytest.mark.parametrize(
+    "party", ["ALFA SRL", "S.C. ALFA S.R.L. - în insolvență", "ALFA SRL - ÎN DIZOLVARE", "ALFA SRL (radiată)"]
+)
+async def test_any_state_in_the_company_name_is_left_out(state, party):
+    result, [request] = await fetch(answer(case(parties=[(party, "Debitor")])), name=f"ALFA SRL {state}")
+    assert term_of(request) == "ALFA"
+    assert values(result)["case_count"] == 1
+
+
+async def test_a_state_without_a_legal_form_before_it_is_left_out():
+    result, [request] = await fetch(answer(case(parties=[("ALFA-COOP", "Debitor")])), name="ALFA-COOP (RADIATĂ)")
+    assert term_of(request) == "ALFA-COOP"
     assert values(result)["case_count"] == 1
 
 
