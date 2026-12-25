@@ -79,7 +79,7 @@ On 25 December 2026 the bot checked 30 companies: profitable, loss-making, very 
 - The bank's and the insurer's balance sheets could not be read, and their reports said so.
 - A report took about 9 seconds, up to 94 for companies with very many court cases, and cost about 1 cent. When the court portal is slow, any report can take up to about 100 seconds.
 - The imported history was compared with ANAF for 35 companies and the years 2019-2022: 1,547 of 1,547 figures were the same. 3 of 122 balance sheets were missing from the files, so the bot asks ANAF for such a year.
-- This shows that the bot repeats its sources correctly in this sample, not that the sources are right. Public contracts, tenders, EU projects and sanctions matches were not part of it.
+- This shows that the bot repeats its sources correctly in this sample, not that the sources are right. Public contracts, tenders, EU projects, sanctions matches, the insolvency risk, the industry comparison and comparing companies were not part of it.
 
 ## Insolvency risk
 
@@ -91,7 +91,7 @@ The level comes from simple signs, such as a missing balance sheet, falling reve
 | Medium | 14.7% | 2.8% | 37% |
 | Low | 82.7% | 0.6% | 48% |
 
-The rates for 2016-2019 were about the same, but the rules were chosen with both periods in view. Most companies at high risk did not become insolvent, and about half of the insolvencies were at low risk, so "low" does not mean safe. Court cases and inactivity at ANAF could not be tested. A company that is already insolvent, dissolved, inactive or struck off gets its state instead of a level.
+The rates for 2016-2019 were about the same, but the rules were chosen with both periods in view. Most companies at high risk did not become insolvent, and about half of the insolvencies were at low risk, so "low" does not mean safe. Court cases and inactivity at ANAF could not be tested. A company that is already insolvent, dissolved, inactive or struck off gets its state instead of a level. With debt under 200,000 lei the level is always low, whatever the signs.
 
 ## Limitations
 
@@ -103,7 +103,7 @@ The rates for 2016-2019 were about the same, but the rules were chosen with both
 - Public contracts don't include small direct purchases. Their values are shown one by one and never added up, because the published data repeats them.
 - EU-funded projects are matched by company name and don't cover PNRR or the 2021-2027 programmes.
 - The sanctions check compares only the company's name, not its owners or managers. A match can be another company with the same name.
-- Alerts don't cover VIES, contracts, tenders, EU projects or the sanctions list.
+- Alerts don't cover VIES, contracts, tenders, EU projects, the sanctions list, the insolvency risk or the industry comparison.
 - Shareholders, tax debts and pledged assets (RNPM) are not included. The report links to the public pages for tax debts and RNPM.
 - Reports contain names of real people from public records. If you host the bot or share its reports, you are responsible for how that data is used.
 - Informational only, not legal or financial advice.
