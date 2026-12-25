@@ -122,6 +122,13 @@ class FakeSources:
     async def fetch_representatives(self, pool, cui):
         return represented()
 
+    # The comparison with the industry is not a source, and its lookup is not recorded.
+    async def fetch_industry(self, pool, cui):
+        return None
+
+    async def has_industries(self, pool):
+        return False
+
     def called(self):
         return [call[0] for call in self.calls]
 
@@ -148,6 +155,8 @@ def sources(monkeypatch):
     monkeypatch.setattr(graph.anaf, "fetch_company", sources.fetch_company)
     monkeypatch.setattr(graph.anaf, "fetch_financials", sources.fetch_financials)
     monkeypatch.setattr(graph.balances, "fetch_older", sources.fetch_older)
+    monkeypatch.setattr(graph.balances, "fetch_industry", sources.fetch_industry)
+    monkeypatch.setattr(graph.balances, "has_industries", sources.has_industries)
     monkeypatch.setattr(graph.courts, "fetch_cases", sources.fetch_cases)
     monkeypatch.setattr(graph.onrc, "fetch_status", sources.fetch_status)
     monkeypatch.setattr(graph.vies, "fetch_vat", sources.fetch_vat)

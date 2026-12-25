@@ -20,7 +20,7 @@ from langgraph.graph.state import CompiledStateGraph
 from company_check.config import Settings
 from company_check.db import create_pool, init_schema
 from company_check.logs import kind_of
-from company_check.models import Company, Flag, Representatives, Sentence, SourceResult
+from company_check.models import Company, Comparison, Flag, Representatives, Sentence, SourceResult
 from company_check.presentation import OlderOnly, older_only, status_of
 from company_check.rules import checked_balance_years, evaluate, facts_by_id
 from company_check.sources import anaf, balances, courts, funds, onrc, sanctions, seap, ted, vies
@@ -28,7 +28,7 @@ from company_check.summary import SummaryUnavailable, TooFewFigures, summarize, 
 from company_check.texts import Lang
 
 # The nodes that run at the same time, once the company is known. "figures" is the balance sheets and their summary.
-FETCHING = ("figures", "courts", "registry", "vies", "contracts", "tenders", "eu_funds", "sanctions")
+FETCHING = ("figures", "courts", "registry", "vies", "contracts", "tenders", "eu_funds", "sanctions", "industry")
 # The first summary and one repair.
 _ATTEMPTS = 2
 
@@ -82,6 +82,8 @@ class CheckState(TypedDict):
     cui: int
     lang: Lang
     company: Company | None
+    # How the company compares with its industry. Not a source: no rule and no summary reads it.
+    comparison: Comparison
     results: Annotated[list[SourceResult], operator.add]
     flags: list[Flag]
     # What Claude last wrote, not yet checked.
@@ -194,6 +196,18 @@ def build_graph(deps: Deps, courts_done: asyncio.Event | None = None) -> Compile
     async def sanctions_list(state: CheckState) -> dict:
         return await source("sanctions", sanctions.fetch_match(deps.pool, state["company"].name, deps.now()))
 
+    async def compare(state: CheckState) -> dict:
+        try:
+            if found := await balances.fetch_industry(deps.pool, state["cui"]):
+                comparison = Comparison(status="ok", industry=found)
+            else:
+                imported = await balances.has_industries(deps.pool)
+                comparison = Comparison(status="not_listed" if imported else "not_imported")
+        except Exception as error:
+            logger.error("the industry could not be compared: %s", kind_of(error))
+            comparison = Comparison(status="failed")
+        return {"comparison": comparison}
+
     def flags(state: CheckState) -> dict:
         return {"flags": evaluate(state["results"], deps.today())}
 
@@ -249,6 +263,7 @@ def build_graph(deps: Deps, courts_done: asyncio.Event | None = None) -> Compile
         ("tenders", eu_tenders),
         ("eu_funds", eu_projects),
         ("sanctions", sanctions_list),
+        ("industry", compare),
         ("flags", flags),
         ("compose", compose),
     ):

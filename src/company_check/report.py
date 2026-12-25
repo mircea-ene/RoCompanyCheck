@@ -115,6 +115,7 @@ def _without_courts(state: dict, lang: Lang, deps: Deps) -> Report:
         created_at=deps.now(),
         summary_failed=state["summary_failed"],
         pending=pending,
+        comparison=state.get("comparison"),
     )
 
 
@@ -204,6 +205,7 @@ async def _run(
         sentences=state["summary"],
         created_at=deps.now(),
         summary_failed=state["summary_failed"],
+        comparison=state["comparison"],
     )
 
 

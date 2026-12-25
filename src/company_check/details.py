@@ -8,7 +8,18 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal, NamedTuple
 
-from company_check.models import Award, Awards, CourtOverview, Project, Reason, Report, Risk, SourceResult
+from company_check.models import (
+    Award,
+    Awards,
+    CourtOverview,
+    Industry,
+    Measure,
+    Project,
+    Reason,
+    Report,
+    Risk,
+    SourceResult,
+)
 from company_check.presentation import (
     Page,
     missing_quarters,
@@ -116,6 +127,15 @@ class Section(NamedTuple):
     notes: list[str]
     # Where it is from.
     pages: list[Page]
+
+
+class IndustryTable(NamedTuple):
+    """The comparison with the industry. Without rows, `notes` is the one sentence that says why."""
+
+    intro: str
+    header: list[str]
+    rows: list[list[str]]
+    notes: list[str]
 
 
 class Balance(NamedTuple):
@@ -510,6 +530,99 @@ def risk_section(report: Report, lang: Lang, explain: bool = True) -> Section:
     return Section(title, [Line(line) for line in lines], notes, [])
 
 
+# In the order of the rows.
+_MEASURES = ("margin", "debt_ratio", "growth", "revenue_per_employee")
+# A company's percentage beyond this, in thousandths, is not written out.
+_HUGE = 10_000
+
+
+def _measured(measure: str, value: int, lang: Lang) -> str:
+    """A value of a measure: in lei, or in percent with one decimal."""
+    if measure == "revenue_per_employee":
+        return lei(value, lang)
+    if abs(value) > _HUGE:
+        key = "industry.over" if value > 0 else "industry.under"
+        return TEXTS[lang][key]
+    return localized(f"{Decimal(value) / 10:,.1f}%", lang).replace("-", "\u2212")
+
+
+def _position(measure: str, found: Measure, lang: Lang) -> str:
+    """Where the value stands against the quartiles."""
+    if found.low is None:
+        return TEXTS[lang]["industry.too_few"]
+    place = "middle"
+    # Quartiles that are all the value say nothing of being above or below.
+    if not found.low == found.value == found.high:
+        if found.value >= found.high:
+            place = "above"
+        elif found.value <= found.low:
+            place = "below"
+    return TEXTS[lang]["industry.middle" if place == "middle" else f"industry.{measure}.{place}"]
+
+
+def _group(industry: Industry, level: int) -> str:
+    return industry.caen[:level].ljust(len(industry.caen), "x")
+
+
+def _industry_intro(industry: Industry, lang: Lang, clean: Callable[[str], str]) -> str:
+    """The activity, the year, and the companies compared with: those of the margin, or of the first measure."""
+    texts = TEXTS[lang]
+    activity = f"{industry.caen} {clean(industry.name)}" if industry.name else industry.caen
+    values = {"activity": activity, "year": industry.year}
+    groups = [found for measure in _MEASURES if (found := getattr(industry, measure)) and found.level]
+    if not groups:
+        return texts["industry.intro.alone"].format(**values)
+    first = groups[0]
+    values["count"] = format_amount(first.companies, lang)
+    if first.level == len(industry.caen):
+        return texts["industry.intro"].format(**values)
+    return texts["industry.intro.wider"].format(group=_group(industry, first.level), **values)
+
+
+def industry_table(report: Report, lang: Lang, clean: Callable[[str], str] = str) -> IndustryTable | None:
+    """How the company compares with its industry. None: the report is from before the comparison.
+
+    `clean` is applied to the name of the activity, which is text from a source.
+    """
+    texts = TEXTS[lang]
+    if (comparison := report.comparison) is None:
+        return None
+    header = [texts[f"industry.header.{column}"] for column in ("measure", "company", "middle", "position")]
+
+    def sentence(text: str) -> IndustryTable:
+        return IndustryTable("", header, [], [text])
+
+    if (industry := comparison.industry) is None:
+        return sentence(texts[f"industry.{comparison.status}"])
+    if industry.margin is None:
+        # Every measure needs revenue, and the margin needs nothing else.
+        return sentence(texts["industry.no_revenue"].format(year=industry.year))
+    rows, notes = [], []
+    for measure in _MEASURES:
+        label = texts[f"industry.{measure}"]
+        if (found := getattr(industry, measure)) is None:
+            rows.append([label, "—", "—", "—"])
+            notes.append(texts[f"industry.no_{measure}"].format(year=industry.year, previous=industry.year - 1))
+            continue
+        if found.level and found.level < len(industry.caen):
+            label = texts["industry.in_group"].format(measure=label, group=_group(industry, found.level))
+        middle = "—" if found.middle is None else _measured(measure, found.middle, lang)
+        rows.append([label, _measured(measure, found.value, lang), middle, _position(measure, found, lang)])
+    intro = _industry_intro(industry, lang, clean)
+    return IndustryTable(intro, header, rows, [*notes, texts["industry.note"]])
+
+
+def _industry_section(table: IndustryTable, lang: Lang) -> Section:
+    """The comparison as lines, for the command line."""
+    header = table.header
+    lines = [Line(table.intro)] if table.intro else []
+    lines += [
+        Line(f"{measure}: {value}; {header[2].lower()}: {middle}; {position}")
+        for measure, value, middle, position in table.rows
+    ]
+    return Section(TEXTS[lang]["industry.title"], lines, table.notes, [])
+
+
 def sections(report: Report, lang: Lang) -> list[Section]:
     """The details for the command line, but for the link to the list of tax debts."""
     texts = TEXTS[lang]
@@ -535,6 +648,8 @@ def sections(report: Report, lang: Lang) -> list[Section]:
     else:
         line = result_line(report, sheets, lang)
         found += [without(title, sheets, line) for title in ("details.balance", "details.ratios")]
+    if industry := industry_table(report, lang):
+        found.append(_industry_section(industry, lang))
 
     found.append(tax_section(report, lang))
 

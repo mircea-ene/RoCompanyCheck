@@ -410,6 +410,12 @@ ORDER BY length(i.caen)
 """
 
 
+async def has_industries(pool: asyncpg.Pool) -> bool:
+    """Whether the import has left any industry to compare with."""
+    async with pool.acquire(timeout=10) as connection:
+        return await connection.fetchval("SELECT EXISTS (SELECT FROM industry)", timeout=10)
+
+
 async def fetch_industry(pool: asyncpg.Pool, cui: int) -> Industry | None:
     """How the company compares in its newest imported year, if that is one with industries.
 

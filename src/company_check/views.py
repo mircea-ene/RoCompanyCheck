@@ -20,6 +20,7 @@ from company_check.details import (
     balance,
     creditors_section,
     figures_by_year,
+    industry_table,
     people_section,
     periods,
     projects_section,
@@ -35,6 +36,7 @@ from company_check.messages import (
     base_section,
     closing_line,
     heading,
+    inert,
     report_company_lines,
     report_keyboard,
     safe,
@@ -71,6 +73,8 @@ _LISTED = (10, 5, 2, 1)
 _ENTRY_LIMIT = 170
 # The same for a name where three lists share a message and only one entry of each fits.
 _SHORT_LIMIT = 100
+# The most of the name of an activity.
+_NAME_OF_ACTIVITY = 250
 # The rows of the finances that are there even if they are zero in every year.
 _ALWAYS_SHOWN = ("net_revenue", "net_result")
 # The percentage in the title of the flag for a fall of the revenue.
@@ -467,11 +471,40 @@ def _period_table(report: Report, result: SourceResult, found: list[tuple[int, i
     facts = [fact for fact in [*result.older.facts, *result.facts] if fact.as_of and first <= fact.as_of.year <= last]
     shown = result.model_copy(update={"facts": sorted(facts, key=lambda fact: fact.as_of)})
     title = f"{TEXTS[lang]['section.finances']} · {_years(found[index])}"
-    return _finances_table(report, shown, lang, title, _period_notes(report, result, found, index, lang))
+    notes = _period_notes(report, result, found, index, lang)
+    return _finances_table(report, shown, lang, title, notes, newest=index == 0)
+
+
+def _industry(report: Report, lang: Lang) -> list[str]:
+    """The comparison with the industry: a line, a table and what it means, or the one sentence."""
+    if (found := industry_table(report, lang, clean=lambda name: inert(name[:_NAME_OF_ACTIVITY]))) is None:
+        return []
+
+    def paragraph(lines: Sequence[str]) -> str:
+        return f"<p>{'<br>'.join(html.escape(line, quote=False) for line in lines)}</p>"
+
+    if not found.rows:
+        return [paragraph(found.notes)]
+
+    def row(cells: Sequence[str], tag: str) -> str:
+        sides = ("left", "right", "right", "left")
+        return "".join(
+            f'<{tag} align="{side}">{html.escape(cell, quote=False)}</{tag}>'
+            for side, cell in zip(sides, cells, strict=True)
+        )
+
+    lines = [f"<tr>{row(found.header, 'th')}</tr>", *(f"<tr>{row(cells, 'td')}</tr>" for cells in found.rows)]
+    table = f"<table bordered striped compact>\n{'\n'.join(lines)}\n</table>"
+    return [paragraph([found.intro]), table, paragraph(found.notes)]
 
 
 def _finances_table(
-    report: Report, result: SourceResult, lang: Lang, title: str = "", notes: list[str] | None = None
+    report: Report,
+    result: SourceResult,
+    lang: Lang,
+    title: str = "",
+    notes: list[str] | None = None,
+    newest: bool = True,
 ) -> Rich:
     """The whole message, because a table can only be in a rich one."""
     title = title or TEXTS[lang]["section.finances"]
@@ -491,6 +524,7 @@ def _finances_table(
                 paragraph(report_company_lines(report)),
                 paragraph([heading("📊", title), *notes]),
                 _figures(result, lang),
+                *(_industry(report, lang) if newest else []),
                 *map(paragraph, _by_hand(lang)),
                 paragraph(origin),
                 paragraph([closing_line(report, lang)]),

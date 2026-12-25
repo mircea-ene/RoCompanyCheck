@@ -18,6 +18,7 @@ graph TD;
 	tenders(tenders)
 	eu_funds(eu_funds)
 	sanctions(sanctions)
+	industry(industry)
 	flags(flags)
 	compose(compose)
 	__end__([<p>__end__</p>]):::last
@@ -27,6 +28,7 @@ graph TD;
 	company -.-> courts;
 	company -.-> eu_funds;
 	company -.-> figures\3afinancials;
+	company -.-> industry;
 	company -.-> registry;
 	company -.-> sanctions;
 	company -.-> tenders;
@@ -36,6 +38,7 @@ graph TD;
 	eu_funds --> flags;
 	figures\3a__end__ --> flags;
 	flags --> compose;
+	industry --> flags;
 	registry --> flags;
 	sanctions --> flags;
 	tenders --> flags;

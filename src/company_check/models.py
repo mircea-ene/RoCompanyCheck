@@ -218,6 +218,15 @@ class Industry(_Frozen):
     revenue_per_employee: Measure | None = None
 
 
+class Comparison(_Frozen):
+    """How the lookup of the company's industry ended. For the user only."""
+
+    # not_listed: the imported balance sheets give no code of activity for the company.
+    status: Literal["ok", "not_imported", "not_listed", "failed"]
+    # Only with "ok".
+    industry: Industry | None = None
+
+
 class SourceResult(_Frozen):
     source: str
     status: Literal["ok", "not_found", "failed"]
@@ -336,6 +345,8 @@ class Report(_Frozen):
     pending: list[str] = []
     # None: the report is preliminary, or from before the risk level.
     risk: Risk | None = None
+    # None: the report is from before the comparison with the industry.
+    comparison: Comparison | None = None
 
     def result(self, source: str) -> SourceResult | None:
         """What this source gave. None: the report is from before the source was added."""

@@ -380,6 +380,47 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "risk.not_in_report": "This report is from before the risk level. Check the company again to see it.",
         "section.risk": "Risk",
         "section.finances": "Finances",
+        "industry.title": "Comparison with the industry",
+        "industry.intro": "Compared with {count} companies with the activity {activity}, {year}",
+        "industry.intro.wider": (
+            "Compared with {count} companies in the group {group}, {year}. The company's activity: {activity}"
+        ),
+        "industry.intro.alone": "The company's activity: {activity}, {year}",
+        "industry.header.measure": "Measure",
+        "industry.header.company": "Company",
+        "industry.header.middle": "Middle of the industry",
+        "industry.header.position": "Position",
+        "industry.margin": "Net margin",
+        "industry.debt_ratio": "Debt to assets",
+        "industry.growth": "Revenue growth",
+        "industry.revenue_per_employee": "Revenue per employee",
+        "industry.in_group": "{measure} (in {group})",
+        "industry.margin.above": "better than about 3 in 4",
+        "industry.margin.below": "worse than about 3 in 4",
+        "industry.debt_ratio.above": "worse than about 3 in 4",
+        "industry.debt_ratio.below": "better than about 3 in 4",
+        "industry.growth.above": "higher than about 3 in 4",
+        "industry.growth.below": "lower than about 3 in 4",
+        "industry.revenue_per_employee.above": "higher than about 3 in 4",
+        "industry.revenue_per_employee.below": "lower than about 3 in 4",
+        "industry.middle": "about the middle",
+        "industry.too_few": "too few companies",
+        "industry.over": "over 1,000%",
+        "industry.under": "under −1,000%",
+        "industry.no_debt_ratio": "Debt to assets: the {year} balance sheet shows no assets.",
+        "industry.no_growth": "Revenue growth: no revenue in {previous} to compare with.",
+        "industry.no_revenue_per_employee": "Revenue per employee: the {year} balance sheet shows no employees.",
+        "industry.note": (
+            "Half of the companies compared are below the middle of the industry and half above. For debt to "
+            "assets, lower counts as better."
+        ),
+        "industry.no_revenue": "Nothing to compare with the industry: the {year} balance sheet shows no revenue.",
+        "industry.not_imported": "No comparison with the industry: the data of the industries has not been imported.",
+        "industry.not_listed": (
+            "No comparison with the industry: the imported balance sheets of the newest years give no code of "
+            "activity for this company."
+        ),
+        "industry.failed": "The comparison with the industry could not be made.",
         "section.tax": "Tax status",
         "section.courts": "Court cases",
         "section.suing": "Who is suing the company",
@@ -905,6 +946,50 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "vedea.",
         "section.risk": "Risc",
         "section.finances": "Finanțe",
+        "industry.title": "Comparație cu domeniul",
+        "industry.intro": "Comparație cu firmele cu activitatea {activity}, {year}. Număr de firme: {count}",
+        "industry.intro.wider": (
+            "Comparație cu firmele din grupa {group}, {year}. Număr de firme: {count}. Activitatea companiei: "
+            "{activity}"
+        ),
+        "industry.intro.alone": "Activitatea companiei: {activity}, {year}",
+        "industry.header.measure": "Indicator",
+        "industry.header.company": "Companie",
+        "industry.header.middle": "Mijlocul domeniului",
+        "industry.header.position": "Poziție",
+        "industry.margin": "Marja netă",
+        "industry.debt_ratio": "Grad de îndatorare",
+        "industry.growth": "Creșterea cifrei de afaceri",
+        "industry.revenue_per_employee": "Cifra de afaceri pe salariat",
+        "industry.in_group": "{measure} (în {group})",
+        "industry.margin.above": "mai bună decât la circa 3 din 4",
+        "industry.margin.below": "mai slabă decât la circa 3 din 4",
+        "industry.debt_ratio.above": "mai slab decât la circa 3 din 4",
+        "industry.debt_ratio.below": "mai bun decât la circa 3 din 4",
+        "industry.growth.above": "mai mare decât la circa 3 din 4",
+        "industry.growth.below": "mai mică decât la circa 3 din 4",
+        "industry.revenue_per_employee.above": "mai mare decât la circa 3 din 4",
+        "industry.revenue_per_employee.below": "mai mică decât la circa 3 din 4",
+        "industry.middle": "cam la mijloc",
+        "industry.too_few": "prea puține firme",
+        "industry.over": "peste 1.000%",
+        "industry.under": "sub −1.000%",
+        "industry.no_debt_ratio": "Grad de îndatorare: bilanțul pe {year} nu arată active.",
+        "industry.no_growth": (
+            "Creșterea cifrei de afaceri: nu există cifră de afaceri în {previous} pentru comparație."
+        ),
+        "industry.no_revenue_per_employee": "Cifra de afaceri pe salariat: bilanțul pe {year} nu arată salariați.",
+        "industry.note": (
+            "Jumătate dintre firmele comparate sunt sub mijlocul domeniului și jumătate peste. La gradul de "
+            "îndatorare, o valoare mai mică este considerată mai bună."
+        ),
+        "industry.no_revenue": "Nu există ce compara cu domeniul: bilanțul pe {year} nu arată cifră de afaceri.",
+        "industry.not_imported": "Fără comparație cu domeniul: datele despre domenii nu au fost importate.",
+        "industry.not_listed": (
+            "Fără comparație cu domeniul: bilanțurile importate din ultimii ani nu dau un cod de activitate "
+            "pentru această companie."
+        ),
+        "industry.failed": "Comparația cu domeniul nu a putut fi făcută.",
         "section.tax": "Situație fiscală",
         "section.courts": "Dosare în instanță",
         "section.suing": "Cine a acționat compania în instanță",

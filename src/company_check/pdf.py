@@ -16,6 +16,7 @@ from company_check.details import (
     awards_section,
     balance,
     creditors_section,
+    industry_table,
     overview_section,
     people_section,
     projects_section,
@@ -203,6 +204,20 @@ def _write_balance(document: _Document, result: SourceResult, lang: Lang) -> Non
         write(texts["ratio.header"], sheets.ratios)
 
 
+def _write_industry(document: _Document, report: Report, lang: Lang) -> None:
+    """The comparison with the industry, under the balance sheets."""
+    if (found := industry_table(report, lang)) is None:
+        return
+    document.heading(TEXTS[lang]["industry.title"], size=10, follows=8 if found.rows else 2)
+    if found.rows:
+        document.line_of_text(found.intro)
+        rows = [found.header, *([_cell(text) for text in row] for row in found.rows)]
+        document.grid(rows, (3, 2, 2, 3), ("LEFT", "RIGHT", "RIGHT", "LEFT"), size=9)
+        document.ln(1)
+    for note in found.notes:
+        document.line_of_text(note, size=9)
+
+
 def _write_section(document: _Document, section: Section, table: Sequence[CourtParty] = ()) -> None:
     """A part of the details, under its source. The parties in `table` are its first lines, written as a table."""
     lines = section.lines[len(table) :]
@@ -283,6 +298,7 @@ def _write_source(document: _Document, report: Report, result: SourceResult, lan
         _write_balance(document, result, lang)
         for text in missing_years(result, lang):
             document.line_of_text(text)
+        _write_industry(document, report, lang)
         return
     for page in pages(result):
         _write_page(document, result.source, page, lang)
