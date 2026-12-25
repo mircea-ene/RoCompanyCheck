@@ -82,7 +82,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "summary.partial": "These sources were checked only in part: {sources}.",
         "summary.revenue.rose": "Net revenue rose from {first} to {last}{highest}.",
         "summary.revenue.fell": "Net revenue fell from {first} to {last}{highest}.",
-        "summary.revenue.same": "Net revenue was the same in the first and the last year: {first} and {last}{highest}.",
+        "summary.revenue.same": "Net revenue was the same in both years: {first} and {last}{highest}.",
         "summary.revenue.highest": ", with its highest value in {year}",
         "summary.losses": "{losses} of the {total} yearly balance sheets found show a net loss.",
         "summary.losses.one": "{losses} of the {total} yearly balance sheets found shows a net loss.",
@@ -557,7 +557,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "summary.partial": "Aceste surse au fost verificate doar parțial: {sources}.",
         "summary.revenue.rose": "Cifra de afaceri netă a crescut de la {first} la {last}{highest}.",
         "summary.revenue.fell": "Cifra de afaceri netă a scăzut de la {first} la {last}{highest}.",
-        "summary.revenue.same": "Cifra de afaceri netă a fost aceeași în primul și în ultimul an: {first} și "
+        "summary.revenue.same": "Cifra de afaceri netă a fost aceeași în ambii ani: {first} și "
         "{last}{highest}.",
         "summary.revenue.highest": ", cu valoarea cea mai mare în {year}",
         "summary.losses": "{losses} din cele {total} bilanțuri anuale găsite arată pierdere netă.",

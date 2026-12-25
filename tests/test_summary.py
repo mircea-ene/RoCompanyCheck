@@ -775,14 +775,14 @@ def test_the_whole_history_is_told(lang, said):
             "en",
             100,
             100,
-            "Net revenue was the same in the first and the last year: 100 lei (2020) and 100 lei (2025), with its "
-            "highest value in 2025.",
+            "Net revenue was the same in both years: 100 lei (2020) and 100 lei (2025), with its highest value in "
+            "2025.",
         ),
         (
             "ro",
             100,
             100,
-            "Cifra de afaceri netă a fost aceeași în primul și în ultimul an: 100 lei (2020) și 100 lei (2025), cu "
+            "Cifra de afaceri netă a fost aceeași în ambii ani: 100 lei (2020) și 100 lei (2025), cu "
             "valoarea cea mai mare în 2025.",
         ),
     ],
@@ -797,16 +797,55 @@ def test_the_newest_of_the_highest_years_is_named():
     assert told(history(revenue))[0].endswith("with its highest value in 2023.")
 
 
-def test_revenue_is_told_between_the_years_that_have_some():
-    revenue = {2019: 0, 2020: 10, 2021: 20, 2022: 0, 2023: 40, 2024: 30, 2025: 0}
+def test_revenue_runs_to_the_newest_figure_also_when_it_is_zero():
+    revenue = dict.fromkeys(range(2008, 2026), 0) | {2008: 5_373, 2009: 1_452}
     assert told(history(revenue))[0] == (
-        "Net revenue rose from 10 lei (2020) to 30 lei (2024), with its highest value in 2023."
+        "Net revenue fell from 5,373 lei (2008) to 0 lei (2025), with its highest value in 2008."
     )
 
 
-@pytest.mark.parametrize("revenue", [dict.fromkeys(range(2020, 2026), 0), {2022: 0, 2023: 0, 2024: 7, 2025: 0}])
-def test_revenue_without_two_years_that_have_some_is_left_out(revenue):
-    assert told(history(revenue)) == [f"None of the {len(revenue)} yearly balance sheets found shows a net loss."]
+def test_a_year_without_a_revenue_figure_is_not_an_end():
+    revenue = {2019: None, 2020: 10, 2021: 20, 2022: 40, 2023: 30, 2024: None}
+    assert told(history(revenue))[0] == (
+        "Net revenue rose from 10 lei (2020) to 30 lei (2023), with its highest value in 2022."
+    )
+
+
+@pytest.mark.parametrize(
+    ("lang", "said"),
+    [
+        (
+            "en",
+            "Net revenue was the same in both years: 0 lei (2022) and 0 lei (2025), with its highest value in 2023.",
+        ),
+        (
+            "ro",
+            "Cifra de afaceri netă a fost aceeași în ambii ani: 0 lei (2022) și 0 lei (2025), cu valoarea cea mai "
+            "mare în 2023.",
+        ),
+    ],
+)
+def test_revenue_of_zero_at_both_ends_is_told_with_its_highest_value(lang, said):
+    assert told(history({2022: 0, 2023: 7, 2024: 0, 2025: 0}), lang)[0] == said
+
+
+@pytest.mark.parametrize(
+    ("revenue", "options"),
+    [
+        (dict.fromkeys(range(2020, 2026), 0), {}),
+        # The highest value cannot be named.
+        ({2022: 0, 2023: 7, 2024: 0, 2025: 0}, {"partial": True}),
+    ],
+)
+def test_revenue_that_says_nothing_is_left_out(revenue, options):
+    assert not any("revenue" in text for text in told(history(revenue, **options)))
+
+
+def test_losses_are_counted_over_the_years_that_have_the_figure():
+    result = history(dict.fromkeys(range(2019, 2026), 100), losses=(2020,))
+    older = [f for f in result.older.facts if f.id != "anaf_financials.net_loss.2019"]
+    result = result.model_copy(update={"older": result.older.model_copy(update={"facts": older})})
+    assert told(result)[-1] == "1 of the 6 yearly balance sheets found shows a net loss."
 
 
 @pytest.mark.parametrize(

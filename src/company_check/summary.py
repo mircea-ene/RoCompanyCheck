@@ -418,7 +418,8 @@ def _unchecked_sentence(years: Sequence[int], lang: Lang) -> Sentence:
 def _history(results: Sequence[SourceResult], lang: Lang) -> list[Sentence]:
     """What the balance sheets of all the years show. A report from before the older years has no such sentence.
 
-    Nothing is said that a balance sheet of an unchecked year, or one that the files lack, could prove wrong.
+    The count of losses and the highest value are left out where a year that could not be checked could change them. The
+    revenue sentence names the years it compares, which need not be the company's first and last.
     """
     result = next((result for result in results if result.source == "anaf_financials"), None)
     if result is None or (older := result.older) is None:
@@ -426,16 +427,18 @@ def _history(results: Sequence[SourceResult], lang: Lang) -> list[Sentence]:
     facts = [fact for fact in [*older.facts, *result.facts] if fact.value is not None and fact.as_of]
     years = sorted({fact.as_of.year for fact in facts})
     revenue = {fact.as_of.year: fact for fact in facts if fact.key == "net_revenue"}
-    losses = sorted((f for f in facts if f.key == "net_loss" and f.value > 0), key=lambda fact: fact.as_of)
+    # The balance sheets that say whether there was a loss, and those with one.
+    results_known = sorted((fact for fact in facts if fact.key == "net_loss"), key=lambda fact: fact.as_of)
+    losses = [fact for fact in results_known if fact.value > 0]
     # Which of the newest years failed is not known.
     live_checked = result.status != "failed" and not result.partial
     sentences = []
     if len(years) >= _HISTORY_YEARS:
-        positive = sorted(year for year, fact in revenue.items() if fact.value > 0)
-        if len(positive) > 1:
-            first, last = revenue[positive[0]], revenue[positive[-1]]
+        ends = sorted(revenue)
+        if len(ends) > 1 and any(fact.value for fact in revenue.values()):
+            first, last = revenue[ends[0]], revenue[ends[-1]]
             stated, highest = [first, last], ""
-            span = range(positive[0], positive[-1] + 1)
+            span = range(ends[0], ends[-1] + 1)
             if live_checked and all(year in revenue for year in span):
                 # Of equal values, the newest.
                 top = max((revenue[year] for year in span), key=lambda fact: (fact.value, fact.as_of))
@@ -443,12 +446,19 @@ def _history(results: Sequence[SourceResult], lang: Lang) -> list[Sentence]:
                 stated += [top] if top not in stated else []
             change = "rose" if last.value > first.value else "fell" if last.value < first.value else "same"
             values = {"first": _shown(first, lang), "last": _shown(last, lang), "highest": highest}
-            sentences.append(_sentence(lang, f"summary.revenue.{change}", stated, **values))
-        if live_checked and not any(years[0] <= year <= years[-1] for year in older.missing):
+            # "0 lei in both years" alone would hide the revenue in between.
+            if highest or first.value or last.value:
+                sentences.append(_sentence(lang, f"summary.revenue.{change}", stated, **values))
+        counted = len(results_known)
+        if (
+            counted >= _HISTORY_YEARS
+            and live_checked
+            and not any(years[0] <= year <= years[-1] for year in older.missing)
+        ):
             key = "summary.losses" if len(losses) > 1 else f"summary.losses.{'one' if losses else 'none'}"
             # The number with what joins it to its noun: "18", or "20 de" in Romanian.
-            total = _counted("", len(years), lang)
-            values = {"losses": len(losses), "total": f"{len(years)} {total}".strip()}
+            total = _counted("", counted, lang)
+            values = {"losses": len(losses), "total": f"{counted} {total}".strip()}
             sentences.append(_sentence(lang, key, losses, **values))
     if older.missing:
         sentences.append(_unchecked_sentence(older.missing, lang))
