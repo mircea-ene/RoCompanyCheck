@@ -1,6 +1,6 @@
 import pytest
 
-from company_check.names import search_name
+from company_check.names import search_name, without_status
 
 
 @pytest.mark.parametrize(
@@ -28,3 +28,20 @@ def test_initials_are_one_word(written):
 )
 def test_what_is_left_of_a_name(written, expected):
     assert search_name(written) == expected
+
+
+@pytest.mark.parametrize(
+    ("written", "name"),
+    [
+        ("EXEMPLU SRL - ÎN INSOLVENȚĂ", "EXEMPLU SRL"),
+        ("EXEMPLU SRL ÎN LICHIDARE", "EXEMPLU SRL"),
+        ("EXEMPLU SA - societate în faliment", "EXEMPLU SA"),
+        ('SC "EXEMPLU" SRL (în reorganizare judiciară)', "SC EXEMPLU SRL"),
+        ("Exemplu Țesături SRL", "Exemplu Țesături SRL"),
+        # Words of the name itself, before its legal form.
+        ("CONSULTANȚĂ ÎN INSOLVENȚĂ SRL", "CONSULTANȚĂ ÎN INSOLVENȚĂ SRL"),
+        ("ÎN LICHIDARE", "ÎN LICHIDARE"),
+    ],
+)
+def test_the_state_of_a_company_is_not_part_of_its_name(written, name):
+    assert without_status(written) == name

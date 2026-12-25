@@ -17,7 +17,7 @@ import asyncpg
 import httpx
 
 from company_check.models import Fact, SourceResult
-from company_check.names import search_name
+from company_check.names import search_name, without_status
 from company_check.sources.common import ImportFailedError, ImportRunningError, download, log_failure
 
 _SOURCE = "sanctions"
@@ -40,10 +40,11 @@ _ENTERPRISE = "E"
 MAX_FILE_BYTES = 150 * 10**6
 # It took a minute. A server that sends a little now and then never reaches the timeout for one that sends nothing.
 MAX_DOWNLOAD_SECONDS = 10 * 60
-# A first import fails with fewer names than this: the whole list had 15,985.
+# A first import fails with fewer names than this, also with --force: the whole list had 15,985.
 MIN_NAMES = 13_000
-# A later one fails if it has fewer names than this share of the previous import.
-MIN_FRACTION_OF_PREVIOUS = 0.8
+# A later one fails if it has fewer names, or organisations, than this share of the previous import. Real removals are
+# few, and nobody would see that names are missing.
+MIN_FRACTION_OF_PREVIOUS = 0.97
 # One letter is too little to compare.
 _MIN_LETTERS = 2
 
@@ -114,6 +115,10 @@ def _read(content: bytes) -> tuple[date, set[tuple[str, str]]]:
     return _file_date(dates), names
 
 
+def _organisations(names: set[tuple[str, str]]) -> int:
+    return len({reference for _, reference in names})
+
+
 async def _load(client: httpx.AsyncClient) -> bytes:
     logger.info("loading the EU sanctions list")
     async with (
@@ -154,8 +159,15 @@ async def import_latest(
                 )
         if before is None and len(names) < MIN_NAMES:
             raise CutOffError(f"the EU sanctions list is too small: {len(names)} names, expected {MIN_NAMES}")
-        if len(names) < len(stored) * MIN_FRACTION_OF_PREVIOUS:
-            raise CutOffError(f"the EU sanctions list is too small: {len(names)} names, previously {len(stored)}")
+        new, old = (len(names), _organisations(names)), (len(stored), _organisations(stored))
+        shrunk = any(
+            now_there < previous * MIN_FRACTION_OF_PREVIOUS for now_there, previous in zip(new, old, strict=True)
+        )
+        if shrunk and not force:
+            raise CutOffError(
+                f"the EU sanctions list is too small: {new[0]} names of {new[1]} organisations, previously {old[0]} of "
+                f"{old[1]}. If the EU has removed so many, use --force to import it"
+            )
 
         # DELETE, not TRUNCATE: readers keep seeing the old rows until the commit.
         await connection.execute("DELETE FROM sanctioned_name")
@@ -182,10 +194,13 @@ async def fetch_match(pool: asyncpg.Pool, name: str, now: datetime | None = None
 
     A list that was not compared with the official one for a while makes the result partial.
     """
-    search = search_name(name)
+    # ANAF can give the state of the company with its name, such as "- in insolventa". Such words can also be part of
+    # the name, so both are looked up.
+    shortest = search_name(without_status(name))
+    searches = [shortest, search_name(name)]
     try:
         # Such names are not stored, so "none" would not be an answer.
-        if len(search) < _MIN_LETTERS:
+        if len(shortest) < _MIN_LETTERS:
             raise LookupError("the name is too short to compare")
         async with (
             pool.acquire(timeout=10) as connection,
@@ -194,8 +209,8 @@ async def fetch_match(pool: asyncpg.Pool, name: str, now: datetime | None = None
         ):
             imported = await connection.fetchrow("SELECT file_date, checked_at FROM sanctions_import", timeout=10)
             references = await connection.fetch(
-                "SELECT DISTINCT reference FROM sanctioned_name WHERE search = $1 ORDER BY reference",
-                search,
+                "SELECT DISTINCT reference FROM sanctioned_name WHERE search = ANY($1) ORDER BY reference",
+                searches,
                 timeout=10,
             )
         if imported is None:

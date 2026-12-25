@@ -190,23 +190,43 @@ async def test_each_sign_of_a_cut_is_seen(pool, change, said):
     assert "SECRET" not in str(error.value) and await stored(pool) == []
 
 
-async def test_a_first_list_with_too_few_names_is_refused(pool, monkeypatch):
+@pytest.mark.parametrize("force", [False, True])
+async def test_a_first_list_with_too_few_names_is_refused(pool, monkeypatch, force):
     """One that is cut off between two rows has no other sign."""
     monkeypatch.setattr(sanctions, "MIN_NAMES", 11)
 
-    await assert_import_fails_and_keeps_the_data(pool, Server(*WHOLE), CutOffError, "10 names, expected 11")
+    await assert_import_fails_and_keeps_the_data(
+        pool, Server(*WHOLE), CutOffError, "10 names, expected 11", force=force
+    )
 
 
-@pytest.mark.parametrize("force", [False, True])
-async def test_a_later_list_that_is_much_smaller_is_refused(pool, force):
-    await run(pool, Server(*WHOLE))
-    smaller = [["19/12/2026", *line[1:]] for line in WHOLE]
+LATER = [row(f"EXEMPLU {number}", number, day="19/12/2026") for number in range(1, 101)]
 
-    server = Server(*smaller[:7])
-    await assert_import_fails_and_keeps_the_data(pool, server, CutOffError, "7 names, previously 10", force=force)
 
-    assert await run(pool, Server(*smaller[:8]), force=force) == date(2026, 12, 19)
-    assert len(await stored(pool)) == 8
+async def test_a_later_list_that_is_a_little_smaller_is_refused_unless_forced(pool):
+    """Real removals are few. Each name that is lost would read as not on the list."""
+    await run(pool, Server(*(row(f"EXEMPLU {number}", number) for number in range(1, 101))))
+
+    server = Server(*LATER[:96])
+    said = "96 names of 96 organisations, previously 100 of 100.*use --force"
+    await assert_import_fails_and_keeps_the_data(pool, server, CutOffError, said)
+    assert await run(pool, Server(*LATER[:97])) == date(2026, 12, 19)
+    assert len(await stored(pool)) == 97
+
+    # The owner has seen that so many were removed.
+    assert await run(pool, Server(*LATER[:50]), force=True) == date(2026, 12, 19)
+    assert len(await stored(pool)) == 50
+    broken = Server()
+    broken.content = listing(*LATER[:50])[:-2]
+    await assert_import_fails_and_keeps_the_data(pool, broken, CutOffError, force=True)
+
+
+async def test_a_later_list_with_fewer_organisations_is_refused_whatever_the_number_of_names(pool):
+    many = [row(f"ALT NUME {number}", 1, day="19/12/2026") for number in range(100)]
+    await run(pool, Server(*(row(f"EXEMPLU {number}", number) for number in range(1, 101))))
+
+    server = Server(*many, *LATER[:96])
+    await assert_import_fails_and_keeps_the_data(pool, server, CutOffError, "196 names of 96 organisations")
 
 
 async def test_fewer_bytes_than_the_server_stated_are_a_failed_download(pool):
@@ -417,6 +437,38 @@ async def test_a_part_of_a_name_is_no_match(pool, name):
     result = await match(pool, f"{name} COMPLET" if name == "%" else name)
 
     assert (result.status, values(result)) == ("ok", {"sanctions.matches": 0})
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "EXEMPLU LISTAT SRL - ÎN INSOLVENȚĂ",
+        "EXEMPLU LISTAT SRL ÎN LICHIDARE",
+        "EXEMPLU LISTAT SA - societate în faliment",
+    ],
+)
+async def test_the_state_of_the_company_does_not_hide_a_match(pool, name):
+    await run(pool, Server(row()))
+
+    assert values(await match(pool, name)) == {"sanctions.matches": 1, "sanctions.reference.1": "EU.1.10"}
+
+
+async def test_words_such_as_a_state_that_are_part_of_a_name_are_compared(pool):
+    await run(pool, Server(row("CONSULTANȚĂ ÎN INSOLVENȚĂ"), row("CONSULTANȚĂ", 2)))
+
+    assert values(await match(pool, "CONSULTANȚĂ ÎN INSOLVENȚĂ SRL")) == {
+        "sanctions.matches": 1,
+        "sanctions.reference.1": "EU.1.10",
+    }
+    # Without a legal form nothing tells whether they are, so either name is a match.
+    assert values(await match(pool, "CONSULTANȚĂ ÎN INSOLVENȚĂ"))["sanctions.matches"] == 2
+
+
+@pytest.mark.parametrize("name", ["X SRL ÎN FALIMENT", "SRL - ÎN INSOLVENȚĂ"])
+async def test_the_state_does_not_make_a_short_name_long_enough(pool, name):
+    await run(pool, Server())
+
+    assert (await match(pool, name)).status == "failed"
 
 
 async def test_several_organisations_with_the_name_are_counted_and_the_first_are_given(pool):

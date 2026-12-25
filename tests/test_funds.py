@@ -989,6 +989,38 @@ async def test_a_company_whose_name_has_such_words_is_stored(registered, portal,
     assert (await funds.fetch_projects(registered, OWN, name)).projects.total == 1
 
 
+@pytest.mark.parametrize(
+    ("company", "name"),
+    [
+        (NAME, "EXEMPLU PROIECTE SRL - ÎN INSOLVENȚĂ"),
+        (NAME, "EXEMPLU PROIECTE SRL ÎN LICHIDARE"),
+        ("EXEMPLU PROIECTE SA", "EXEMPLU PROIECTE SA - societate în faliment"),
+    ],
+)
+async def test_the_state_that_anaf_gives_with_the_name_does_not_hide_the_projects(registered, portal, company, name):
+    await register(registered, (OWN, company), (OTHER, "EXEMPLU PROIECTE SNC"))
+    portal.only(row(company, code=1), row("EXEMPLU PROIECTE SNC", code=2))
+    await run(registered, portal)
+
+    result = await funds.fetch_projects(registered, OWN, name)
+
+    # The form, which tells the two companies apart, is found too.
+    assert (result.status, result.projects.total, result.projects.unclear) == ("ok", 1, 1)
+    assert not result.projects.unlisted
+
+
+@pytest.mark.parametrize("name", ["CONSULTANȚĂ ÎN INSOLVENȚĂ", "CONSULTANȚĂ ÎN INSOLVENȚĂ SRL"])
+async def test_words_such_as_a_state_that_are_part_of_a_name_are_not_left_out(registered, portal, name):
+    """Without them the name is that of another company, whose projects must not be shown."""
+    await register(registered, (OWN, name), (OTHER, "CONSULTANȚĂ SRL"))
+    portal.only(row(name, code=1), row("CONSULTANȚĂ SRL", code=2), row("CONSULTANȚĂ SRL", code=3))
+    await run(registered, portal)
+
+    result = await funds.fetch_projects(registered, OWN, name)
+
+    assert (result.status, result.partial, result.projects.total) == ("ok", False, 1)
+
+
 async def test_a_shared_name_without_projects_has_none(registered, portal):
     await register(registered, (OWN, NAME), (OTHER, "FARA SRL"), (99, "FARA SA"))
     await run(registered, portal)

@@ -18,7 +18,7 @@ import httpx
 from defusedxml import ElementTree
 
 from company_check.models import CaseKey, CategoryCount, CourtOverview, CourtParty, Fact, SourceResult
-from company_check.names import NAME_FORM, fold_upper, normalize_name
+from company_check.names import NAME_FORM, fold_upper, normalize_name, without_status
 from company_check.sources.common import log_failure, request
 
 # Plain HTTP, because the service does not work over HTTPS (it answers 525).
@@ -57,14 +57,6 @@ _NAME_LENGTH = 120
 _PARTY_SUFFIX = re.compile(
     r"((SOCIETATE )?IN (JUDICIAL )?(INSOLVENTA|FALIMENT|REORGANIZARE|LICHIDARE|PROCEDURA)|PRIN)\b"
 )
-# The company's own status at the end of its name as written, once diacritics are gone.
-_OWN_STATUS = re.compile(
-    r"[\s,(\-\u2013\u2014]+(SOCIETATE\s+)?IN\s+(JUDICIAL\s+)?(INSOLVENTA|INSOLVENCY|FALIMENT|REORGANIZARE|LICHIDARE|PROCEDURA)"
-    r"(\s+(DE|INSOLVENTA|REORGANIZARE|FALIMENT|JUDICIARA|SIMPLIFICATA|GENERALA))*[\s).]*$",
-    re.IGNORECASE,
-)
-# What stands around names, or parts of them.
-_QUOTES = re.compile("''|[\"\u201c\u201d\u201e\u00ab\u00bb]")
 # Matched against names as written, to build the search term.
 _WRITTEN_PREFIX = re.compile(r"^\W*S\.?\s*C\b\.?", re.IGNORECASE)
 _WRITTEN_FORM = re.compile(
@@ -219,18 +211,9 @@ def _today() -> date:
     return datetime.now(ZoneInfo("Europe/Bucharest")).date()
 
 
-def _without_status(company_name: str) -> str:
-    """The name as written, without quotes and without a status such as "- in insolventa" at its end."""
-    name = " ".join(_QUOTES.sub(" ", unicodedata.normalize("NFC", company_name)).split())
-    # One character for one, so that a position in the folded name is the same position in the name.
-    plain = "".join(fold_upper(char)[:1] or char for char in name)
-    status = _OWN_STATUS.search(plain)
-    return name[: status.start()] if status else name
-
-
 def name_searched(company_name: str) -> str:
     """What decides which cases are matched: two names with the same result find the same cases."""
-    return normalize_name(_without_status(company_name))
+    return normalize_name(without_status(company_name))
 
 
 def _search_term(company_name: str) -> str:
@@ -310,7 +293,7 @@ def _party_name(written: str) -> str:
     """A party's name as the court writes it, without its status, address, who acts for it, and invisible characters."""
     # Those of the category "Cf" show nothing, but can turn the text around them. The others separate.
     text = "".join(char for char in _without_details(written) if unicodedata.category(char) != "Cf")
-    return _without_status("".join(" " if unicodedata.category(char)[0] == "C" else char for char in text))
+    return without_status("".join(" " if unicodedata.category(char)[0] == "C" else char for char in text))
 
 
 def _may_be_company(party: str, company: str) -> bool:
@@ -765,7 +748,7 @@ async def fetch_cases(client: httpx.AsyncClient, company_name: str) -> SourceRes
     today = _today()
     failed = SourceResult(source=_SOURCE, status="failed", facts=[])
     try:
-        name = _without_status(company_name)
+        name = without_status(company_name)
         term = _search_term(name)
         if not term:
             raise ValueError("there is no name to search for")

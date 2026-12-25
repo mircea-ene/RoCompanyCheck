@@ -22,7 +22,7 @@ import httpx
 from python_calamine import CalamineWorkbook
 
 from company_check.models import Project, Projects, SourceResult
-from company_check.names import legal_form, normalize_name, search_name
+from company_check.names import legal_form, normalize_name, search_name, without_status
 from company_check.sources.common import (
     DATA_GOV_RO,
     DATASET_URL,
@@ -517,11 +517,19 @@ async def fetch_projects(pool: asyncpg.Pool, cui: int, name: str) -> SourceResul
     """Return how many projects the lists have under exactly this name and legal form, and the newest.
 
     Those that can be another company's are only counted: the name is also that of another, or the form differs."""
-    search = f" {search_name(name)} "
     try:
         async with pool.acquire(timeout=10) as connection:
-            # Not in the transaction below: in it, names that a finishing import has just put there would be invisible.
-            names = [(row["cui"], row["name"]) for row in await connection.fetch(_OWNERS_QUERY, search, timeout=10)]
+            # ANAF can give the state of the company with its name, such as "- in insolventa". If the registry has the
+            # company under the whole name, the words are part of it: without them it can be another company's.
+            for written in dict.fromkeys((name, without_status(name))):
+                search = f" {search_name(written)} "
+                # Not in the transaction below: in it, names that a finishing import has just put there would be
+                # invisible.
+                rows = await connection.fetch(_OWNERS_QUERY, search, timeout=10)
+                names = [(row["cui"], row["name"]) for row in rows]
+                if any(owner == cui for owner, _ in names):
+                    break
+            name = written
             forms = _own_forms(cui, name, names)
             # These queries see the same data, also if an import finishes meanwhile.
             async with connection.transaction(isolation="repeatable_read", readonly=True):

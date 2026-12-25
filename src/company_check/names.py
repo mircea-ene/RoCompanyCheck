@@ -5,6 +5,14 @@ import unicodedata
 
 NAME_FORM = re.compile(r" (SRL D|SRL|SA|SNC|SCS|SCA|RA)$")
 _INITIALS = re.compile(r"\b[^\W\d_](?: [^\W\d_]\b)+")
+# The company's own status at the end of its name as written, once diacritics are gone.
+_OWN_STATUS = re.compile(
+    r"[\s,(\-\u2013\u2014]+(SOCIETATE\s+)?IN\s+(JUDICIAL\s+)?(INSOLVENTA|INSOLVENCY|FALIMENT|REORGANIZARE|LICHIDARE|PROCEDURA)"
+    r"(\s+(DE|INSOLVENTA|REORGANIZARE|FALIMENT|JUDICIARA|SIMPLIFICATA|GENERALA))*[\s).]*$",
+    re.IGNORECASE,
+)
+# What stands around names, or parts of them.
+_QUOTES = re.compile("''|[\"\u201c\u201d\u201e\u00ab\u00bb]")
 
 
 def fold_upper(text: str) -> str:
@@ -32,3 +40,12 @@ def search_name(name: str) -> str:
     """The name for searching: only words of letters and digits, without the legal form, and "A.B.C." as "ABC"."""
     text = NAME_FORM.sub("", f" {normalize_name(name)}").strip()
     return _INITIALS.sub(lambda initials: initials[0].replace(" ", ""), text)
+
+
+def without_status(company_name: str) -> str:
+    """The name as written, without quotes and without a status such as "- in insolventa" at its end."""
+    name = " ".join(_QUOTES.sub(" ", unicodedata.normalize("NFC", company_name)).split())
+    # One character for one, so that a position in the folded name is the same position in the name.
+    plain = "".join(fold_upper(char)[:1] or char for char in name)
+    status = _OWN_STATUS.search(plain)
+    return name[: status.start()] if status else name
