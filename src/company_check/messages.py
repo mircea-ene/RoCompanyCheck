@@ -15,6 +15,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, InputRichMessage, LinkPreviewOptions, Message
 
+from company_check.compare import Column, Table
 from company_check.court_names import court_name
 from company_check.cui import InvalidCui, parse_cui
 from company_check.find import Found
@@ -33,6 +34,8 @@ _TEXT_LIMIT = 1800
 _NAME_LIMIT = 200
 # The most of a name on a button.
 NAME_ON_BUTTON = 40
+# The most of a name at the head of a column, so that three columns fit on a phone.
+_NAME_IN_TABLE = 12
 # The parts of a report that a button opens, in the order of the buttons. "brief" is the report itself.
 SECTIONS = ("risk", "finances", "tax", "courts", "suing", "contracts", "people", "sources")
 _WORD_JOINER = "\u2060"
@@ -45,7 +48,7 @@ _TRIGGER = re.compile(r"([@#$/\\.:])(?=\S)")
 # Finances also has its older periods of three years: "finances2" is the one before the newest.
 _SECTION = rf"(brief|finances[2-9]|{'|'.join(SECTIONS)})"
 _CALLBACK = re.compile(
-    r"(?:(check|pick|list|details|pdf|src|remove|lang|report)|(watch|unwatch)|(open)):([0-9]{1,10}):(ro|en)"
+    r"(?:(check|pick|list|details|pdf|src|remove|lang|report|compare)|(watch|unwatch)|(open)):([0-9]{1,10}):(ro|en)"
     rf"(?(2):([0-9]{{1,17}})(?::{_SECTION})?)(?(3):{_SECTION})"
 )
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -230,6 +233,39 @@ class Rich(str):
         return InputRichMessage(html=self, skip_entity_detection=True)
 
 
+def _column_head(column: Column) -> str:
+    name = "" if column.name is None else f"{html.escape(inert(_short(column.name)), quote=False)}<br>"
+    return f'<th align="right">{name}{column.cui}</th>'
+
+
+def comparison(table: Table, lang: Lang) -> Rich:
+    """The companies side by side, with their full names above the table. The cells are cleaned by who made them."""
+    texts = TEXTS[lang]
+
+    def escaped(lines: Sequence[str]) -> str:
+        return "<br>".join(html.escape(line, quote=False) for line in lines)
+
+    names = []
+    for column in table.columns:
+        name = "" if column.name is None else f"<b>{safe(column.name, _NAME_LIMIT)}</b><br>"
+        info = f"<br>{escaped(column.info)}" if column.info else ""
+        names.append(f"<p>{name}CUI {code(column.cui)}{info}</p>")
+    head = "".join(map(_column_head, table.columns))
+    rows = [f'<tr><th align="left">{texts["finances.unit"]}</th>{head}</tr>']
+    for row in table.rows:
+        cells = "".join(f'<td align="right">{escaped(cell)}</td>' for cell in row.cells)
+        rows.append(f"<tr><td>{html.escape(row.label, quote=False)}</td>{cells}</tr>")
+    notes = [f"<p>{escaped(table.notes)}</p>"] if table.notes else []
+    parts = [
+        f"<p>{heading('⚖️', texts['compare.title'])}</p>",
+        *names,
+        f"<table bordered striped compact>\n{chr(10).join(rows)}\n</table>",
+        *notes,
+        f"<p><i>{texts['report.disclaimer']}</i></p>",
+    ]
+    return Rich("\n".join(parts))
+
+
 def split(lines: Sequence[str]) -> list[str]:
     """The lines as messages that Telegram accepts, cut only between lines. A rich message stays as it is."""
     if len(lines) == 1 and isinstance(lines[0], Rich):
@@ -334,6 +370,7 @@ def report_keyboard(
         rows.insert(0, [button(text, "open", cui, lang, section=section) for text, section in around])
     if chosen:
         rows.append([button(texts["button.list"], "list", cui, lang)])
+    rows.append([button(texts["button.compare"], "compare", cui, lang)])
     pdf = button(texts["button.pdf"], "pdf", cui, lang)
     return InlineKeyboardMarkup(inline_keyboard=[*rows, [pdf, _watch_button(cui, lang, watched, stamp, opened)]])
 
@@ -360,6 +397,21 @@ def found_keyboard(found: Found, lang: Lang) -> InlineKeyboardMarkup | None:
         if match.struck_off:
             parts.insert(0, TEXTS[lang]["find.struck_off"])
         rows.append([button(" · ".join(parts), "pick", match.cui, lang)])
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+def _short(name: str) -> str:
+    name = printable(name)
+    return name if len(name) <= _NAME_IN_TABLE else f"{name[: _NAME_IN_TABLE - 1].rstrip()}…"
+
+
+def comparison_keyboard(table: Table, lang: Lang) -> InlineKeyboardMarkup | None:
+    """A button for each report in the table, which opens the stored one and checks nothing."""
+    rows = [
+        [button(f"📋 {printable(column.name)[:NAME_ON_BUTTON]} · {column.cui}", "report", column.cui, lang)]
+        for column in table.columns
+        if column.name is not None
+    ]
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 

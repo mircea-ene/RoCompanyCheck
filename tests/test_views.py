@@ -713,8 +713,9 @@ def test_romanian_words_agree_with_their_source():
 def offered(section="brief", **values) -> list[str]:
     rows = views.keyboard(make(**values), "en", watched=False, opened=section).inline_keyboard
     # Never a row that is longer, and never one in the middle that is shorter.
-    assert all(len(row) == 2 for row in rows[:-2]) and len(rows[-2]) in (1, 2)
-    return [messages.parse_callback(b.callback_data).section for row in rows[:-1] for b in row]
+    assert all(len(row) == 2 for row in rows[:-3]) and len(rows[-3]) in (1, 2)
+    assert [messages.parse_callback(b.callback_data).action for b in rows[-2]] == ["compare"]
+    return [messages.parse_callback(b.callback_data).section for row in rows[:-2] for b in row]
 
 
 NONE = represented(people=[])

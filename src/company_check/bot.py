@@ -9,6 +9,7 @@ import contextlib
 import logging
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
 from itertools import count
 from typing import Any, NamedTuple
 
@@ -37,13 +38,13 @@ from aiogram.types import (
     User,
 )
 
-from company_check import db, messages, views
+from company_check import compare, db, messages, views
 from company_check.cui import InvalidCui, is_meant_as_cui, parse_cui
 from company_check.find import InvalidName, find_companies
 from company_check.graph import Deps, Progress, open_deps
 from company_check.logs import kind_of
 from company_check.messages import Button
-from company_check.models import WATCHED_SOURCES, Report
+from company_check.models import WATCHED_SOURCES, Refusal, Report
 from company_check.pdf import render_pdf
 from company_check.presentation import BUCHAREST, source_line
 from company_check.report import build_report, load_latest
@@ -51,9 +52,11 @@ from company_check.texts import TEXTS, Lang, printable
 from company_check.updates import update_forever
 from company_check.watch import first_baseline, watch_forever
 
+# How long the other company is waited for after the compare button.
+_COMPARE_WAIT = timedelta(minutes=10)
 # A public company, offered on /start for a quick look.
 _SAMPLE_CUI = 14399840
-_COMMANDS = ("start", "check", "watches")
+_COMMANDS = ("start", "check", "compare", "watches")
 _WATCHES_PER_MESSAGE = 50
 # How many messages with a report the bot remembers what is open in. Of an older one the button that is tapped says it.
 _REMEMBERED_MESSAGES = 500
@@ -237,11 +240,16 @@ class _Progress:
 
     async def __call__(self, event: Progress) -> None:
         self.lines.append(f"• {source_line(event.source, event.status, self.lang, event.older)}")
+        if not self.preliminary:
+            await self.show("\n".join(self.lines))
+
+    async def show(self, text: str) -> None:
+        """Change the message, unless Telegram has asked to wait."""
         now = asyncio.get_running_loop().time()
-        if self.preliminary or now < self.paused_until:
+        if now < self.paused_until:
             return
         try:
-            await _edit(self.bot, self.message, "\n".join(self.lines))
+            await _edit(self.bot, self.message, text)
         except TelegramRetryAfter as error:
             # Progress is not worth waiting for: the check goes on.
             self.paused_until = now + error.retry_after
@@ -335,6 +343,26 @@ class _Choices(NamedTuple):
 _LIST = "list"
 
 
+class _Wait:
+    """That a user pressed the compare button. Kept in memory only."""
+
+    def __init__(self, cui: int, lang: Lang, since: datetime) -> None:
+        self.cui, self.lang, self.since = cui, lang, since
+        # A text has come, so the next one is an ordinary message.
+        self.answered = False
+        # The message with the list of companies of the name that was the answer.
+        self.listed: int | None = None
+
+
+def _comparing(cuis: list[int], number: int, lang: Lang) -> str:
+    cui = f"<code>{cuis[number]}</code>"
+    return TEXTS[lang]["bot.comparing"].format(number=number + 1, count=len(cuis), cui=cui)
+
+
+async def _no_progress(event: Progress) -> None:
+    """A comparison says only which company is being checked."""
+
+
 class _Opened:
     """What is open in a message with a report. Changed only by who holds the lock, together with the message."""
 
@@ -354,23 +382,76 @@ class _Handlers:
         self.opened: OrderedDict[tuple[int, int], _Opened] = OrderedDict()
         # The users with a check running.
         self.running: set[int] = set()
+        # The users whose other company is waited for.
+        self.waiting: dict[int, _Wait] = {}
 
     async def start(self, message: Message, bot: Bot, lang: Lang) -> None:
+        self.waiting.pop(message.chat.id, None)
         text, keyboard = _start_message(lang)
         await messages.send(bot, message.chat.id, [text], keyboard)
 
     async def check_command(self, message: Message, command: CommandObject, bot: Bot, lang: Lang) -> None:
+        self.waiting.pop(message.chat.id, None)
         if not command.args:
             await messages.send(bot, message.chat.id, [messages.notice(TEXTS[lang]["bot.check_usage"], "ℹ️")])
             return
         await self.check_or_find(bot, message.chat.id, command.args, lang)
 
+    async def compare_command(self, message: Message, command: CommandObject, bot: Bot, lang: Lang) -> None:
+        self.waiting.pop(message.chat.id, None)
+        cuis = compare.cuis_in(command.args or "")
+        if cuis is None or len(cuis) < 2:
+            await messages.send(bot, message.chat.id, [messages.notice(TEXTS[lang]["bot.compare_usage"], "ℹ️")])
+            return
+        await self.compare_companies(bot, message.chat.id, cuis, lang)
+
     async def text(self, message: Message, bot: Bot, lang: Lang) -> None:
-        # A command that reaches this is an unknown one.
-        if message.text and not message.text.startswith("/"):
-            await self.check_or_find(bot, message.chat.id, message.text, lang)
+        user_id, text = message.chat.id, message.text
+        # What is not text answers nothing and ends nothing.
+        if text and not text.startswith("/"):
+            wait = self.waiting.get(user_id)
+            if wait and not wait.answered and self._waits(wait):
+                await self._answer(bot, user_id, text, wait)
+                return
+            self.waiting.pop(user_id, None)
+            if cuis := compare.companies_in(text):
+                await self.compare_companies(bot, user_id, cuis, lang)
+            else:
+                await self.check_or_find(bot, user_id, text, lang)
         else:
-            await messages.send(bot, message.chat.id, [messages.notice(TEXTS[lang]["bot.hint"], "ℹ️")])
+            # A command that reaches this is an unknown one.
+            if text:
+                self.waiting.pop(user_id, None)
+            await messages.send(bot, user_id, [messages.notice(TEXTS[lang]["bot.hint"], "ℹ️")])
+
+    def _waits(self, wait: _Wait) -> bool:
+        return self.deps.now() - wait.since <= _COMPARE_WAIT
+
+    async def _answer(self, bot: Bot, user_id: int, text: str, wait: _Wait) -> None:
+        """Take the text as the other company, or companies, to compare with."""
+        # Before the first await: another message is not the answer.
+        wait.answered = True
+        try:
+            cuis = compare.companies_in(text)
+            if cuis is None and is_meant_as_cui(text):
+                try:
+                    cuis = [parse_cui(text)]
+                except InvalidCui as error:
+                    await messages.send(bot, user_id, [messages.notice(TEXTS[wait.lang][f"cui.{error.reason}"])])
+                    return
+            if cuis is None:
+                found = await self._search(bot, user_id, text, wait.lang)
+                if isinstance(found, int):
+                    cuis = [found]
+                else:
+                    # Unless something has ended the wait in the meantime.
+                    if found and self.waiting.get(user_id) is wait:
+                        wait.listed, wait.since = found.message_id, self.deps.now()
+                    return
+            await self.compare_companies(bot, user_id, list(dict.fromkeys([wait.cui, *cuis])), wait.lang)
+        finally:
+            if wait.listed is None and self.waiting.get(user_id) is wait:
+                del self.waiting[user_id]
 
     async def check_or_find(self, bot: Bot, user_id: int, text: str, lang: Lang) -> None:
         if is_meant_as_cui(text):
@@ -380,21 +461,29 @@ class _Handlers:
 
     async def find(self, bot: Bot, user_id: int, name: str, lang: Lang) -> None:
         """Check the only company with this name, or let the user choose among similar ones."""
+        found = await self._search(bot, user_id, name, lang)
+        if isinstance(found, int):
+            await self.check(bot, user_id, found, lang)
+
+    async def _search(self, bot: Bot, user_id: int, name: str, lang: Lang) -> int | Message | None:
+        """The CUI of the only company with this name. Otherwise say what was found, and return the list if sent."""
         try:
             found = await find_companies(self.deps.pool, name)
         except InvalidName:
             await messages.send(bot, user_id, [messages.notice(TEXTS[lang]["find.length"], "ℹ️")])
-            return
+            return None
         except Exception as error:
             await self._failed(bot, user_id, lang, error)
-            return
+            return None
         if found is None:
             await messages.send(bot, user_id, [messages.notice(TEXTS[lang]["find.not_imported"])])
         elif len(found.matches) == 1 and found.matches[0].same:
-            await self.check(bot, user_id, found.matches[0].cui, lang)
+            return found.matches[0].cui
         else:
             lines = messages.found_lines(found, lang, self.deps.today())
-            await messages.send(bot, user_id, lines, messages.found_keyboard(found, lang))
+            sent = await messages.send(bot, user_id, lines, messages.found_keyboard(found, lang))
+            return sent if found.matches else None
+        return None
 
     async def check_text(self, bot: Bot, user_id: int, text: str, lang: Lang) -> None:
         try:
@@ -411,18 +500,66 @@ class _Handlers:
 
         `listed`: the message with the list it was picked from, which the report replaces.
         """
-        if user_id in self.running:
-            await messages.send(bot, user_id, [messages.notice(TEXTS[lang]["bot.busy"], "⏳")])
-            return
-        # Before the first await, so that a second request cannot slip in.
-        self.running.add(user_id)
-        try:
-            edit = await self._check(bot, user_id, cui, lang, listed)
-        finally:
-            self.running.discard(user_id)
+        edit = await self._alone(bot, user_id, lang, lambda: self._check(bot, user_id, cui, lang, listed))
         # An edit of the preliminary report that is still running. Waited for here, so that stopping the bot ends it.
         if edit:
             await edit
+
+    async def _alone[T](self, bot: Bot, user_id: int, lang: Lang, run: Callable[[], Awaitable[T]]) -> T | None:
+        """Run it unless a check of this user is running, which is then said."""
+        if user_id in self.running:
+            await messages.send(bot, user_id, [messages.notice(TEXTS[lang]["bot.busy"], "⏳")])
+            return None
+        # Before the first await, so that a second request cannot slip in.
+        self.running.add(user_id)
+        try:
+            return await run()
+        finally:
+            self.running.discard(user_id)
+
+    async def compare_companies(
+        self,
+        bot: Bot,
+        user_id: int,
+        cuis: list[int],
+        lang: Lang,
+        listed: MaybeInaccessibleMessageUnion | None = None,
+    ) -> None:
+        """Compare these companies, each given once. One alone is checked as usual."""
+        if len(cuis) > compare.MOST:
+            await messages.send(bot, user_id, [messages.notice(TEXTS[lang]["bot.compare_many"], "ℹ️")])
+        elif len(cuis) == 1:
+            await self.check(bot, user_id, cuis[0], lang, listed)
+        else:
+            await self._alone(bot, user_id, lang, lambda: self._compare(bot, user_id, cuis, lang, listed))
+
+    async def _compare(
+        self, bot: Bot, user_id: int, cuis: list[int], lang: Lang, listed: MaybeInaccessibleMessageUnion | None
+    ) -> None:
+        """Check the companies one after the other, and put the table where the progress is."""
+        message = await self._start_check(bot, user_id, _comparing(cuis, 0, lang), listed)
+        progress = _Progress(bot, message, cuis[0], lang)
+        keyboard = None
+        try:
+            outcomes: list[tuple[int, Report | Refusal | None]] = []
+            for number, cui in enumerate(cuis):
+                if number:
+                    await progress.show(_comparing(cuis, number, lang))
+                try:
+                    outcomes.append((cui, await build_report(cui, lang, self.deps, _no_progress)))
+                except Exception as error:
+                    logger.error("the check of %d failed: %s", cui, kind_of(error))
+                    outcomes.append((cui, None))
+            table = compare.table(outcomes, lang, clean=messages.inert)
+            lines = [messages.comparison(table, lang)]
+            keyboard = messages.comparison_keyboard(table, lang)
+        except asyncio.CancelledError:
+            await _say_interrupted(bot, message, None, None, lang, _SHUTDOWN_SECONDS)
+            raise
+        except Exception as error:
+            logger.error("a comparison failed: %s", kind_of(error))
+            lines = [messages.notice(TEXTS[lang]["bot.failed"])]
+        await _send_final(bot, message, None, lines, keyboard, None, lang)
 
     async def _start_check(
         self, bot: Bot, user_id: int, text: str, listed: MaybeInaccessibleMessageUnion | None
@@ -472,6 +609,7 @@ class _Handlers:
         return progress.edit
 
     async def watches(self, message: Message, bot: Bot, lang: Lang) -> None:
+        self.waiting.pop(message.chat.id, None)
         try:
             await self._list_watches(message, bot, lang)
         except Exception as error:
@@ -506,6 +644,11 @@ class _Handlers:
             await query.answer()
             return
         user_id, lang = query.from_user.id, button.lang
+        # A button ends the wait for the other company, but for a choice from the list that was its answer.
+        wait = self.waiting.pop(user_id, None)
+        if button.action == "compare":
+            # Before the first await, so that the answer cannot overtake it.
+            self.waiting[user_id] = _Wait(button.cui, lang, self.deps.now())
         if button.action in ("unwatch", "remove"):
             await self._stop_watching(query, bot, button)
             return
@@ -519,7 +662,10 @@ class _Handlers:
                 case "check":
                     await self.check(bot, user_id, button.cui, lang)
                 case "pick":
-                    await self.check(bot, user_id, button.cui, lang, self._picked_from(query))
+                    await self._pick(query, bot, button, wait)
+                case "compare":
+                    text = TEXTS[lang]["bot.compare_ask"].format(cui=f"<code>{button.cui}</code>")
+                    await messages.send(bot, user_id, [text])
                 case "list":
                     await self._show_list(query, bot, lang, arrival)
                 case "lang":
@@ -538,6 +684,15 @@ class _Handlers:
                     await self._with_report(query, bot, button)
         except Exception as error:
             await self._failed(bot, user_id, lang, error)
+
+    async def _pick(self, query: CallbackQuery, bot: Bot, button: Button, wait: _Wait | None) -> None:
+        """Check the company chosen from a list, or compare with it if the list answered the compare button."""
+        user_id = query.from_user.id
+        message = query.message
+        if wait and message and wait.listed == message.message_id and self._waits(wait) and wait.cui != button.cui:
+            await self.compare_companies(bot, user_id, [wait.cui, button.cui], wait.lang, message)
+        else:
+            await self.check(bot, user_id, button.cui, button.lang, self._picked_from(query))
 
     # --- What a message with a report shows ---
 
@@ -766,6 +921,7 @@ def create_dispatcher(deps: Deps) -> Dispatcher:
     handlers = _Handlers(deps)
     dispatcher.message.register(handlers.start, Command("start"))
     dispatcher.message.register(handlers.check_command, Command("check"))
+    dispatcher.message.register(handlers.compare_command, Command("compare"))
     dispatcher.message.register(handlers.watches, Command("watches"))
     dispatcher.message.register(handlers.text, F.chat)
     dispatcher.callback_query.register(handlers.button)

@@ -33,7 +33,7 @@ from fakes import CUI, RISE, fake_bot, settings
 from company_check import bot as app
 from company_check import db, messages
 from company_check import report as report_module
-from company_check.models import Older, SourceResult
+from company_check.models import Older, Refusal, SourceResult
 from company_check.names import search_name
 from company_check.texts import TEXTS
 
@@ -320,6 +320,7 @@ async def test_a_check_shows_progress_then_the_brief(chat, text):
     assert others == [
         # Nothing was found at the courts. The representatives are not imported, which their section says.
         *(f"open:{CUI}:en:{section}" for section in ("risk", "finances", "tax", "people", "sources")),
+        f"compare:{CUI}:en",
         f"pdf:{CUI}:en",
     ]
     assert re.fullmatch(rf"watch:{CUI}:en:\d+:brief", watch_button)
@@ -1381,7 +1382,7 @@ async def test_the_commands_are_registered_in_both_languages(chat):
     english, romanian = chat.session.of(SetMyCommands)
     assert (english.language_code, romanian.language_code) == (None, "ro")
     for request in (english, romanian):
-        assert [command.command for command in request.commands] == ["start", "check", "watches"]
+        assert [command.command for command in request.commands] == ["start", "check", "compare", "watches"]
     assert english.commands[0].description != romanian.commands[0].description
 
 
@@ -1830,3 +1831,372 @@ async def test_stopping_the_bot_once_the_report_is_built(chat, slow_courts, monk
             [b.callback_data for row in reply.reply_markup.inline_keyboard for b in row] if picked else []
         )
     assert asyncio.all_tasks() <= before
+
+
+# --- Comparing ---
+
+
+def table_of(chat) -> str:
+    """The comparison that the chat shows last."""
+    return next(text for text in reversed(chat.texts()) if "<table" in text)
+
+
+def compared(*cuis) -> list[str]:
+    return [f"report:{cui}:en" for cui in cuis]
+
+
+def checks(sources) -> list[int]:
+    return [call[1] for call in sources.calls if call[0] == "anaf_company"]
+
+
+async def used(chat) -> int:
+    return await chat.deps.pool.fetchval("SELECT coalesce(sum(used), 0) FROM daily_checks")
+
+
+@pytest.mark.parametrize(
+    ("text", "cuis"),
+    [
+        (f"{CUI} 19", [CUI, 19]),
+        (f"RO{CUI}, 19;\n27", [CUI, 19, 27]),
+        (f"/compare {CUI} 19", [CUI, 19]),
+        (f"/compare {CUI},19,27", [CUI, 19, 27]),
+        ("/compare 19 27", [19, 27]),
+        (f"19 {CUI} 19", [19, CUI]),
+    ],
+)
+async def test_several_cuis_are_compared_one_after_the_other(chat, sources, text, cuis):
+    await chat.say(text)
+
+    progress, *edits = chat.session.requests
+    assert isinstance(progress, SendMessage) and f"1 of {len(cuis)}" in progress.text
+    assert [edit.message_id for edit in edits] == [1] * len(edits)
+    assert [f"{n} of {len(cuis)}" in edit.text for n, edit in enumerate(edits[:-1], 2)] == [True] * (len(cuis) - 1)
+    assert checks(sources) == cuis and await used(chat) == len(cuis)
+    assert table_of(chat) == text_of(edits[-1])
+    assert chat.buttons() == compared(*cuis)
+    assert all(str(cui) in table_of(chat) for cui in cuis)
+
+
+async def test_the_same_cui_twice_is_an_ordinary_check(chat, sources):
+    await chat.say(f"{CUI} RO{CUI}")
+
+    assert checks(sources) == [CUI] and "<table" not in str(chat.texts())
+    assert f"pdf:{CUI}:en" in chat.buttons()
+
+
+@pytest.mark.parametrize("language", ["en", "ro"])
+@pytest.mark.parametrize("text", ["/compare", f"/compare {CUI}", f"/compare {CUI} {CUI}", "/compare EXEMPLU SRL"])
+async def test_the_command_without_two_companies_explains_itself(chat, sources, text, language):
+    await chat.say(text, language=language)
+
+    assert chat.texts() == [said("bot.compare_usage", language, icon="ℹ️")]
+    assert not sources.calls
+
+
+@pytest.mark.parametrize("command", ["", "/compare "])
+async def test_at_most_three_are_compared(chat, sources, command):
+    await chat.say(f"{command}{CUI} 19 27 35")
+
+    assert chat.texts() == [said("bot.compare_many", icon="ℹ️")]
+    assert not sources.calls
+
+
+async def test_a_company_that_anaf_does_not_know_keeps_its_column(chat, sources, monkeypatch):
+    fetch = app.build_report
+
+    async def build_report(cui, *args, **kwargs):
+        if cui == 19:
+            return Refusal(reason="not_found")
+        if cui == 27:
+            raise OSError("secret words")
+        return await fetch(cui, *args, **kwargs)
+
+    monkeypatch.setattr(app, "build_report", build_report)
+
+    await chat.say(f"{CUI} 19 27")
+
+    text = table_of(chat)
+    assert TEXTS["en"]["refusal.not_found"] in text and TEXTS["en"]["bot.failed"] in text
+    assert "EXEMPLU SRL" in text and "secret" not in text
+    assert chat.buttons() == compared(CUI)
+
+
+async def test_a_failed_check_is_logged_by_its_kind_only(chat, monkeypatch, caplog):
+    async def build_report(*args, **kwargs):
+        raise OSError("secret words")
+
+    monkeypatch.setattr(app, "build_report", build_report)
+
+    await chat.say(f"{CUI} 19")
+
+    assert "OSError" in caplog.text and "secret words" not in caplog.text
+
+
+async def test_the_daily_limit_reached_midway(chat, sources):
+    chat.deps = replace(chat.deps, settings=settings(allowed_user_ids=[USER], daily_reports_total=2))
+    chat.dispatcher = app.create_dispatcher(chat.deps)
+
+    await chat.say(f"{CUI} 19 27")
+
+    assert checks(sources) == [CUI, 19]
+    assert TEXTS["en"]["refusal.daily_limit"] in table_of(chat)
+    assert chat.buttons() == compared(CUI, 19)
+
+
+async def test_reports_that_are_still_fresh_are_reused(chat, sources):
+    await chat.say(str(CUI))
+    sources.calls.clear()
+
+    await chat.say(f"{CUI} 19")
+
+    assert checks(sources) == [19] and await used(chat) == 2
+
+
+async def test_no_preliminary_report_in_a_comparison(chat, slow_courts):
+    check = asyncio.create_task(chat.say(f"{CUI} 19"))
+    await until(lambda: chat.texts())
+    await asyncio.sleep(0.2)
+    assert not any(PENDING in text for text in chat.texts())
+    slow_courts.set()
+    await check
+
+    assert table_of(chat)
+
+
+async def test_one_thing_at_a_time_while_comparing(chat, sources):
+    release = asyncio.Event()
+    sources.behaviour["courts"] = release.wait
+    first = asyncio.create_task(chat.dispatcher.feed_update(chat.bot, message(USER, f"{CUI} 19")))
+    try:
+        async with asyncio.timeout(5):
+            await until(lambda: "courts" in sources.called())
+            for text in (str(CUI), f"27 {CUI}"):
+                await chat.say(text)
+                assert chat.texts() == [said("bot.busy", icon="⏳")]
+    finally:
+        release.set()
+    await first
+    await chat.say(str(CUI))
+    assert said("bot.busy", icon="⏳") not in chat.texts()
+
+
+async def test_stopping_the_bot_during_a_comparison(chat, sources):
+    sources.behaviour["courts"] = asyncio.Event().wait
+    check = asyncio.create_task(chat.dispatcher.feed_update(chat.bot, message(USER, f"{CUI} 19")))
+    await until(lambda: "courts" in sources.called())
+
+    check.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await check
+
+    assert chat.texts()[-1] == said("bot.interrupted")
+
+
+async def test_a_comparison_that_cannot_replace_its_progress_is_sent_anew(chat):
+    chat.session.fail = lambda method: TelegramBadRequest(method, "no") if isinstance(method, EditMessageText) else None
+
+    await chat.say(f"{CUI} 19")
+
+    assert chat.session.of(SendRichMessage) and chat.buttons()[-2:] == compared(CUI, 19)
+
+
+async def test_the_report_button_of_a_comparison_checks_nothing(chat, sources):
+    await chat.say(f"{CUI} 19")
+    sources.calls.clear()
+
+    await chat.tap("report:19:en")
+
+    assert "pdf:19:en" in chat.buttons() and isinstance(chat.session.requests[-1], SendMessage)
+    assert not sources.calls
+
+
+# --- The compare button ---
+
+
+async def press(chat, cui=CUI, language="en", **options):
+    requests = await chat.tap(f"compare:{cui}:{language}", **options)
+    assert chat.texts() == [TEXTS[language]["bot.compare_ask"].format(cui=f"<code>{cui}</code>")]
+    return requests
+
+
+@pytest.mark.parametrize(
+    ("answer", "cuis"),
+    [("19", [CUI, 19]), ("RO19, 27", [CUI, 19, 27]), (f"19 {CUI}", [CUI, 19])],
+)
+async def test_the_answer_to_the_compare_button(chat, sources, clock, answer, cuis):
+    await chat.say(str(CUI))
+    await press(chat)
+    sources.calls.clear()
+    clock.now += timedelta(minutes=10)
+
+    await chat.say(answer)
+
+    assert chat.buttons() == compared(*cuis)
+    # The first one is taken from its stored report.
+    assert checks(sources) == cuis[1:]
+
+
+async def test_an_answer_that_is_too_late_is_an_ordinary_message(chat, sources, clock):
+    await press(chat)
+    clock.now += timedelta(minutes=10, seconds=1)
+
+    await chat.say("19")
+
+    assert checks(sources) == [19] and "<table" not in str(chat.texts())
+
+
+async def test_only_the_next_text_is_the_answer(chat, sources):
+    await press(chat)
+    await chat.say("19")
+    sources.calls.clear()
+
+    await chat.say("27")
+
+    assert checks(sources) == [27] and "<table" not in str(chat.texts())
+
+
+async def test_the_same_company_as_the_answer_is_an_ordinary_check(chat, sources):
+    await press(chat)
+
+    await chat.say(str(CUI))
+
+    assert f"pdf:{CUI}:en" in chat.buttons() and "<table" not in str(chat.texts())
+
+
+async def test_too_many_as_the_answer(chat, sources):
+    await press(chat)
+
+    await chat.say("19 27 35")
+
+    assert chat.texts() == [said("bot.compare_many", icon="ℹ️")] and not sources.calls
+
+
+@pytest.mark.parametrize(
+    "end",
+    ["/start", "/watches", "/check 27", "/nothing", "/compare", "open", "lang:0:en", "report:19:en", "remove:19:en"],
+)
+async def test_a_command_or_another_button_ends_the_wait(chat, sources, end):
+    await press(chat)
+    if end.startswith("/"):
+        await chat.say(end)
+    else:
+        await chat.tap(f"open:{CUI}:en:risk" if end == "open" else end)
+    sources.calls.clear()
+
+    await chat.say("19")
+
+    assert "<table" not in str(chat.texts())
+
+
+async def test_the_wait_is_of_one_user(chat, sources):
+    await press(chat)
+
+    await chat.say("19", user_id=OTHER)
+    assert checks(sources) == [19] and "<table" not in str(chat.texts())
+
+    await chat.say("27")
+    assert chat.buttons() == compared(CUI, 27)
+
+
+async def test_the_wait_is_not_stored_or_logged(chat, caplog):
+    caplog.set_level(logging.DEBUG)
+    await add_company(chat, 19, "ZARVON SRL")
+
+    await press(chat)
+    assert await chat.stored() == 0
+    await chat.say("secret words")
+
+    assert "secret" not in caplog.text
+
+
+async def test_the_one_company_of_the_name_is_compared_at_once(chat, sources):
+    await add_company(chat, 19, "ZARVON SRL")
+    await press(chat)
+
+    await chat.say("zarvon")
+
+    assert chat.buttons() == compared(CUI, 19)
+
+
+async def test_a_choice_from_the_list_continues_the_comparison(chat, sources):
+    await add_company(chat, 19, "ZARVON SRL")
+    await add_company(chat, 27, "ZARVON TRANS SRL")
+    await press(chat)
+    await chat.say("zarvon")
+    (reply,) = chat.session.of(SendMessage)
+    assert chat.buttons() == ["pick:19:en", "pick:27:en"] and not sources.calls
+
+    await chat.tap("pick:27:en", keyboard=reply.reply_markup, message_id=1)
+
+    assert not chat.session.of(SendMessage)
+    assert {edit.message_id for edit in chat.session.of(EditMessageText)} == {1}
+    assert chat.buttons() == compared(CUI, 27)
+
+
+@pytest.mark.parametrize("between", ["/start", "button", "text", "late", "another list"])
+async def test_a_choice_after_the_wait_has_ended_is_an_ordinary_one(chat, sources, clock, between):
+    await add_company(chat, 19, "ZARVON SRL")
+    await add_company(chat, 27, "ZARVON TRANS SRL")
+    await press(chat)
+    await chat.say("zarvon")
+    (reply,) = chat.session.of(SendMessage)
+    listed_as = 1
+    match between:
+        case "/start":
+            await chat.say("/start")
+        case "button":
+            await chat.tap("lang:0:en")
+        case "text":
+            await chat.say("/nothing")
+        case "late":
+            clock.now += timedelta(minutes=11)
+        case "another list":
+            listed_as = 99
+
+    await chat.tap("pick:27:en", keyboard=reply.reply_markup, message_id=listed_as)
+
+    assert "<table" not in str(chat.texts()) and "pdf:27:en" in chat.buttons()
+
+
+@pytest.mark.parametrize(("name", "key"), [("zz", "find.length"), ("zarvon", "find.not_imported")])
+async def test_a_name_that_cannot_be_searched_ends_the_wait(chat, sources, name, key):
+    await press(chat)
+
+    await chat.say(name)
+
+    assert len(chat.texts()) == 1
+    await chat.say("19")
+    assert "<table" not in str(chat.texts())
+
+
+async def test_a_mistyped_cui_as_the_answer(chat, sources):
+    await press(chat)
+
+    await chat.say("14399841")
+
+    assert chat.texts() == [said("cui.check_digit")] and not sources.calls
+
+
+async def test_a_button_pressed_while_the_name_is_searched_ends_the_wait(chat, sources, monkeypatch):
+    await add_company(chat, 19, "ZARVON SRL")
+    await add_company(chat, 27, "ZARVON TRANS SRL")
+    searching, release = asyncio.Event(), asyncio.Event()
+    find = app.find_companies
+
+    async def slow(pool, name):
+        searching.set()
+        await release.wait()
+        return await find(pool, name)
+
+    monkeypatch.setattr(app, "find_companies", slow)
+    await press(chat)
+    answer = asyncio.create_task(chat.dispatcher.feed_update(chat.bot, message(USER, "zarvon")))
+    await asyncio.wait_for(searching.wait(), 5)
+    await chat.say("/start")
+    release.set()
+    await answer
+    listed_as = chat.session.requests.index(chat.session.of(SendMessage)[-1]) + 1
+
+    await chat.tap("pick:27:en", message_id=listed_as)
+
+    assert "<table" not in str(chat.texts())

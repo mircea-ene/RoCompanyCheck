@@ -83,6 +83,8 @@ AWARD_TITLES = {"contracts": "section.contracts", "tenders": "details.tenders"}
 COURT_GROUPS = ("started", "against", "own_insolvency", "creditor", "criminal", "other")
 # How many of the suing parties, and of the creditors, the command line lists. The PDF lists all that the report has.
 _LISTED_PARTIES = 10
+# The mark of a flag, by its severity.
+FLAG_MARKS = {"serious": "🔴", "warning": "🟠", "info": "🔵"}
 # A level is never marked as good.
 _RISK_MARKS = {"high": "🔴", "medium": "🟠", "low": "⚪", "unknown": "⚪", "state": "🔴"}
 _RISK_NOTES = ("small_debt", "state_unchecked")
@@ -166,6 +168,20 @@ def figures_by_year(result: SourceResult) -> dict[str, dict[int, int]]:
         if not any(values.get(one, {}).values()) and any(values.get(other, {}).values()):
             values.pop(one, None)
     return values
+
+
+def net_results(result: SourceResult) -> dict[int, int]:
+    """The profit of each year, negative for a loss."""
+    found: dict[int, dict[str, int]] = {}
+    for fact in result.facts:
+        if fact.key in ("net_profit", "net_loss") and fact.value is not None and fact.as_of:
+            found.setdefault(fact.as_of.year, {})[fact.key] = fact.value
+    # Of a year with only a zero for one of them, it is not known whether there was the other.
+    return {
+        year: values.get("net_profit", 0) - values.get("net_loss", 0)
+        for year, values in found.items()
+        if len(values) == 2 or any(values.values())
+    }
 
 
 def balance(result: SourceResult, lang: Lang) -> Balance:

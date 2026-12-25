@@ -203,6 +203,7 @@ def test_the_buttons_under_a_report(lang):
         [tax, courts_],
         [suing, contracts],
         [people, sources],
+        [texts["button.compare"]],
         [texts["button.pdf"], texts["button.watch"]],
     ]
     assert labels(watched=True, opened="courts") == [
@@ -211,10 +212,12 @@ def test_the_buttons_under_a_report(lang):
         [suing, contracts],
         [people, sources],
         [texts["button.back"]],
+        [texts["button.compare"]],
         [texts["button.pdf"], texts["button.unwatch"]],
     ]
-    assert labels(watched=False, chosen=True)[-2:] == [
+    assert labels(watched=False, chosen=True)[-3:] == [
         [texts["button.list"]],
+        [texts["button.compare"]],
         [texts["button.pdf"], texts["button.watch"]],
     ]
 

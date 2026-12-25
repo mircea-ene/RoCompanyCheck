@@ -379,6 +379,13 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "among companies at low risk. Court cases are not part of this measurement. This is not advice.",
         "risk.not_in_report": "This report is from before the risk level. Check the company again to see it.",
         "section.risk": "Risk",
+        "compare.title": "Comparison",
+        "compare.state": "State",
+        "compare.year": "Newest year",
+        "compare.against": "Cases against",
+        "compare.not_checked": "not checked",
+        "compare.not_all_checked": "not fully checked",
+        "compare.year_not_checked": "{year}: not checked",
         "section.finances": "Finances",
         "industry.title": "Comparison with the industry",
         "industry.intro": "Compared with {count} companies with the activity {activity}, {year}",
@@ -469,10 +476,17 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "📊 balance sheets\n⚖️ court cases\n👥 legal representatives\n"
         "🏛 status at ANAF and the trade registry\n🏗 public contracts and EU-funded projects\n"
         "🇪🇺 the EU sanctions list (by name)\n\n/check – then a CUI or a name\n"
+        "/compare – two or three companies side by side\n"
         "/watches – the companies you watch",
         "bot.refused": "🔒 <b>Private bot</b>\nYour Telegram ID: {id}\nSend it to the owner to get access.",
         "bot.check_usage": "Write the CUI or the name after the command, for example: /check 14399840",
-        "bot.hint": "Send a CUI or a company name, or use /check, /watches or /start.",
+        "bot.hint": "Send a CUI or a company name, or use /check, /compare, /watches or /start.",
+        "bot.compare_usage": "Write two or three CUIs after the command, for example: /compare 14399840 1590082",
+        "bot.compare_many": "At most three companies can be compared. Send two or three CUIs.",
+        "bot.compare_ask": "⚖️ <b>Compare</b> CUI {cui}\n"
+        "Send the CUI or the name of the other company, within 10 minutes.",
+        "bot.comparing": "🔎 <b>Checking</b> company {number} of {count}: CUI {cui}…\n"
+        "Very large companies can take up to two minutes.",
         "bot.checking": "🔎 <b>Checking</b> CUI {cui}…\nVery large companies can take up to two minutes.",
         "bot.busy": "A check of yours is still running. Ask again when it is done.",
         "bot.failed": "The check failed. Try again later.",
@@ -502,6 +516,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "find.source": "Source: ONRC, the trade registry, CC BY 4.0, data of {date}.",
         "command.start": "What the bot does",
         "command.check": "Check a company by its CUI or name",
+        "command.compare": "Compare two or three companies",
         "command.watches": "Companies you watch",
         "button.sample": "🔎 Try a sample company",
         "button.language": "English",
@@ -517,6 +532,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "button.sources": "🔗 Sources",
         "button.back": "◀ Back",
         "button.list": "🔎 Choose another company",
+        "button.compare": "⚖️ Compare",
         "button.pdf": "📄 PDF",
         "button.watch": "🔔 Watch",
         "button.unwatch": "🔕 Stop watching",
@@ -945,6 +961,13 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "risk.not_in_report": "Acest raport este dinainte de nivelul de risc. Verificați din nou compania pentru a-l "
         "vedea.",
         "section.risk": "Risc",
+        "compare.title": "Comparație",
+        "compare.state": "Stare",
+        "compare.year": "Ultimul an",
+        "compare.against": "Dosare împotrivă",
+        "compare.not_checked": "neverificat",
+        "compare.not_all_checked": "neverificat complet",
+        "compare.year_not_checked": "{year}: neverificat",
         "section.finances": "Finanțe",
         "industry.title": "Comparație cu domeniul",
         "industry.intro": "Comparație cu firmele cu activitatea {activity}, {year}. Număr de firme: {count}",
@@ -1038,11 +1061,18 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "📊 bilanțurile\n⚖️ dosarele din instanțe\n👥 reprezentanții legali\n"
         "🏛 starea la ANAF și la registrul comerțului\n🏗 contractele publice și proiectele europene\n"
         "🇪🇺 lista de sancțiuni a UE (după nume)\n\n/check – apoi un CUI sau un nume\n"
+        "/compare – două sau trei companii alături\n"
         "/watches – companiile urmărite",
         "bot.refused": "🔒 <b>Bot privat</b>\nID-ul dumneavoastră Telegram: {id}\n"
         "Trimiteți-l proprietarului pentru acces.",
         "bot.check_usage": "Scrieți CUI-ul sau numele după comandă, de exemplu: /check 14399840",
-        "bot.hint": "Trimiteți un CUI sau numele unei companii ori folosiți /check, /watches sau /start.",
+        "bot.hint": "Trimiteți un CUI sau numele unei companii ori folosiți /check, /compare, /watches sau /start.",
+        "bot.compare_usage": "Scrieți două sau trei CUI-uri după comandă, de exemplu: /compare 14399840 1590082",
+        "bot.compare_many": "Se pot compara cel mult trei companii. Trimiteți două sau trei CUI-uri.",
+        "bot.compare_ask": "⚖️ <b>Comparați</b> CUI {cui}\nTrimiteți CUI-ul sau numele celeilalte companii, "
+        "în cel mult 10 minute.",
+        "bot.comparing": "🔎 <b>Verific</b> compania {number} din {count}: CUI {cui}…\n"
+        "La companiile foarte mari poate dura până la două minute.",
         "bot.checking": "🔎 <b>Verific</b> CUI {cui}…\nLa companiile foarte mari poate dura până la două minute.",
         "bot.busy": "O verificare a dumneavoastră este încă în curs. Cereți din nou după ce se termină.",
         "bot.failed": "Verificarea a eșuat. Încercați mai târziu.",
@@ -1074,6 +1104,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "find.source": "Sursa: ONRC, registrul comerțului, CC BY 4.0, date din {date}.",
         "command.start": "Ce face botul",
         "command.check": "Verifică o companie după CUI sau nume",
+        "command.compare": "Compară două sau trei companii",
         "command.watches": "Companiile urmărite",
         "button.sample": "🔎 Încercați o companie exemplu",
         "button.language": "Română",
@@ -1089,6 +1120,7 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "button.sources": "🔗 Surse",
         "button.back": "◀ Înapoi",
         "button.list": "🔎 Alege altă companie",
+        "button.compare": "⚖️ Compară",
         "button.pdf": "📄 PDF",
         "button.watch": "🔔 Urmărește",
         "button.unwatch": "🔕 Nu mai urmări",

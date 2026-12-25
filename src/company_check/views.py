@@ -13,6 +13,7 @@ from aiogram.types import InlineKeyboardMarkup
 from company_check.details import (
     AWARD_TITLES,
     COURT_GROUPS,
+    FLAG_MARKS,
     RNPM_URL,
     TAX_DEBTS_URL,
     Line,
@@ -21,6 +22,7 @@ from company_check.details import (
     creditors_section,
     figures_by_year,
     industry_table,
+    net_results,
     people_section,
     periods,
     projects_section,
@@ -66,7 +68,6 @@ from company_check.presentation import (
 from company_check.rules import checked_balance_years
 from company_check.texts import TEXTS, Lang, format_date, format_quarter, lei, percent_change, signed_amount
 
-_MARKS = {"serious": "🔴", "warning": "🟠", "info": "🔵"}
 # How many parties, and how many categories of cases, a section lists. Fewer if they would not fit.
 _LISTED = (10, 5, 2, 1)
 # The most of a name, a role or a category in a list.
@@ -296,7 +297,7 @@ def _brief(report: Report, results: dict[str, SourceResult], lang: Lang) -> list
     texts = TEXTS[lang]
     gaps = _gaps(report, results, lang)
     old = [f"⚠️ {note}" for note in result_notes(report, results["registry"], lang)]
-    flags = [f"{_MARKS[flag.severity]} {texts[f'flag.{flag.code}.title']}" for flag in report.flags]
+    flags = [f"{FLAG_MARKS[flag.severity]} {texts[f'flag.{flag.code}.title']}" for flag in report.flags]
     pending = [f"⏳ {texts[f'report.pending.{source}']}" for source in report.pending]
     # While a source is still being checked, there is no saying that there are no flags.
     if not flags and not pending:
@@ -352,20 +353,6 @@ def _court_origin(result: SourceResult, lang: Lang) -> list[str]:
     return [" ".join(source_notes("courts", lang)), *_origin(pages(result), lang)]
 
 
-def _net_results(result: SourceResult) -> dict[int, int]:
-    """The profit of each year, negative for a loss."""
-    found: dict[int, dict[str, int]] = {}
-    for fact in result.facts:
-        if fact.key in ("net_profit", "net_loss") and fact.value is not None and fact.as_of:
-            found.setdefault(fact.as_of.year, {})[fact.key] = fact.value
-    # Of a year with only a zero for one of them, it is not known whether there was the other.
-    return {
-        year: values.get("net_profit", 0) - values.get("net_loss", 0)
-        for year, values in found.items()
-        if len(values) == 2 or any(values.values())
-    }
-
-
 def _row(label: str, cells: Sequence[str | None], indent: bool = False) -> str:
     """A row of the table. The newest year is bold, and the same words for every year are said once."""
     texts = [html.escape(cell or "–", quote=False) for cell in cells]
@@ -380,7 +367,7 @@ def _row(label: str, cells: Sequence[str | None], indent: bool = False) -> str:
 def _figures(result: SourceResult, lang: Lang) -> str:
     """The balance sheets as a table, with a column for each year."""
     texts = TEXTS[lang]
-    values = {**figures_by_year(result), "net_result": _net_results(result)}
+    values = {**figures_by_year(result), "net_result": net_results(result)}
     sheets = balance(result, lang)
 
     def row(key: str, indent: bool = False) -> list[str]:
