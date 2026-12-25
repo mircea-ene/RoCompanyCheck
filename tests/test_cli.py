@@ -183,7 +183,7 @@ async def test_an_import_error_that_quotes_a_representative_is_not_logged(
 FOUND = Found(
     date(2026, 12, 3),
     [
-        Match(14399840, "ZARVON\x1b SRL", "J40/1/1997", struck_off=False, same=True),
+        Match(14399840, "ZARVON\x1b SRL", "J40/1/1997", struck_off=False, same=True, county="B"),
         Match(1590082, "ZARVON TRANS SRL", "J40/2/1997", struck_off=True, same=False),
     ],
     more=True,
@@ -210,7 +210,7 @@ def test_find_lists_the_companies(find, capsys):
     assert find["text"] == "zarvon srl"
     assert find["schema"] and find["pool"].closed
     out = capsys.readouterr().out
-    assert "ZARVON  SRL, CUI 14399840, J40/1/1997\n" in out
+    assert "ZARVON  SRL, B, CUI 14399840, J40/1/1997\n" in out
     assert "ZARVON TRANS SRL, CUI 1590082, J40/2/1997, struck off\n" in out
     assert cli.TEXTS["en"]["find.more"] in out
     assert "3 December 2026" in out and "CC BY 4.0" in out

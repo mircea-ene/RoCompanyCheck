@@ -154,6 +154,23 @@ def test_found_companies_with_hostile_names(lang):
         assert str(CUI) in button.text and match.reg_no in button.text
 
 
+def test_the_county_comes_first_where_a_phone_does_not_cut_it():
+    matches = [
+        Match(CUI, "ZARVON SRL", "J2025000001001", False, same=True, county="TL"),
+        Match(CUI, "ZARVON SRL", "J36/1/1997", True, same=True, county="CJ"),
+        Match(CUI, "ZARVON SRL", "J36/1/1997", False, same=True),
+    ]
+    found = Found(date(2026, 12, 3), matches, more=False)
+
+    text = shown(messages.found_lines(found, "en", TODAY))
+    buttons = [row[0].text for row in messages.found_keyboard(found, "en").inline_keyboard]
+
+    assert f"1. ZARVON SRL\nTL · CUI {CUI} · J2025000001001\n" in text
+    assert f"3. ZARVON SRL\nCUI {CUI} · J36/1/1997\n" in text
+    assert buttons[0].startswith("TL · ZARVON SRL · ") and buttons[1].startswith("struck off · CJ · ZARVON SRL · ")
+    assert buttons[2].startswith("ZARVON SRL · ")
+
+
 def test_ten_long_names_fit_in_one_message():
     matches = [Match(CUI, "Ș" * 200, "J2000000001401", True, same=False)] * 10
 

@@ -44,6 +44,8 @@ class Match(NamedTuple):
     struck_off: bool
     # The name searched for, however it is written. If a legal form was typed, the company has the same one.
     same: bool
+    # The abbreviation of its county, or "" if it is not known.
+    county: str = ""
 
 
 class Found(NamedTuple):
@@ -74,8 +76,9 @@ SELECT cui, name, struck_off, search, similarity(search, $1) AS similarity FROM 
 WHERE search % $1 AND cui <> ALL($2::bigint[]) ORDER BY similarity DESC, search, cui, name LIMIT {_CANDIDATE_ROWS}
 """
 # A company that moved has several registrations: the one that is not struck off is the current one.
-_REG_NOS = f"""
-SELECT DISTINCT ON (cui) cui, reg_no FROM onrc_company WHERE cui = ANY($1::bigint[]) GROUP BY cui, reg_no
+_REGISTRATIONS = f"""
+SELECT DISTINCT ON (cui) cui, reg_no, coalesce(max(county), '') AS county
+FROM onrc_company WHERE cui = ANY($1::bigint[]) GROUP BY cui, reg_no
 ORDER BY cui, {STRUCK_OFF}, reg_no DESC
 """
 
@@ -157,15 +160,11 @@ async def find_companies(pool: asyncpg.Pool, text: str) -> Found | None:
             or add(_similar(await connection.fetch(_CANDIDATES, same, list(found)), key))
         )
         shown = list(found.values())[:MAX_MATCHES]
-        reg_nos = dict(await connection.fetch(_REG_NOS, [row["cui"] for row in shown]))
-    matches = [
-        Match(
-            row["cui"],
-            row["name"],
-            reg_nos.get(row["cui"], ""),
-            row["struck_off"],
-            same=row["search"] == same and form in (None, legal_form(row["name"])),
-        )
-        for row in shown
-    ]
+        rows = await connection.fetch(_REGISTRATIONS, [row["cui"] for row in shown])
+    registered = {row["cui"]: (row["reg_no"], row["county"]) for row in rows}
+    matches = []
+    for row in shown:
+        reg_no, county = registered.get(row["cui"], ("", ""))
+        is_same = row["search"] == same and form in (None, legal_form(row["name"]))
+        matches.append(Match(row["cui"], row["name"], reg_no, row["struck_off"], is_same, county))
     return Found(file_date, matches, more=len(found) > MAX_MATCHES)

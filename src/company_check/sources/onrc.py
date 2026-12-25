@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from company_check.cui import InvalidCui, parse_cui
 from company_check.db import NAME_INDEXES, REGISTRY_LOCK
 from company_check.models import Fact, Representative, Representatives, SourceResult
-from company_check.names import search_name
+from company_check.names import fold_upper, search_name
 from company_check.rules import DEREGISTERED, OPERATING
 from company_check.sources.common import (
     DATA_GOV_RO,
@@ -66,6 +66,21 @@ _MAX_NAME = 500
 _NAMED_PEOPLE = 10
 
 _UNKNOWN_STATUS = "cod necunoscut"
+
+# The abbreviations used on number plates. The county in a registration number is no substitute: new numbers have none,
+# and a company that moves can keep its number.
+_COUNTIES = dict(
+    pair.split("=")
+    for pair in (
+        "ALBA=AB,ARAD=AR,ARGES=AG,BACAU=BC,BIHOR=BH,BISTRITA NASAUD=BN,"
+        "BOTOSANI=BT,BRAILA=BR,BRASOV=BV,BUCURESTI=B,BUZAU=BZ,CALARASI=CL,"
+        "CARAS SEVERIN=CS,CLUJ=CJ,CONSTANTA=CT,COVASNA=CV,DAMBOVITA=DB,DOLJ=DJ,"
+        "GALATI=GL,GIURGIU=GR,GORJ=GJ,HARGHITA=HR,HUNEDOARA=HD,IALOMITA=IL,"
+        "IASI=IS,ILFOV=IF,MARAMURES=MM,MEHEDINTI=MH,MURES=MS,NEAMT=NT,"
+        "OLT=OT,PRAHOVA=PH,SALAJ=SJ,SATU MARE=SM,SIBIU=SB,SUCEAVA=SV,"
+        "TELEORMAN=TR,TIMIS=TM,TULCEA=TL,VALCEA=VL,VASLUI=VS,VRANCEA=VN"
+    ).split(",")
+)
 
 logger = logging.getLogger(__name__)
 
@@ -204,8 +219,14 @@ def _search_text(cui: int, name: str) -> str | None:
     return f" {key} " if key else None
 
 
-def _firm_parser(forms: Counter) -> Callable[[str, str, str, str], tuple]:
-    def parse(cui: str, reg_no: str, form: str, name: str) -> tuple:
+def _county(written: str) -> str:
+    """The abbreviation of a county, or "" if it is not one of Romania's."""
+    words = " ".join(re.findall(r"[A-Z]+", fold_upper(written)))
+    return _COUNTIES.get(words.removeprefix("MUNICIPIUL ").removeprefix("JUDETUL "), "")
+
+
+def _firm_parser(forms: Counter) -> Callable[[str, str, str, str, str], tuple]:
+    def parse(cui: str, reg_no: str, form: str, name: str, county: str) -> tuple:
         form = form.strip().upper()
         forms[form] += 1
         reg_no = reg_no.strip()
@@ -219,9 +240,9 @@ def _firm_parser(forms: Counter) -> Callable[[str, str, str, str], tuple]:
             number = 0
         if natural_person or number <= 0:
             # Only to see whether a company has the same registration number.
-            return number, reg_no, None, None, False
+            return number, reg_no, None, None, None, False
         name = name.strip()
-        return number, reg_no, name, _search_text(number, name), True
+        return number, reg_no, name, _search_text(number, name), _county(county), True
 
     return parse
 
@@ -278,8 +299,8 @@ CREATE TEMPORARY TABLE onrc_stage_shared ON COMMIT DROP AS
     SELECT reg_no FROM onrc_stage_firm GROUP BY reg_no HAVING min(cui) <> max(cui);
 ANALYZE onrc_stage_shared;
 DELETE FROM onrc_company;
-INSERT INTO onrc_company (cui, reg_no, status_code, shared)
-    SELECT DISTINCT f.cui, f.reg_no, s.code, d.reg_no IS NOT NULL
+INSERT INTO onrc_company (cui, reg_no, status_code, shared, county)
+    SELECT DISTINCT f.cui, f.reg_no, s.code, d.reg_no IS NOT NULL, f.county
     FROM onrc_stage_firm f LEFT JOIN onrc_stage_shared d USING (reg_no)
     LEFT JOIN onrc_stage_status s ON s.reg_no = f.reg_no AND d.reg_no IS NULL
     WHERE f.kept;
@@ -335,8 +356,9 @@ async def _load(
     """Replace the registry tables, through staging tables that live only as long as the transaction."""
     await connection.execute(
         """
-        CREATE TEMPORARY TABLE onrc_stage_firm (cui bigint, reg_no text, name text, search text, kept boolean)
-            ON COMMIT DROP;
+        CREATE TEMPORARY TABLE onrc_stage_firm (
+            cui bigint, reg_no text, name text, search text, county text, kept boolean
+        ) ON COMMIT DROP;
         CREATE TEMPORARY TABLE onrc_stage_status (reg_no text, code integer) ON COMMIT DROP;
         CREATE TEMPORARY TABLE onrc_stage_name (code integer, name text) ON COMMIT DROP;
         CREATE TEMPORARY TABLE onrc_stage_representative (reg_no text, name text, role text) ON COMMIT DROP;
@@ -358,7 +380,7 @@ async def _load(
             "onrc_stage_firm",
             firms_url,
             _FIRMS_FILE,
-            ("CUI", "COD_INMATRICULARE", "FORMA_JURIDICA", "DENUMIRE"),
+            ("CUI", "COD_INMATRICULARE", "FORMA_JURIDICA", "DENUMIRE", "ADR_JUDET"),
             _firm_parser(forms),
         ),
     ):
@@ -375,6 +397,8 @@ async def _load(
         "SELECT count(DISTINCT reg_no), count(DISTINCT cui) FROM onrc_company WHERE shared"
     )
     logger.info("%d registration numbers with more than one CUI, of %d companies: not used", *shared)
+    without = await connection.fetchval("SELECT count(DISTINCT cui) FROM onrc_company WHERE county = ''")
+    logger.info("%d companies without a county that is known", without)
     new = await _counts(connection, "onrc_name_new")
     names = await connection.fetchval("SELECT count(*) FROM onrc_status_name")
     logger.info("%s, %d status names", ", ".join(f"{count} {what}" for what, count in new.items()), names)
@@ -408,6 +432,7 @@ async def import_latest(
             """
             SELECT EXISTS (SELECT FROM onrc_name) AND EXISTS (SELECT FROM onrc_representative)
                 AND EXISTS (SELECT FROM onrc_company WHERE shared IS NOT NULL)
+                AND EXISTS (SELECT FROM onrc_company WHERE county IS NOT NULL)
             """
         )
         if imported and not force and imported > file_date and not complete:

@@ -37,7 +37,7 @@ $$;
 _EXTENSION = "CREATE EXTENSION IF NOT EXISTS pg_trgm"
 
 _SCHEMA = f"""
--- Trade registry (ONRC): legal entities only, without addresses.
+-- Trade registry (ONRC): legal entities only, without addresses other than the county.
 CREATE TABLE IF NOT EXISTS onrc_company (cui bigint NOT NULL, reg_no text NOT NULL, status_code integer);
 -- Create an index only after checking that it is missing, here and for later tables: CREATE INDEX IF NOT EXISTS
 -- locks the table even when the index exists, so it would wait for a running import to finish.
@@ -51,6 +51,14 @@ BEGIN
         WHERE attrelid = to_regclass('onrc_company') AND attname = 'shared' AND NOT attisdropped
     ) THEN
         ALTER TABLE onrc_company ADD COLUMN shared boolean;
+    END IF;
+    -- The abbreviation of the county of the registered office, '' if the file has none that is known. Null in rows
+    -- from before the column.
+    IF NOT EXISTS (
+        SELECT FROM pg_attribute
+        WHERE attrelid = to_regclass('onrc_company') AND attname = 'county' AND NOT attisdropped
+    ) THEN
+        ALTER TABLE onrc_company ADD COLUMN county text;
     END IF;
 END
 $$;

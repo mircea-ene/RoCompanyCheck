@@ -17,14 +17,14 @@ CODES_TITLE = (
 )
 FILES = "https://data.gov.ro/dataset/x/resource/y/download/"
 
-FIRMS_HEADER = "DENUMIRE^CUI^COD_INMATRICULARE^DATA_INMATRICULARE^FORMA_JURIDICA"
+FIRMS_HEADER = "DENUMIRE^CUI^COD_INMATRICULARE^DATA_INMATRICULARE^FORMA_JURIDICA^ADR_JUDET"
 STATUS_HEADER = "COD_INMATRICULARE^COD"
 NAMES_HEADER = "COD^DENUMIRE"
 PEOPLE_HEADER = "COD_INMATRICULARE^PERSOANA_IMPUTERNICITA^CALITATE^DATA_NASTERE^LOCALITATE_NASTERE^ADRESA"
 
 
-def firm(cui, reg_no, form="SRL", name="ALFA SRL") -> str:
-    return f"{name}^{cui}^{reg_no}^01/01/2000^{form}"
+def firm(cui, reg_no, form="SRL", name="ALFA SRL", county="Bucureşti") -> str:
+    return f"{name}^{cui}^{reg_no}^01/01/2000^{form}^{county}"
 
 
 # The name of one of the two companies whose CUI can be checked, so that names can go missing on their own.
@@ -834,6 +834,50 @@ async def test_representatives_of_a_company_that_is_not_in_the_file(pool):
 
     assert (await onrc.fetch_representatives(pool, 14399840)).status == "unavailable"
     assert (await onrc.fetch_representatives(pool, 337)).status == "ok"
+
+
+@pytest.mark.parametrize(
+    ("written", "county"),
+    [
+        ("Bucureşti", "B"),
+        ("MUNICIPIUL BUCUREȘTI", "B"),
+        ("Bistriţa-Năsăud", "BN"),
+        ("Caraș-Severin", "CS"),
+        ("Satu Mare ", "SM"),
+        ("Județul Cluj", "CJ"),
+        ("", ""),
+        ("Altundeva", ""),
+    ],
+)
+async def test_the_county_of_a_company(pool, written, county):
+    await run(pool, Portal(firms=[*FIRMS, firm(14399840, "J2025000001001", name="ZARVON SRL", county=written)]))
+
+    [match] = (await find_companies(pool, "zarvon")).matches
+    assert (match.reg_no, match.county) == ("J2025000001001", county)
+
+
+async def test_the_county_is_that_of_the_registration_that_is_not_struck_off(pool):
+    moved = [
+        firm(14399840, "J12/9/2000", name="ZARVON SRL", county="Cluj"),
+        firm(14399840, "J36/9/2005", name="ZARVON SRL", county="Tulcea"),
+    ]
+    await run(pool, Portal(firms=[*FIRMS, *moved], statuses=[*STATUSES, "J12/9/2000^1084", "J36/9/2005^1048"]))
+
+    [match] = (await find_companies(pool, "zarvon")).matches
+    assert (match.reg_no, match.county) == ("J36/9/2005", "TL")
+
+
+async def test_an_import_from_before_the_counties_is_made_again(pool):
+    await run(pool, Portal())
+    await pool.execute("ALTER TABLE onrc_company DROP COLUMN county")
+    await db.init_schema(pool)
+    [match] = (await find_companies(pool, "omv petrom")).matches
+    assert match.county == ""
+
+    await run(pool, Portal())
+
+    [match] = (await find_companies(pool, "omv petrom")).matches
+    assert match.county == "B"
 
 
 async def test_an_import_from_before_shared_numbers_is_made_again(pool):

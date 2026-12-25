@@ -185,6 +185,8 @@ def found_lines(found: Found, lang: Lang, today: date) -> list[str]:
     companies = []
     for number, match in enumerate(found.matches, 1):
         parts = [f"CUI {code(match.cui)}", safe(match.reg_no)]
+        if match.county:
+            parts.insert(0, f"<b>{safe(match.county)}</b>")
         if match.struck_off:
             parts.append(texts["find.struck_off"])
         companies.append(f"{number}. {code(match.name)}\n{' · '.join(parts)}")
@@ -341,7 +343,9 @@ def found_keyboard(found: Found, lang: Lang) -> InlineKeyboardMarkup | None:
     rows = []
     for match in found.matches:
         parts = [printable(match.name)[:NAME_ON_BUTTON], str(match.cui), printable(match.reg_no)]
-        # First, because a phone cuts the end of a long button.
+        # These first, because a phone cuts the end of a long button.
+        if match.county:
+            parts.insert(0, printable(match.county))
         if match.struck_off:
             parts.insert(0, TEXTS[lang]["find.struck_off"])
         rows.append([button(" · ".join(parts), "pick", match.cui, lang)])

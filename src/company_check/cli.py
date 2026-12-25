@@ -72,7 +72,9 @@ async def _find(name: str, lang: Lang) -> bool:
         return False
     for match in found.matches:
         struck_off = texts["find.struck_off"] if match.struck_off else ""
-        print(printable(", ".join(filter(None, [match.name, f"CUI {match.cui}", match.reg_no, struck_off]))))
+        print(
+            printable(", ".join(filter(None, [match.name, match.county, f"CUI {match.cui}", match.reg_no, struck_off])))
+        )
     if found.more:
         print(texts["find.more"])
     print(texts["find.source"].format(date=file_date), *old, sep="\n")
