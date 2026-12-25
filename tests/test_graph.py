@@ -19,8 +19,10 @@ def test_the_diagram_in_the_docs_is_the_graph():
 def test_the_diagram_shows_the_branches_and_the_repair():
     document = graph.mermaid_document()
 
-    for edge in ("company -.-> courts", "company -.-> __end__", "verify -.-> summarize", "compose --> __end__"):
+    for edge in ("company -.-> courts", "company -.-> __end__", "compose --> __end__"):
         assert edge in document
+    # The summary is in the branch of the balance sheets, which does not wait for the other sources.
+    assert "subgraph figures" in document and "verify -.-> summarize" in document.replace("figures\\3a", "")
 
 
 # The one that the fake replaces.

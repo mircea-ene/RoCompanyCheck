@@ -6,6 +6,7 @@ import os
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import aclosing, contextmanager
 from datetime import timedelta
+from functools import partial
 
 import asyncpg
 from langchain_core.tracers.context import tracing_v2_callback_var
@@ -14,9 +15,11 @@ from langsmith import tracing_context
 from pydantic import ValidationError
 
 from company_check import db
-from company_check.graph import Deps, Progress, build_graph
+from company_check.graph import FETCHING, Deps, Progress, build_graph
 from company_check.logs import kind_of
-from company_check.models import IMPORTED_SOURCES, SOURCES, WATCHED_SOURCES, Refusal, Report
+from company_check.models import IMPORTED_SOURCES, SOURCES, WATCHED_SOURCES, Refusal, Report, SourceResult
+from company_check.rules import evaluate
+from company_check.summary import template_summary
 from company_check.texts import Lang
 
 # How long a report that lacks something is reused.
@@ -25,6 +28,8 @@ _INCOMPLETE_TTL = timedelta(minutes=15)
 # The sources that watches do not follow must not cause a paid check each time either: VIES and TED are free services
 # that are often busy, and an import that is missing can take days.
 _EXPECTED_GAP_TTL = timedelta(hours=6)
+# How long the courts may still take, once all the rest is done, before the report is shown without them.
+_PRELIMINARY_AFTER_SECONDS = 2
 
 logger = logging.getLogger(__name__)
 
@@ -90,13 +95,58 @@ def _is_fresh(report: Report, deps: Deps) -> bool:
     return deps.now() - report.created_at < min(limit, timedelta(hours=deps.settings.cache_hours))
 
 
+def _results(state: dict) -> list[SourceResult]:
+    return sorted(state["results"], key=lambda result: SOURCES.index(result.source))
+
+
+def _without_courts(state: dict, lang: Lang, deps: Deps) -> Report:
+    results = _results(state)
+    flags = evaluate(results, deps.today())
+    pending = ["courts"]
+    return Report(
+        company=state["company"],
+        results=results,
+        flags=flags,
+        sentences=template_summary(results, flags, lang, state["sentences"], pending=pending),
+        created_at=deps.now(),
+        summary_failed=state["summary_failed"],
+        pending=pending,
+    )
+
+
+async def _show_preliminary(
+    courts_done: asyncio.Event,
+    build: Callable[[], Report],
+    on_preliminary: Callable[[Report], Awaitable[None]],
+) -> None:
+    """Give `on_preliminary` the report without the courts, unless they answer soon."""
+    try:
+        await asyncio.wait_for(courts_done.wait(), _PRELIMINARY_AFTER_SECONDS)
+        return
+    except TimeoutError:
+        pass
+    try:
+        await on_preliminary(build())
+    except Exception as error:
+        logger.warning("the preliminary report could not be shown: %s", kind_of(error))
+
+
 async def _run(
-    cui: int, lang: Lang, deps: Deps, on_progress: Callable[[Progress], Awaitable[None]]
+    cui: int,
+    lang: Lang,
+    deps: Deps,
+    on_progress: Callable[[Progress], Awaitable[None]],
+    on_preliminary: Callable[[Report], Awaitable[None]] | None,
 ) -> Report | Refusal:
     start = {"cui": cui, "lang": lang, "results": [], "sentences": [], "problems": [], "attempts": 0}
-    state: dict = {"company": None, "results": [], "summary_failed": False}
+    state: dict = {"company": None, "results": [], "sentences": [], "summary_failed": False}
+    courts_done = asyncio.Event()
+    finished: set[str] = set()
+    preliminary: asyncio.Task | None = None
     with _without_tracing():
-        stream = build_graph(deps).astream(start, stream_mode=["updates", "custom"], version="v2")
+        stream = build_graph(deps, courts_done).astream(
+            start, stream_mode=["updates", "custom"], version="v2", subgraphs=True
+        )
         try:
             # Closed however the loop ends, or cancelling during `on_progress` would leave the sources running.
             async with aclosing(stream):
@@ -107,14 +157,31 @@ async def _run(
                         except Exception as error:
                             logger.warning("the progress callback failed: %s", kind_of(error))
                         continue
-                    for update in part["data"].values():
+                    # What a graph inside the graph has done comes again as the update of its node.
+                    if part["ns"]:
+                        continue
+                    for node, update in part["data"].items():
+                        finished.add(node)
                         results = state["results"] + update.get("results", [])
-                        # A failure in the first round counts even if the repair does not fail.
-                        failed = state["summary_failed"] or update.get("summary_failed", False)
-                        state |= update | {"results": results, "summary_failed": failed}
+                        state |= update | {"results": results}
+                    if (
+                        on_preliminary
+                        and preliminary is None
+                        and not courts_done.is_set()
+                        and finished.issuperset(set(FETCHING) - {"courts"})
+                    ):
+                        show = _show_preliminary(
+                            courts_done, partial(_without_courts, state, lang, deps), on_preliminary
+                        )
+                        preliminary = asyncio.create_task(show)
         except NodeCancelledError:
             # A node raised CancelledError itself, which LangGraph turns into an error of its own.
             raise asyncio.CancelledError from None
+        finally:
+            # Not waited for, however slow it is: the final report must not be held up, nor be shown before it.
+            if preliminary:
+                preliminary.cancel()
+                await asyncio.wait([preliminary])
 
     company = state["company"]
     if company is None:
@@ -123,7 +190,7 @@ async def _run(
         return Refusal(reason="not_legal_entity")
     return Report(
         company=company,
-        results=sorted(state["results"], key=lambda result: SOURCES.index(result.source)),
+        results=_results(state),
         flags=state["flags"],
         sentences=state["summary"],
         created_at=deps.now(),
@@ -137,11 +204,15 @@ async def build_report(
     deps: Deps,
     on_progress: Callable[[Progress], Awaitable[None]],
     force: bool = False,
+    on_preliminary: Callable[[Report], Awaitable[None]] | None = None,
 ) -> Report | Refusal:
     """Return the report on the company, or why there is none.
 
     A report that is still fresh is returned from the cache, without progress events, unless `force` is true.
     Every other call counts towards the daily limit.
+
+    If the courts are much slower than the rest, `on_preliminary` gets the report without them first. It is not stored,
+    and the call is cancelled if it is still running when the final report is ready.
     """
     if not force:
         cached = await _stored(deps.pool, cui, lang)
@@ -149,7 +220,7 @@ async def build_report(
             return cached
     if not await db.count_check(deps.pool, deps.today(), deps.settings.daily_reports_total):
         return Refusal(reason="daily_limit")
-    outcome = await _run(cui, lang, deps, on_progress)
+    outcome = await _run(cui, lang, deps, on_progress, on_preliminary)
     if isinstance(outcome, Report):
         try:
             await db.save_report(deps.pool, cui, lang, outcome.model_dump_json(), outcome.created_at)

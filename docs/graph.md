@@ -11,7 +11,6 @@ config:
 graph TD;
 	__start__([<p>__start__</p>]):::first
 	company(company)
-	financials(financials)
 	courts(courts)
 	registry(registry)
 	vies(vies)
@@ -20,8 +19,6 @@ graph TD;
 	eu_funds(eu_funds)
 	sanctions(sanctions)
 	flags(flags)
-	summarize(summarize)
-	verify(verify)
 	compose(compose)
 	__end__([<p>__end__</p>]):::last
 	__start__ --> company;
@@ -29,7 +26,7 @@ graph TD;
 	company -.-> contracts;
 	company -.-> courts;
 	company -.-> eu_funds;
-	company -.-> financials;
+	company -.-> figures\3afinancials;
 	company -.-> registry;
 	company -.-> sanctions;
 	company -.-> tenders;
@@ -37,17 +34,24 @@ graph TD;
 	contracts --> flags;
 	courts --> flags;
 	eu_funds --> flags;
-	financials --> flags;
-	flags --> summarize;
+	figures\3a__end__ --> flags;
+	flags --> compose;
 	registry --> flags;
 	sanctions --> flags;
-	summarize -.-> compose;
-	summarize -.-> verify;
 	tenders --> flags;
-	verify -.-> compose;
-	verify -.-> summarize;
 	vies --> flags;
 	compose --> __end__;
+	subgraph figures
+	figures\3afinancials(financials)
+	figures\3asummarize(summarize)
+	figures\3averify(verify)
+	figures\3a__end__(<p>__end__</p>)
+	figures\3afinancials --> figures\3asummarize;
+	figures\3asummarize -. &nbsp;compose&nbsp; .-> figures\3a__end__;
+	figures\3asummarize -.-> figures\3averify;
+	figures\3averify -. &nbsp;compose&nbsp; .-> figures\3a__end__;
+	figures\3averify -.-> figures\3asummarize;
+	end
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc

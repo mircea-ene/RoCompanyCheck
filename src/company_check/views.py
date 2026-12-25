@@ -201,7 +201,7 @@ def _gaps(report: Report, results: dict[str, SourceResult], lang: Lang) -> list[
     people = results["registry"].representatives
     if people and people.status in ("failed", "not_imported"):
         failed.append(texts["gaps.people"])
-    missing = [texts[f"source.{source}"] for source in FLAG_SOURCES if source not in results]
+    missing = [texts[f"source.{s}"] for s in FLAG_SOURCES if s not in results and s not in report.pending]
     named = (("gaps.failed", failed), ("gaps.partial", partial), ("gaps.missing", missing))
     return [f"⚠️ {texts[key].format(sources=', '.join(sources))}" for key, sources in named if sources]
 
@@ -289,14 +289,16 @@ def _brief(report: Report, results: dict[str, SourceResult], lang: Lang) -> list
     gaps = _gaps(report, results, lang)
     old = [f"⚠️ {note}" for note in result_notes(report, results["registry"], lang)]
     flags = [f"{_MARKS[flag.severity]} {texts[f'flag.{flag.code}.title']}" for flag in report.flags]
-    if not flags:
+    pending = [f"⏳ {texts[f'report.pending.{source}']}" for source in report.pending]
+    # While a source is still being checked, there is no saying that there are no flags.
+    if not flags and not pending:
         mark, none = ("⚠️", "report.no_flags.gaps") if gaps else ("✅", "report.no_flags")
         flags = [f"{mark} {texts['report.flags']}: {texts[none]}"]
     blocks = [
         report_company_lines(report),
-        [*flags, *gaps, *old],
+        [*flags, *pending, *gaps, *old],
         _key_figures(report, results["anaf_financials"], lang),
-        _case_counts(results["courts"], lang),
+        _case_counts(results["courts"], lang) if "courts" in results else [],
         _contract_count(report.result("contracts"), lang),
     ]
     end = closing_line(report, lang)

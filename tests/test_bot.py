@@ -31,6 +31,7 @@ from fakes import CUI, RISE, fake_bot, settings
 
 from company_check import bot as app
 from company_check import db, messages
+from company_check import report as report_module
 from company_check.models import Older, SourceResult
 from company_check.names import search_name
 from company_check.texts import TEXTS
@@ -1511,3 +1512,110 @@ async def test_watching_from_an_older_period_keeps_it_open(chat, sources):
         watch = edit.reply_markup.inline_keyboard[-1][-1].callback_data
         assert watch.startswith(f"{other}:") and watch.endswith(":finances2")
         chat.session.requests[:] = [edit]
+
+
+# --- The report before the courts answer ---
+
+PENDING = "⏳ Court cases are still being checked"
+
+
+@pytest.fixture
+def slow_courts(sources, monkeypatch):
+    """Courts that answer only once the returned event is set, and a short wait for the preliminary report."""
+    monkeypatch.setattr(report_module, "_PRELIMINARY_AFTER_SECONDS", 0.05)
+    release = asyncio.Event()
+    sources.behaviour["courts"] = release.wait
+    return release
+
+
+async def checking(chat, release, shown=PENDING, **options):
+    """Run a check, letting the courts answer once the preliminary report is in the chat."""
+    check = asyncio.create_task(chat.say(str(CUI), **options))
+    await until(lambda: any(shown in text for text in chat.texts()))
+    release.set()
+    return await check
+
+
+@pytest.mark.parametrize(
+    ("language", "pending"),
+    [("en", PENDING), ("ro", "⏳ Dosarele din instanță sunt încă în curs de verificare")],
+)
+async def test_slow_courts_show_the_report_and_then_the_final_one(chat, slow_courts, language, pending):
+    requests = await checking(chat, slow_courts, pending, language=language)
+
+    *_, preliminary, final = requests
+    assert "EXEMPLU SRL" in preliminary.text and pending in preliminary.text
+    assert preliminary.reply_markup is None
+    assert f"{TEXTS[language]['report.flags']}:" not in preliminary.text
+    assert TEXTS[language]["source.courts"] not in preliminary.text.replace(pending[2:], "").lower()
+    assert pending not in final.text and final.reply_markup
+    assert preliminary.message_id == final.message_id
+    assert len(chat.session.of(SendMessage)) == 1
+
+
+async def test_the_preliminary_report_takes_the_place_of_the_list_too(chat, slow_courts):
+    reply = await listed(chat)
+    check = asyncio.create_task(pick(chat, reply))
+    await until(lambda: any(PENDING in text for text in chat.texts()))
+    slow_courts.set()
+    await check
+
+    assert not chat.session.of(SendMessage)
+    assert {edit.message_id for edit in chat.session.of(EditMessageText)} == {LISTED}
+    assert f"list:{CUI}:en" in chat.buttons() and state(chat) == ("brief", "brief")
+
+
+@pytest.mark.parametrize("error", ["network", "bad request", "flood"])
+async def test_a_preliminary_report_that_cannot_be_sent(chat, slow_courts, caplog, error):
+    def fail(method):
+        if isinstance(method, EditMessageText) and PENDING in method.text:
+            slow_courts.set()
+            return {
+                "network": TelegramNetworkError(method, "secret"),
+                "bad request": TelegramBadRequest(method, "secret"),
+                "flood": TelegramRetryAfter(method, "secret", 30),
+            }[error]
+
+    chat.session.fail = fail
+
+    requests = await asyncio.wait_for(chat.say(str(CUI)), 10)
+
+    assert "EXEMPLU SRL" in requests[-1].text and PENDING not in requests[-1].text
+    assert requests[-1].reply_markup and len(chat.session.of(SendMessage)) == 1
+    assert "the preliminary report could not be shown: Telegram" in caplog.text
+    assert "secret" not in caplog.text
+
+
+async def test_a_preliminary_report_that_hangs_does_not_hold_the_final_one(chat, slow_courts, monkeypatch):
+    make_request = chat.session.make_request
+
+    async def hang(bot, method, timeout=None):  # noqa: ASYNC109 - aiogram's signature
+        if isinstance(method, EditMessageText) and PENDING in method.text:
+            slow_courts.set()
+            await asyncio.Event().wait()
+        return await make_request(bot, method, timeout)
+
+    monkeypatch.setattr(chat.session, "make_request", hang)
+
+    requests = await asyncio.wait_for(chat.say(str(CUI)), 10)
+
+    assert "EXEMPLU SRL" in requests[-1].text and requests[-1].reply_markup
+
+
+async def test_progress_does_not_cover_the_preliminary_report(chat, slow_courts):
+    """The courts' progress line comes after it, and is not shown."""
+    requests = await checking(chat, slow_courts)
+
+    first = next(number for number, request in enumerate(requests) if PENDING in request.text)
+    assert len(requests) == first + 2
+
+
+async def test_stopping_the_bot_after_the_preliminary_report_says_interrupted(chat, slow_courts):
+    check = asyncio.create_task(chat.dispatcher.feed_update(chat.bot, message(USER, str(CUI))))
+    await until(lambda: any(PENDING in text for text in chat.texts()))
+
+    check.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await check
+
+    assert chat.texts()[-1] == said("bot.interrupted")

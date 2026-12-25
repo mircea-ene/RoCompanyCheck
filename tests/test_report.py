@@ -40,6 +40,7 @@ from langsmith import utils as langsmith_utils
 from company_check import graph, models, report
 from company_check.models import Company, Older, Refusal, Report, SourceResult
 from company_check.summary import SummaryUnavailable
+from company_check.texts import TEXTS
 
 SOURCES = [
     "anaf_company",
@@ -1071,3 +1072,189 @@ async def test_a_stored_report_without_the_field_still_parses(deps):
     parsed = Report.model_validate_json(json.dumps(stored))
 
     assert parsed.result("anaf_financials").older is None
+
+
+# --- The report before the courts answer ---
+
+
+@pytest.fixture
+def soon(monkeypatch):
+    monkeypatch.setattr(report, "_PRELIMINARY_AFTER_SECONDS", 0.05)
+
+
+def held(sources, source="courts") -> asyncio.Event:
+    """The source answers only once the returned event is set."""
+    release = asyncio.Event()
+    sources.behaviour[source] = release.wait
+    return release
+
+
+async def build_both(deps, on_preliminary, lang="en"):
+    async def on_progress(event):
+        pass
+
+    check = report.build_report(CUI, lang, deps, on_progress, on_preliminary=on_preliminary)
+    return await asyncio.wait_for(check, 10)
+
+
+async def test_slow_courts_give_a_report_before_the_final_one(deps, sources, claude, soon):
+    release = held(sources)
+    early, stored = [], []
+
+    async def on_preliminary(result):
+        early.append(result)
+        stored.append(await report.load_latest(deps.pool, CUI, "en"))
+        release.set()
+
+    final = await build_both(deps, on_preliminary)
+
+    (preliminary,) = early
+    assert preliminary.pending == ["courts"] and preliminary.result("courts") is None
+    assert [r.source for r in preliminary.results] == [source for source in SOURCES if source != "courts"]
+    assert texts(preliminary) == [RISE_SHOWN]
+    assert stored == [None]
+    assert final.pending == [] and final.result("courts").status == "ok"
+    assert RISE_SHOWN in texts(final) and TEXTS["en"]["summary.no_flags"] in texts(final)
+    assert await report.load_latest(deps.pool, CUI, "en") == final
+    assert len(claude.requests) == 1
+
+
+async def test_the_preliminary_report_has_the_flags_of_the_finished_sources(deps, sources, soon):
+    release = held(sources)
+    sources.results["anaf_company"] = company(inactive=True)
+    early = []
+
+    async def on_preliminary(result):
+        early.append(result)
+        release.set()
+
+    await build_both(deps, on_preliminary)
+
+    assert [flag.code for flag in early[0].flags] == ["inactive_anaf"]
+
+
+@pytest.mark.parametrize("wait", [0, 0.1])
+async def test_courts_that_answer_in_time_give_only_the_final_report(deps, sources, monkeypatch, wait):
+    monkeypatch.setattr(report, "_PRELIMINARY_AFTER_SECONDS", 1)
+    sources.behaviour["courts"] = lambda: asyncio.sleep(wait)
+    early = []
+
+    async def on_preliminary(result):
+        early.append(result)
+
+    final = await build_both(deps, on_preliminary)
+
+    assert early == [] and final.pending == []
+
+
+async def test_the_wait_starts_only_when_the_summary_is_written(deps, sources, claude, soon):
+    release = held(sources)
+    parse = claude.parse
+
+    async def slow(**request):
+        await asyncio.sleep(0.2)
+        return await parse(**request)
+
+    claude.parse = slow
+    early = []
+
+    async def on_preliminary(result):
+        early.append(texts(result))
+        release.set()
+
+    await build_both(deps, on_preliminary)
+
+    assert early == [[RISE_SHOWN]]
+
+
+async def test_a_source_slower_than_the_summary_is_waited_for_too(deps, sources, soon):
+    release = held(sources)
+    sources.behaviour["tenders"] = lambda: asyncio.sleep(0.2)
+    early = []
+
+    async def on_preliminary(result):
+        early.append(result)
+        release.set()
+
+    await build_both(deps, on_preliminary)
+
+    assert early[0].result("tenders") is not None
+
+
+async def test_courts_that_fail_late_give_a_final_report_that_says_so(deps, sources, soon):
+    release = held(sources)
+    sources.results["courts"] = failed("courts")
+    early = []
+
+    async def on_preliminary(result):
+        early.append(result)
+        release.set()
+
+    final = await build_both(deps, on_preliminary)
+
+    gap = TEXTS["en"]["summary.failed"].format(sources=TEXTS["en"]["source.courts"])
+    assert gap in texts(final) and gap not in texts(early[0])
+
+
+async def test_a_slow_preliminary_callback_does_not_delay_the_final_report(deps, sources, soon):
+    release = held(sources)
+    cancelled = []
+
+    async def on_preliminary(result):
+        release.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    final = await build_both(deps, on_preliminary)
+
+    assert final.result("courts").status == "ok" and cancelled == [True]
+
+
+async def test_a_failing_preliminary_callback_is_logged_by_its_kind(deps, sources, soon, caplog):
+    release = held(sources)
+
+    async def on_preliminary(result):
+        release.set()
+        raise RuntimeError("EXEMPLU SRL")
+
+    final = await build_both(deps, on_preliminary)
+
+    assert final.pending == []
+    assert "the preliminary report could not be shown: RuntimeError" in caplog.text
+    assert "EXEMPLU" not in caplog.text
+
+
+@pytest.mark.parametrize("while_", ["waiting", "shown"])
+async def test_a_cancelled_check_stops_the_preliminary_report_too(deps, sources, claude, monkeypatch, while_):
+    monkeypatch.setattr(report, "_PRELIMINARY_AFTER_SECONDS", 0.2 if while_ == "waiting" else 0.05)
+    held(sources)
+    reached, events = asyncio.Event(), []
+
+    async def on_preliminary(result):
+        events.append("called")
+        reached.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            events.append("cancelled")
+            raise
+
+    task = asyncio.create_task(build_both(deps, on_preliminary))
+    if while_ == "waiting":
+        async with asyncio.timeout(5):
+            while not claude.requests:  # noqa: ASYNC110 - there is no event to wait for
+                await asyncio.sleep(0.01)
+    else:
+        await asyncio.wait_for(reached.wait(), 5)
+    before = asyncio.all_tasks()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.3)
+
+    assert events == ([] if while_ == "waiting" else ["called", "cancelled"])
+    assert all(other.done() for other in before - {asyncio.current_task()})

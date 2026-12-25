@@ -27,8 +27,8 @@ from company_check.sources import anaf, balances, courts, funds, onrc, sanctions
 from company_check.summary import SummaryUnavailable, TooFewFigures, summarize, template_summary, verify
 from company_check.texts import Lang
 
-# The nodes that run at the same time, once the company is known.
-_FETCHING = ("financials", "courts", "registry", "vies", "contracts", "tenders", "eu_funds", "sanctions")
+# The nodes that run at the same time, once the company is known. "figures" is the balance sheets and their summary.
+FETCHING = ("figures", "courts", "registry", "vies", "contracts", "tenders", "eu_funds", "sanctions")
 # The first summary and one repair.
 _ATTEMPTS = 2
 
@@ -96,6 +96,22 @@ class CheckState(TypedDict):
     summary: list[Sentence]
 
 
+class _FiguresInput(TypedDict):
+    """What the branch of the figures starts from. Not the results: it would give them back a second time."""
+
+    cui: int
+    lang: Lang
+    sentences: list[Sentence]
+    problems: list[str]
+    attempts: int
+
+
+class _FiguresOutput(TypedDict):
+    results: list[SourceResult]
+    sentences: list[Sentence]
+    summary_failed: bool
+
+
 async def _checked[T](source: str, fetch: Awaitable[T], failed: Callable[[SourceResult], T]) -> T:
     """The fetchers report their own failures. Anything they let through fails this source, not the whole check."""
     try:
@@ -110,11 +126,13 @@ def _finished(result: SourceResult, older: OlderOnly | None = None) -> dict:
     return {"results": [result]}
 
 
-def build_graph(deps: Deps) -> CompiledStateGraph:
+def build_graph(deps: Deps, courts_done: asyncio.Event | None = None) -> CompiledStateGraph:
     """The compiled workflow of one check.
 
     Run it only through `report.build_report`, which keeps LangSmith tracing off. Invoked directly, it is traced
     whenever the environment or a LangChain context asks for that, which would send report data to a third party.
+
+    `courts_done` is set once the courts have answered.
     """
 
     async def company(state: CheckState) -> dict:
@@ -126,7 +144,7 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
     def after_company(state: CheckState) -> list[str] | str:
         if state["company"] is None or not state["company"].is_legal_entity:
             return END
-        return list(_FETCHING)
+        return list(FETCHING)
 
     async def source(name: str, fetch: Awaitable[SourceResult]) -> dict:
         return _finished(await _checked(name, fetch, lambda failed: failed))
@@ -142,7 +160,10 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
         return _finished(result, older_only(result, deps.today()))
 
     async def court_cases(state: CheckState) -> dict:
-        return await source("courts", courts.fetch_cases(deps.http, state["company"].name))
+        update = await source("courts", courts.fetch_cases(deps.http, state["company"].name))
+        if courts_done:
+            courts_done.set()
+        return update
 
     async def registry(state: CheckState) -> dict:
         async def fetch() -> SourceResult:
@@ -208,10 +229,19 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
     def compose(state: CheckState) -> dict:
         return {"summary": template_summary(state["results"], state["flags"], state["lang"], state["sentences"])}
 
+    # A graph of its own, so that the summary does not wait for the other sources.
+    figures = StateGraph(CheckState, input_schema=_FiguresInput, output_schema=_FiguresOutput)
+    for name, node in (("financials", financials), ("summarize", ask_claude), ("verify", check_drafts)):
+        figures.add_node(name, node)
+    figures.add_edge(START, "financials")
+    figures.add_edge("financials", "summarize")
+    figures.add_conditional_edges("summarize", after_summarize, {"verify": "verify", "compose": END})
+    figures.add_conditional_edges("verify", after_verify, {"summarize": "summarize", "compose": END})
+
     builder = StateGraph(CheckState)
     for name, node in (
         ("company", company),
-        ("financials", financials),
+        ("figures", figures.compile()),
         ("courts", court_cases),
         ("registry", registry),
         ("vies", vat_number),
@@ -220,17 +250,13 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
         ("eu_funds", eu_projects),
         ("sanctions", sanctions_list),
         ("flags", flags),
-        ("summarize", ask_claude),
-        ("verify", check_drafts),
         ("compose", compose),
     ):
         builder.add_node(name, node)
     builder.add_edge(START, "company")
-    builder.add_conditional_edges("company", after_company, [*_FETCHING, END])
-    builder.add_edge(list(_FETCHING), "flags")
-    builder.add_edge("flags", "summarize")
-    builder.add_conditional_edges("summarize", after_summarize, ["verify", "compose"])
-    builder.add_conditional_edges("verify", after_verify, ["summarize", "compose"])
+    builder.add_conditional_edges("company", after_company, [*FETCHING, END])
+    builder.add_edge(list(FETCHING), "flags")
+    builder.add_edge("flags", "compose")
     builder.add_edge("compose", END)
     return builder.compile()
 
@@ -238,7 +264,7 @@ def build_graph(deps: Deps) -> CompiledStateGraph:
 def mermaid_document() -> str:
     """The text of docs/graph.md, drawn from the compiled graph without any network access."""
     # Drawing runs no node, so the graph needs no dependencies.
-    diagram = build_graph(cast(Deps, None)).get_graph().draw_mermaid()
+    diagram = build_graph(cast(Deps, None)).get_graph(xray=True).draw_mermaid()
     return (
         "# The check workflow\n\n"
         "Generated from the code. To update it: `company-check graph > docs/graph.md`.\n\n"

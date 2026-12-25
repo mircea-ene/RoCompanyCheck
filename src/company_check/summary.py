@@ -375,10 +375,10 @@ def _other_statuses(facts: dict[str, Fact], flags: Sequence[Flag], lang: Lang) -
     return sentences
 
 
-def _source_gaps(results: Sequence[SourceResult], lang: Lang) -> list[Sentence]:
+def _source_gaps(results: Sequence[SourceResult], lang: Lang, pending: Sequence[str]) -> list[Sentence]:
     """Name the sources that failed, gave no result, were checked only in part, or do not know the company."""
     checked = {result.source: result for result in results if result.status != "failed"}
-    failed = [source for source in SOURCES if source not in checked]
+    failed = [source for source in SOURCES if source not in checked and source not in pending]
     partial = [source for source in SOURCES if source in checked and checked[source].partial]
     sentences = [
         _sentence(lang, key, sources=", ".join(TEXTS[lang][f"source.{source}"] for source in sources))
@@ -466,20 +466,25 @@ def _history(results: Sequence[SourceResult], lang: Lang) -> list[Sentence]:
 
 
 def template_summary(
-    results: Sequence[SourceResult], flags: Sequence[Flag], lang: Lang, financial: Sequence[Sentence] = ()
+    results: Sequence[SourceResult],
+    flags: Sequence[Flag],
+    lang: Lang,
+    financial: Sequence[Sentence] = (),
+    pending: Sequence[str] = (),
 ) -> list[Sentence]:
     """Return the whole summary: what code says about flags, statuses and sources, then the figures.
 
     `financial` are the sentences that `verify` kept. One that says no more than the figures a flag sentence already
     gave is left out. If none is left, code writes the newest figures, leaving out the same ones. The history of the
-    figures comes last.
+    figures comes last. A source in `pending` is still being checked: it has not failed, and without it nothing is
+    said about there being no flags.
     """
     facts = facts_by_id(results)
     sentences = [sentence for flag in flags for sentence in _flag_sentences(flag, facts, lang)]
-    if not flags and any(result.status != "failed" for result in results):
+    if not flags and not pending and any(result.status != "failed" for result in results):
         sentences.append(_sentence(lang, "summary.no_flags.gaps" if has_gaps(results) else "summary.no_flags"))
     sentences += _other_statuses(facts, flags, lang)
-    sentences += _source_gaps(results, lang)
+    sentences += _source_gaps(results, lang, pending)
     stated = {fact_id for flag in flags if flag.code in _FLAGS_WITH_FIGURES for fact_id in flag.fact_ids}
 
     def unsaid(figures: Sequence[Sentence]) -> list[Sentence]:

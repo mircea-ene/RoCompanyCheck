@@ -1717,3 +1717,41 @@ def test_the_sources_with_many_unchecked_years_fit_a_message(lang):
     results = [changed if r.source == sheets.source else r for r in report.results]
     report = report.model_copy(update={"results": results})
     assert messages.visible_length(raw(report, "sources", lang)) <= messages.MESSAGE_LIMIT
+
+
+# --- The report before the courts answer ---
+
+
+def preliminary(lang="en", **values) -> Report:
+    report = make(lang=lang, **values)
+    results = [result for result in report.results if result.source != "courts"]
+    flags = evaluate(results, TODAY)
+    sentences = template_summary(results, flags, lang, pending=["courts"])
+    return report.model_copy(update={"results": results, "flags": flags, "sentences": sentences, "pending": ["courts"]})
+
+
+@pytest.mark.parametrize("lang", ["ro", "en"])
+def test_a_pending_source_is_neither_clean_nor_failed_nor_missing(lang):
+    texts = TEXTS[lang]
+
+    report = preliminary(lang)
+    text = read(report, "brief", lang)
+
+    assert f"⏳ {texts['report.pending.courts']}\n" in text
+    assert f"{texts['report.flags']}:" not in text
+    assert texts["summary.no_flags"] not in text and texts["summary.no_flags.gaps"] not in text
+    # The courts are named only by the line that says they are pending.
+    rest = text.replace(texts["report.pending.courts"], "")
+    assert texts["source.courts"] not in rest.lower() and texts["key.cases"] not in rest
+    assert "✅" not in text and "⚠️" not in text
+
+
+def test_a_preliminary_report_keeps_the_flags_and_names_the_other_gaps():
+    loss = YEAR | {"net_profit": 0, "net_loss": 5}
+    report = preliminary(balance=financials({2025: loss}), registered=failed("registry"))
+
+    text = read(report, "brief")
+
+    assert f"{TEXTS['en']['flag.net_loss.title']}\n⏳ Court cases are still being checked\n⚠️" in text
+    gap = TEXTS["en"]["gaps.failed"].format(sources=TEXTS["en"]["source.registry"])
+    assert gap in text and "courts" not in text.lower().replace("court cases are still", "")

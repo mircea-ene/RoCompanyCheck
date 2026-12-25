@@ -207,11 +207,19 @@ class _Progress:
         self.bot, self.message, self.lang = bot, message, lang
         self.lines = [TEXTS[lang]["bot.checking"].format(cui=f"<code>{cui}</code>"), ""]
         self.paused_until = 0.0
+        self.preliminary = False
+
+    async def show_preliminary(self, report: Report) -> None:
+        """Put the report without the slow source where the progress is. Only by editing: it has no buttons."""
+        self.preliminary = True
+        first, *rest = messages.split(views.view(report, "brief", self.lang))
+        if not rest:
+            await _edit(self.bot, self.message, first)
 
     async def __call__(self, event: Progress) -> None:
         self.lines.append(f"• {source_line(event.source, event.status, self.lang, event.older)}")
         now = asyncio.get_running_loop().time()
-        if now < self.paused_until:
+        if self.preliminary or now < self.paused_until:
             return
         try:
             await _edit(self.bot, self.message, "\n".join(self.lines))
@@ -342,7 +350,8 @@ class _Handlers:
         # If there is no report, the buttons of the list let the user try again or choose another company.
         keyboard, section = choices and choices.keyboard, _LIST if choices else ""
         try:
-            outcome = await build_report(cui, lang, self.deps, _Progress(bot, message, cui, lang))
+            progress = _Progress(bot, message, cui, lang)
+            outcome = await build_report(cui, lang, self.deps, progress, on_preliminary=progress.show_preliminary)
             if isinstance(outcome, Report):
                 lines = views.view(outcome, "brief", lang)
                 watched = await db.is_watched(self.deps.pool, user_id, cui)
