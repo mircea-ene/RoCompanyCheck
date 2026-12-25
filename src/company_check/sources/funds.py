@@ -10,7 +10,6 @@ import asyncio
 import io
 import logging
 import re
-import unicodedata
 from collections.abc import Iterator
 from contextlib import aclosing
 from datetime import date, datetime
@@ -22,7 +21,7 @@ import httpx
 from python_calamine import CalamineWorkbook
 
 from company_check.models import Project, Projects, SourceResult
-from company_check.names import legal_form, normalize_name, search_name, without_status
+from company_check.names import cut_at_form, legal_form, normalize_name, search_name, up_to_form, without_status
 from company_check.sources.common import (
     DATA_GOV_RO,
     DATASET_URL,
@@ -75,20 +74,6 @@ _HEADER_ROWS = 20
 _TRANSLATED_TITLE = "project title"
 # One programme writes the beneficiary, its CUI and the partners in one cell.
 _LEADER = re.compile(r"\s*L\s*:\s*(.+?)(?:\s*\bCUI\b\s*\d*)?\s*(?:;\s*PARTENERI\b.*)?", re.IGNORECASE | re.DOTALL)
-
-# A legal form that a place or a remark can follow, at the end of the part of a name before those. "sa" and "să" are
-# also words and "s.a." means "and others", so the short forms count only in capitals. SCS and SCA are left out: they
-# cannot be told from "S.C." and an initial. Nor is a form what follows an initial with a dot, as in "C.A.S.A.", or a
-# hyphen in a word, as in "MA-RA".
-_FORM_WRITTEN = re.compile(
-    r"(?<![^\W_])(?<!\b[^\W_]\.)(?<![^\W_][-\u2010\u2011])"
-    r"(?:(?i:S\W{0,2}R\W{0,2}L|LIMITAT\w|AC[TȚŢ]IUNI)|S\W{0,2}A|S\W{0,2}N\W{0,2}C|R\W{0,2}A)$"
-)
-# More initials after it, as in "S.A.R.L.".
-_MORE_INITIALS = re.compile(r"\.[^\W\d_]\b")
-# The short forms can also start a word with a hyphen. SRL cannot, and has "-D" after it.
-_SHORT_FORMS = ("SA", "SNC", "RA")
-_JOINED = re.compile(r"[-\u2010\u2011][^\W_]")
 
 # How the lists write sole traders, family businesses and the practices of doctors, lawyers and notaries. For a
 # normalised name.
@@ -238,18 +223,8 @@ def _form(name: str) -> str:
 
 def _cut(name: str) -> tuple[str, str] | None:
     """The name for searching and the legal form of a name that goes on after its form, such as with a place."""
-    name = unicodedata.normalize("NFC", name)
-    for word in re.finditer(r"[^\W_]+", name):
-        start = name[: word.end()]
-        if (
-            _FORM_WRITTEN.search(start)
-            and not _MORE_INITIALS.match(name, word.end())
-            and (form := _form(start))
-            and not (form in _SHORT_FORMS and _JOINED.match(name, word.end()))
-            and (key := search_name(start))
-        ):
-            return f" {key} ", form
-    return None
+    start = cut_at_form(name)
+    return start and (f" {search_name(start)} ", _form(start))
 
 
 def _is_sole_trader(name: str) -> bool:
@@ -513,23 +488,31 @@ def _own_forms(cui: int, name: str, names: list[tuple[int, str]]) -> list[str]:
     return [] if "" in others or len(own) > 1 else list(own - {""} - others)
 
 
+async def _in_registry(connection: asyncpg.Connection, cui: int, name: str) -> tuple[str, list[tuple[int, str]]]:
+    """The name without the state of the company, which ANAF can give with it, and `names` as `_own_forms` needs them.
+
+    If the registry has the company under the whole name, all of it is the name. What follows the legal form is left out
+    only if the registry has the company so: otherwise the shorter name can be another company's.
+    """
+    # Not in a transaction: in it, names that a finishing import has just put there would be invisible.
+    stated = without_status(name)
+    owners = {}
+    for written in dict.fromkeys((name, stated, up_to_form(name) or stated)):
+        rows = await connection.fetch(_OWNERS_QUERY, f" {search_name(written)} ", timeout=10)
+        owners[written] = [(row["cui"], row["name"]) for row in rows]
+        if any(owner == cui for owner, _ in owners[written]):
+            return written, owners[written]
+    return stated, owners[stated]
+
+
 async def fetch_projects(pool: asyncpg.Pool, cui: int, name: str) -> SourceResult:
     """Return how many projects the lists have under exactly this name and legal form, and the newest.
 
     Those that can be another company's are only counted: the name is also that of another, or the form differs."""
     try:
         async with pool.acquire(timeout=10) as connection:
-            # ANAF can give the state of the company with its name, such as "- in insolventa". If the registry has the
-            # company under the whole name, the words are part of it: without them it can be another company's.
-            for written in dict.fromkeys((name, without_status(name))):
-                search = f" {search_name(written)} "
-                # Not in the transaction below: in it, names that a finishing import has just put there would be
-                # invisible.
-                rows = await connection.fetch(_OWNERS_QUERY, search, timeout=10)
-                names = [(row["cui"], row["name"]) for row in rows]
-                if any(owner == cui for owner, _ in names):
-                    break
-            name = written
+            name, names = await _in_registry(connection, cui, name)
+            search = f" {search_name(name)} "
             forms = _own_forms(cui, name, names)
             # These queries see the same data, also if an import finishes meanwhile.
             async with connection.transaction(isolation="repeatable_read", readonly=True):

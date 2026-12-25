@@ -1,6 +1,6 @@
 import pytest
 
-from company_check.names import search_name, without_status
+from company_check.names import before_state, search_name, up_to_form, without_status
 
 
 @pytest.mark.parametrize(
@@ -45,3 +45,44 @@ def test_what_is_left_of_a_name(written, expected):
 )
 def test_the_state_of_a_company_is_not_part_of_its_name(written, name):
     assert without_status(written) == name
+
+
+@pytest.mark.parametrize(
+    ("written", "name"),
+    [
+        ("EXEMPLU S.R.L. - ÎN CONCORDAT PREVENTIV", "EXEMPLU S.R.L."),
+        ("EXEMPLU SA, orice urmează", "EXEMPLU SA,"),
+        ("EXEMPLU SOCIETATE PE ACȚIUNI RADIATĂ", "EXEMPLU SOCIETATE PE ACȚIUNI"),
+        # With a legal form at the end, nothing follows the name.
+        ("EXEMPLU SRL", None),
+        ("EXEMPLU SA MEDIA SRL", None),
+        ("CONSULTANȚĂ ÎN INSOLVENȚĂ SRL", None),
+        # These only look like a legal form, or have no name before it.
+        ("EXEMPLU sa fie bine", None),
+        ("MA-RA EXEMPLU", None),
+        ("EXEMPLU SA-MA", None),
+        ("SRL EXEMPLU", None),
+        ("EXEMPLU - RADIATĂ", None),
+    ],
+)
+def test_a_name_up_to_its_legal_form(written, name):
+    found = up_to_form(written)
+    assert (found and search_name(found)) == (name and search_name(name))
+
+
+@pytest.mark.parametrize(
+    ("written", "name"),
+    [
+        ("Exemplu Țesături - RADIATĂ", "EXEMPLU TESATURI"),
+        ("EXEMPLU, societate în dizolvare", "EXEMPLU"),
+        ("EXEMPLU S.C.S. SUSPENDATĂ", "EXEMPLU SCS"),
+        ("EXEMPLU RADIATĂ SRL", None),
+        ("CONSULTANȚĂ ÎN INSOLVENȚĂ SRL", None),
+        ("EXEMPLU ÎN CONSTRUCȚII", None),
+        ("RADIATĂ", None),
+        ("EXEMPLU RADIATOARE", None),
+        ("EXEMPLU", None),
+    ],
+)
+def test_a_name_before_a_state(written, name):
+    assert before_state(written) == name

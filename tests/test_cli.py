@@ -253,6 +253,21 @@ def test_find_failure_does_not_leak(find, caplog):
     assert "find failed: OSError" in caplog.text and "hunter2" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("command", "said"),
+    [
+        ("import-onrc", "this date, or newer ones"),
+        ("import-contracts", "or newer ones"),
+        ("import-eu-funds", "cannot be read now"),
+        ("import-sanctions", "older or much shorter"),
+    ],
+)
+def test_the_help_says_all_that_force_accepts(capsys, command, said):
+    with pytest.raises(SystemExit):
+        cli.main([command, "--help"])
+    assert said in " ".join(capsys.readouterr().out.split())
+
+
 def test_without_a_command_prints_help(capsys):
     cli.main([])
 

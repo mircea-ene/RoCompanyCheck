@@ -13,6 +13,24 @@ _OWN_STATUS = re.compile(
 )
 # What stands around names, or parts of them.
 _QUOTES = re.compile("''|[\"\u201c\u201d\u201e\u00ab\u00bb]")
+# A legal form that a place or a remark can follow, at the end of the part of a name before those. "sa" and "să" are
+# also words and "s.a." means "and others", so the short forms count only in capitals. SCS and SCA are left out: they
+# cannot be told from "S.C." and an initial. Nor is a form what follows an initial with a dot, as in "C.A.S.A.", or a
+# hyphen in a word, as in "MA-RA".
+_FORM_WRITTEN = re.compile(
+    r"(?<![^\W_])(?<!\b[^\W_]\.)(?<![^\W_][-\u2010\u2011])"
+    r"(?:(?i:S\W{0,2}R\W{0,2}L|LIMITAT\w|AC[TȚŢ]IUNI)|S\W{0,2}A|S\W{0,2}N\W{0,2}C|R\W{0,2}A)$"
+)
+# More initials after it, as in "S.A.R.L.".
+_MORE_INITIALS = re.compile(r"\.[^\W\d_]\b")
+# The short forms can also start a word with a hyphen. SRL cannot, and has "-D" after it.
+_SHORT_FORMS = ("SA", "SNC", "RA")
+_JOINED = re.compile(r"[-\u2010\u2011][^\W_]")
+# The state of a company, for a normalised name. More can follow, such as the same in other languages.
+_STATE = re.compile(
+    r"^(.+?) (SOCIETATE )?(RADIATA|SUSPENDATA|DIZOLVATA|(IN|EN) (INSOLVEN|FALIMENT|BANKRUPTCY|FAILLITE|LICHIDARE"
+    r"|LIQUIDATION|DIZOLVARE|REORGANIZARE|CONCORDAT|PROCEDUR)\w*)\b"
+)
 
 
 def fold_upper(text: str) -> str:
@@ -49,3 +67,37 @@ def without_status(company_name: str) -> str:
     plain = "".join(fold_upper(char)[:1] or char for char in name)
     status = _OWN_STATUS.search(plain)
     return name[: status.start()] if status else name
+
+
+def cut_at_form(name: str) -> str | None:
+    """The name as written, up to its first legal form, whatever follows. None if it has no form that is surely one."""
+    name = unicodedata.normalize("NFC", name)
+    for word in re.finditer(r"[^\W_]+", name):
+        start = name[: word.end()]
+        if (
+            _FORM_WRITTEN.search(start)
+            and not _MORE_INITIALS.match(name, word.end())
+            and (form := legal_form(start))
+            and not (form in _SHORT_FORMS and _JOINED.match(name, word.end()))
+            and search_name(start)
+        ):
+            return start
+    return None
+
+
+def up_to_form(name: str) -> str | None:
+    """The name up to its legal form, if something follows it. Nothing does if a form is at the end: "X SA MEDIA SRL".
+
+    What follows can be the state of the company, in any words, but also a part of its name.
+    """
+    return None if legal_form(name) else cut_at_form(name)
+
+
+def before_state(name: str) -> str | None:
+    """The normalised name before the state of the company, if it ends with one and has no legal form after it.
+
+    Unlike `without_status`, this knows more states, and whatever follows them. The words can also be a part of the
+    name.
+    """
+    state = None if legal_form(name) else _STATE.search(normalize_name(name))
+    return state[1] if state else None

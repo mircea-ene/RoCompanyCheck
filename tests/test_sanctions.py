@@ -221,6 +221,19 @@ async def test_a_later_list_that_is_a_little_smaller_is_refused_unless_forced(po
     await assert_import_fails_and_keeps_the_data(pool, broken, CutOffError, force=True)
 
 
+async def test_the_floor_holds_for_a_later_list_too(pool, monkeypatch):
+    """Small steps, each within the share, must not lead below it."""
+    await run(pool, Server(*(row(f"EXEMPLU {number}", number) for number in range(1, 101))))
+    monkeypatch.setattr(sanctions, "MIN_NAMES", 99)
+
+    server = Server(*LATER[:98])
+    await assert_import_fails_and_keeps_the_data(pool, server, CutOffError, "98 names, expected 99.*use --force")
+
+    assert await run(pool, server, force=True) == date(2026, 12, 19)
+    # The same list again is no new one.
+    assert await run(pool, server) == date(2026, 12, 19)
+
+
 async def test_a_later_list_with_fewer_organisations_is_refused_whatever_the_number_of_names(pool):
     many = [row(f"ALT NUME {number}", 1, day="19/12/2026") for number in range(100)]
     await run(pool, Server(*(row(f"EXEMPLU {number}", number) for number in range(1, 101))))
@@ -462,6 +475,50 @@ async def test_words_such_as_a_state_that_are_part_of_a_name_are_compared(pool):
     }
     # Without a legal form nothing tells whether they are, so either name is a match.
     assert values(await match(pool, "CONSULTANȚĂ ÎN INSOLVENȚĂ"))["sanctions.matches"] == 2
+
+
+STATES = [
+    "- ÎN INSOLVENȚĂ, IN INSOLVENCY",
+    "- ÎN INSOLVENȚĂ, IN INSOLVENCY, EN PROCEDURE COLLECTIVE",
+    "- IN FALIMENT, IN BANKRUPTCY, EN FAILLITE",
+    "ÎN LICHIDARE VOLUNTARĂ",
+    "- ÎN CONCORDAT PREVENTIV",
+    "- SUSPENDATĂ",
+    "ÎN PROCEDURA INSOLVENȚEI",
+    "- RADIATĂ",
+    "(ÎN DIZOLVARE)",
+]
+
+
+@pytest.mark.parametrize("state", STATES)
+@pytest.mark.parametrize(
+    "name", ["EXEMPLU LISTAT SRL", "S.C. EXEMPLU LISTAT S.A.", "EXEMPLU LISTAT SCS", "EXEMPLU LISTAT"]
+)
+async def test_no_wording_of_the_state_hides_a_match(pool, name, state):
+    await run(pool, Server(row(), row("ALTUL", 2)))
+
+    result = await match(pool, f"{name} {state}")
+
+    assert (result.status, values(result)) == ("ok", {"sanctions.matches": 1, "sanctions.reference.1": "EU.1.10"})
+
+
+@pytest.mark.parametrize(
+    "name", ["EXEMPLU SA MEDIA SRL", "EXEMPLU RADIATĂ SRL", "EXEMPLU ÎN DIZOLVARE SRL", "EXEMPLU-SA"]
+)
+async def test_a_name_that_ends_with_its_legal_form_is_not_cut(pool, name):
+    await run(pool, Server(row("EXEMPLU"), row("EXEMPLU SA MEDIA", 2)))
+
+    matches = {"EXEMPLU SA MEDIA SRL": 1, "EXEMPLU-SA": 1}.get(name, 0)
+    assert values(await match(pool, name))["sanctions.matches"] == matches
+
+
+async def test_a_key_that_is_too_short_does_not_stop_the_others(pool):
+    await run(pool, Server(row("A SA BETA"), row("GAMA", 2)))
+
+    assert values(await match(pool, "A SA BETA"))["sanctions.matches"] == 1
+    # That "A" is not on the list cannot be said.
+    for name in ("A SA GAMA", "A SRL - RADIATĂ", "A - RADIATĂ"):
+        assert (await match(pool, name)).status == "failed"
 
 
 @pytest.mark.parametrize("name", ["X SRL ÎN FALIMENT", "SRL - ÎN INSOLVENȚĂ"])

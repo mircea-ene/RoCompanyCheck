@@ -34,6 +34,7 @@ from company_check import cli
 from company_check.details import sections
 from company_check.models import Company, CourtParty, Report, Representative, Sentence, SourceResult
 from company_check.pdf import render_pdf
+from company_check.presentation import summary_texts
 from company_check.rules import evaluate
 from company_check.texts import TEXTS
 
@@ -565,6 +566,19 @@ def test_no_flags_in_a_report_from_before_the_sanctions_list(lang):
         assert (squashed(texts["summary.no_flags"]) in written) == whole
         assert (squashed(texts["summary.no_flags.gaps"]) in written) != whole
     assert old.model_dump_json() == stored
+
+
+@pytest.mark.parametrize(
+    "stored",
+    ["None of the automatic checks raised a flag.", "Niciuna dintre verificările automate nu a ridicat un semnal."],
+)
+def test_the_stored_wording_of_no_flags_is_still_recognised(stored):
+    """Stored reports have these very words. If the text changes, `summary_texts` must know the old ones too."""
+    old = make().model_copy(update={"results": healthy()[:-1], "sentences": [Sentence(text=stored, fact_ids=[])]})
+
+    (shown,) = summary_texts(old)
+
+    assert shown in [texts["summary.no_flags.gaps"] for texts in TEXTS.values()]
 
 
 @pytest.mark.parametrize("lang", ["ro", "en"])

@@ -995,6 +995,9 @@ async def test_a_company_whose_name_has_such_words_is_stored(registered, portal,
         (NAME, "EXEMPLU PROIECTE SRL - ÎN INSOLVENȚĂ"),
         (NAME, "EXEMPLU PROIECTE SRL ÎN LICHIDARE"),
         ("EXEMPLU PROIECTE SA", "EXEMPLU PROIECTE SA - societate în faliment"),
+        (NAME, "EXEMPLU PROIECTE SRL - ÎN INSOLVENȚĂ, IN INSOLVENCY, EN PROCEDURE COLLECTIVE"),
+        (NAME, "EXEMPLU PROIECTE S.R.L. ÎN PROCEDURA INSOLVENȚEI"),
+        ("EXEMPLU PROIECTE SA", "EXEMPLU PROIECTE SA - RADIATĂ"),
     ],
 )
 async def test_the_state_that_anaf_gives_with_the_name_does_not_hide_the_projects(registered, portal, company, name):
@@ -1007,6 +1010,19 @@ async def test_the_state_that_anaf_gives_with_the_name_does_not_hide_the_project
     # The form, which tells the two companies apart, is found too.
     assert (result.status, result.projects.total, result.projects.unclear) == ("ok", 1, 1)
     assert not result.projects.unlisted
+
+
+@pytest.mark.parametrize("name", ["EXEMPLU PROIECTE SRL CLUJ", "EXEMPLU PROIECTE SRL MEDIA SA"])
+async def test_what_follows_the_legal_form_is_left_out_only_if_the_registry_does_so(registered, portal, name):
+    """Otherwise it may be part of the name, and the shorter one is another company's."""
+    await register(registered, (OTHER, NAME))
+    portal.only(row(NAME))
+    await run(registered, portal)
+
+    result = await funds.fetch_projects(registered, OWN, name)
+
+    assert (result.status, result.partial) == ("not_found", True)
+    assert (result.projects.total, result.projects.unclear, result.projects.unlisted) == (0, 0, True)
 
 
 @pytest.mark.parametrize("name", ["CONSULTANȚĂ ÎN INSOLVENȚĂ", "CONSULTANȚĂ ÎN INSOLVENȚĂ SRL"])

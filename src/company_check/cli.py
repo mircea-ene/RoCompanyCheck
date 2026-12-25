@@ -149,15 +149,27 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="company-check", description="Check Romanian companies from Telegram.")
     commands = parser.add_subparsers(dest="command")
     import_onrc = commands.add_parser("import-onrc", help="import the trade registry from data.gov.ro")
-    import_onrc.add_argument("--force", action="store_true", help="import even if this file date is already there")
+    import_onrc.add_argument(
+        "--force", action="store_true", help="import even if files of this date, or newer ones, are already there"
+    )
     import_contracts = commands.add_parser("import-contracts", help="import the public contracts from data.gov.ro")
-    import_contracts.add_argument("--force", action="store_true", help="import even if these files are already there")
+    import_contracts.add_argument(
+        "--force", action="store_true", help="import even if these files, or newer ones, are already there"
+    )
     import_funds = commands.add_parser(
         "import-eu-funds", help="import the EU-funded projects from data.gov.ro, after the trade registry"
     )
-    import_funds.add_argument("--force", action="store_true", help="import even if these files are already there")
+    import_funds.add_argument(
+        "--force",
+        action="store_true",
+        help="import even if these files are already there, or a list imported before cannot be read now",
+    )
     import_sanctions = commands.add_parser("import-sanctions", help="import the EU sanctions list")
-    import_sanctions.add_argument("--force", action="store_true", help="import even if this list is already there")
+    import_sanctions.add_argument(
+        "--force",
+        action="store_true",
+        help="import even if this list is already there, or is older or much shorter than the one that is there",
+    )
     check = commands.add_parser("check", help="check one company and print the report")
     check.add_argument("cui", help="the company's CUI, with or without RO")
     check.add_argument("--lang", choices=("ro", "en"), default="en")

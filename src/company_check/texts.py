@@ -67,6 +67,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "summary.sanctions_name_match": "The company's name is the same as that of an organisation on the EU sanctions "
         "list. It may be another company: compare the address and the registration number with the official list "
         "before deciding.",
+        # Stored reports have these words, and `presentation.summary_texts` finds them there. If they change, it must
+        # know the old ones too.
         "summary.no_flags": "None of the automatic checks raised a flag.",
         "summary.no_flags.gaps": "The checks that could be made raised no flag, but not everything could be checked.",
         "summary.other_statuses": "The trade registry also lists the following, which did not raise a flag: "
@@ -522,6 +524,8 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "summary.sanctions_name_match": "Numele companiei este același cu al unei organizații de pe lista de "
         "sancțiuni a UE. Poate fi o altă companie: comparați adresa și numărul de înregistrare cu lista oficială "
         "înainte de a decide.",
+        # Stored reports have these words, and `presentation.summary_texts` finds them there. If they change, it must
+        # know the old ones too.
         "summary.no_flags": "Niciuna dintre verificările automate nu a ridicat un semnal.",
         "summary.no_flags.gaps": "Verificările care s-au putut face nu au ridicat niciun semnal, dar nu totul a putut "
         "fi verificat.",
