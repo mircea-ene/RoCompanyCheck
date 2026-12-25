@@ -31,6 +31,8 @@ from company_check.texts import Lang
 FETCHING = ("figures", "courts", "registry", "vies", "contracts", "tenders", "eu_funds", "sanctions", "industry")
 # The first summary and one repair.
 _ATTEMPTS = 2
+# The comparison with the industry is optional, and must not hold up a report.
+_INDUSTRY_TIMEOUT_SECONDS = 5
 
 logger = logging.getLogger(__name__)
 
@@ -198,11 +200,12 @@ def build_graph(deps: Deps, courts_done: asyncio.Event | None = None) -> Compile
 
     async def compare(state: CheckState) -> dict:
         try:
-            if found := await balances.fetch_industry(deps.pool, state["cui"]):
-                comparison = Comparison(status="ok", industry=found)
-            else:
-                imported = await balances.has_industries(deps.pool)
-                comparison = Comparison(status="not_listed" if imported else "not_imported")
+            async with asyncio.timeout(_INDUSTRY_TIMEOUT_SECONDS):
+                if found := await balances.fetch_industry(deps.pool, state["cui"]):
+                    comparison = Comparison(status="ok", industry=found)
+                else:
+                    imported = await balances.has_industries(deps.pool)
+                    comparison = Comparison(status="not_listed" if imported else "not_imported")
         except Exception as error:
             logger.error("the industry could not be compared: %s", kind_of(error))
             comparison = Comparison(status="failed")

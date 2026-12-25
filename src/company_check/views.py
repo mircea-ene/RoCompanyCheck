@@ -96,6 +96,8 @@ def view(report: Report, section: str, lang: Lang) -> list[str]:
                 return [_finances_table(report, sheets, lang)]
         elif found := periods(sheets):
             return [_period_table(report, sheets, found, _period_index(opened, found), lang)]
+        if report.comparison and report.comparison.industry:
+            return [_finances_compared(report, sheets, lang)]
     body = []
     for most in _LISTED:
         match section:
@@ -539,6 +541,28 @@ def _finances(result: SourceResult, lang: Lang) -> list[str]:
         *(line for block in _by_hand(lang) for line in ("", *block)),
         *(["", *origin] if origin else []),
     ]
+
+
+def _finances_compared(report: Report, result: SourceResult, lang: Lang) -> Rich:
+    """The section without a table of figures, but with the comparison: a rich message, which can have its table."""
+
+    def paragraphs(lines: Sequence[str]) -> list[str]:
+        return [f"<p>{block.replace(chr(10), '<br>')}</p>" for block in "\n".join(lines).split("\n\n")]
+
+    lines = _finances(result, lang)
+    # The first empty line ends what is said about the figures.
+    about = lines.index("")
+    return Rich(
+        "\n".join(
+            [
+                *paragraphs(report_company_lines(report)),
+                *paragraphs(lines[:about]),
+                *_industry(report, lang),
+                *paragraphs(lines[about + 1 :]),
+                *paragraphs([closing_line(report, lang)]),
+            ]
+        )
+    )
 
 
 def _tax(report: Report, lang: Lang) -> list[str]:

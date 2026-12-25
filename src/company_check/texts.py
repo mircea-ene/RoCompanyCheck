@@ -414,14 +414,14 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "industry.too_few": "too few companies",
         "industry.over": "over 1,000%",
         "industry.under": "under −1,000%",
-        "industry.no_debt_ratio": "Debt to assets: the {year} balance sheet shows no assets.",
-        "industry.no_growth": "Revenue growth: no revenue in {previous} to compare with.",
-        "industry.no_revenue_per_employee": "Revenue per employee: the {year} balance sheet shows no employees.",
+        "industry.no_debt_ratio": "Debt to assets: the imported data has no assets for {year}.",
+        "industry.no_growth": "Revenue growth: the imported data has no revenue for {previous} to compare with.",
+        "industry.no_revenue_per_employee": "Revenue per employee: the imported data has no employees for {year}.",
         "industry.note": (
             "Half of the companies compared are below the middle of the industry and half above. For debt to "
             "assets, lower counts as better."
         ),
-        "industry.no_revenue": "Nothing to compare with the industry: the {year} balance sheet shows no revenue.",
+        "industry.no_revenue": "Nothing to compare with the industry: the imported data has no revenue for {year}.",
         "industry.not_imported": "No comparison with the industry: the data of the industries has not been imported.",
         "industry.not_listed": (
             "No comparison with the industry: the imported balance sheets of the newest years give no code of "
@@ -997,16 +997,20 @@ TEXTS: dict[Lang, dict[str, str]] = {
         "industry.too_few": "prea puține firme",
         "industry.over": "peste 1.000%",
         "industry.under": "sub −1.000%",
-        "industry.no_debt_ratio": "Grad de îndatorare: bilanțul pe {year} nu arată active.",
+        "industry.no_debt_ratio": "Grad de îndatorare: datele importate nu au active pentru {year}.",
         "industry.no_growth": (
-            "Creșterea cifrei de afaceri: nu există cifră de afaceri în {previous} pentru comparație."
+            "Creșterea cifrei de afaceri: datele importate nu au o cifră de afaceri pentru {previous}."
         ),
-        "industry.no_revenue_per_employee": "Cifra de afaceri pe salariat: bilanțul pe {year} nu arată salariați.",
+        "industry.no_revenue_per_employee": (
+            "Cifra de afaceri pe salariat: datele importate nu au salariați pentru {year}."
+        ),
         "industry.note": (
             "Jumătate dintre firmele comparate sunt sub mijlocul domeniului și jumătate peste. La gradul de "
             "îndatorare, o valoare mai mică este considerată mai bună."
         ),
-        "industry.no_revenue": "Nu există ce compara cu domeniul: bilanțul pe {year} nu arată cifră de afaceri.",
+        "industry.no_revenue": (
+            "Nu există ce compara cu domeniul: datele importate nu au o cifră de afaceri pentru {year}."
+        ),
         "industry.not_imported": "Fără comparație cu domeniul: datele despre domenii nu au fost importate.",
         "industry.not_listed": (
             "Fără comparație cu domeniul: bilanțurile importate din ultimii ani nu dau un cod de activitate "

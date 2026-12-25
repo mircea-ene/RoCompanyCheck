@@ -1,5 +1,6 @@
 """The comparison of a company with its industry: looking it up, and showing it."""
 
+import asyncio
 import logging
 import re
 
@@ -7,7 +8,7 @@ import pytest
 from facts import HEALTHY_YEAR, financials
 from test_pdf import pages, squashed
 from test_report import CUI, build_both, held, soon  # noqa: F401 - a fixture
-from test_views import LARGE, make, raw, shown
+from test_views import LARGE, failed, make, raw, shown
 
 from company_check import cli, graph, messages, report, watch
 from company_check.details import industry_table
@@ -177,11 +178,19 @@ def test_missing_values_say_why_once():
         ["Revenue per employee", "—", "—", "—"],
     ]
     assert table.notes == [
-        "Debt to assets: the 2025 balance sheet shows no assets.",
-        "Revenue growth: no revenue in 2024 to compare with.",
-        "Revenue per employee: the 2025 balance sheet shows no employees.",
+        "Debt to assets: the imported data has no assets for 2025.",
+        "Revenue growth: the imported data has no revenue for 2024 to compare with.",
+        "Revenue per employee: the imported data has no employees for 2025.",
         TEXTS["en"]["industry.note"],
     ]
+
+
+@pytest.mark.parametrize("measure", ["margin", "debt_ratio"])
+@pytest.mark.parametrize("quartiles", [(10, 10, 90), (10, 90, 90)])
+def test_a_value_equal_to_the_middle_is_about_the_middle(measure, quartiles):
+    industry = only(measure, Measure(quartiles[1], *quartiles, 4, 100))
+
+    assert industry_table(compared(industry), "en").rows[ORDER.index(measure)][3] == "about the middle"
 
 
 SENTENCES = [
@@ -295,6 +304,38 @@ def test_the_command_line_and_the_pdf_say_why_not(status):
     assert squashed(said) in squashed(" ".join(pages(render_pdf(result, "en"))))
 
 
+@pytest.mark.parametrize("lang", ["ro", "en"])
+@pytest.mark.parametrize("older", [None, Older(facts=[], since=2008, missing=[2010])])
+def test_the_chat_has_it_also_without_a_table_of_figures(older, lang):
+    sheets = failed("anaf_financials").model_copy(update={"older": older})
+    result = compared(lang=lang, balance=sheets)
+    table = industry_table(result, lang)
+
+    message = raw(result, "finances", lang)
+
+    assert isinstance(message, messages.Rich) and message.count("<table") == 1
+    seen = shown(message)
+    source = TEXTS[lang]["source.anaf_financials"]
+    assert seen.lower().index(source.lower()) < seen.index(table.intro) < seen.index(table.notes[-1])
+    assert seen.index(table.notes[-1]) < seen.index(TEXTS[lang]["details.taxes"])
+    assert TEXTS[lang]["report.disclaimer"] in seen
+    assert messages.visible_length(message) <= messages.MESSAGE_LIMIT
+
+
+def test_without_a_table_of_figures_nothing_to_compare_is_said_too():
+    result = compared(Industry(year=2025, caen="4941"), balance=failed("anaf_financials"))
+
+    assert TEXTS["en"]["industry.no_revenue"].format(year=2025) in shown(raw(result, "finances", "en"))
+
+
+@pytest.mark.parametrize("status", ["not_imported", "not_listed", "failed"])
+def test_without_a_table_of_figures_no_sentence_says_why_not(status):
+    message = raw(compared(status=status, balance=failed("anaf_financials")), "finances", "en")
+
+    assert not isinstance(message, messages.Rich)
+    assert TEXTS["en"][f"industry.{status}"] not in shown(message)
+
+
 # --- The lookup ---
 
 
@@ -343,6 +384,47 @@ async def test_an_empty_database_has_no_data_imported(deps, monkeypatch):
     monkeypatch.setattr(graph.balances, "fetch_industry", FETCH_INDUSTRY)
     monkeypatch.setattr(graph.balances, "has_industries", HAS_INDUSTRIES)
     assert (await built(deps)).comparison == Comparison(status="not_imported")
+
+
+async def test_an_unknown_company_is_not_listed_where_there_are_industries(deps, monkeypatch):
+    monkeypatch.setattr(graph.balances, "fetch_industry", FETCH_INDUSTRY)
+    monkeypatch.setattr(graph.balances, "has_industries", HAS_INDUSTRIES)
+    await deps.pool.execute("INSERT INTO balance_import VALUES ('{2025}', '{}', now())")
+    await deps.pool.execute("INSERT INTO industry VALUES (2025, '4941', 'margin', 30, 1, 2, 3)")
+
+    assert (await built(deps)).comparison == Comparison(status="not_listed")
+
+
+async def hang(*_):
+    await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize("lookup", ["fetch_industry", "has_industries"])
+async def test_a_slow_lookup_is_given_up(deps, looked_up, monkeypatch, caplog, lookup):
+    looked_up.found = None
+    monkeypatch.setattr(graph.balances, lookup, hang)
+    monkeypatch.setattr(graph, "_INDUSTRY_TIMEOUT_SECONDS", 0.05)
+
+    result = await asyncio.wait_for(built(deps), 5)
+
+    assert result.comparison == Comparison(status="failed")
+    assert "TimeoutError" in caplog.text
+
+
+async def test_a_cancelled_check_gets_through_the_lookup(deps, monkeypatch):
+    looking = asyncio.Event()
+
+    async def fetch_industry(pool, cui):
+        looking.set()
+        await hang()
+
+    monkeypatch.setattr(graph.balances, "fetch_industry", fetch_industry)
+    check = asyncio.create_task(built(deps))
+    await asyncio.wait_for(looking.wait(), 5)
+    check.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(check, 2)
 
 
 async def test_a_failed_lookup_is_logged_by_its_kind_and_stops_nothing(deps, looked_up, caplog):

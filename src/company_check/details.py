@@ -567,8 +567,8 @@ def _position(measure: str, found: Measure, lang: Lang) -> str:
     if found.low is None:
         return TEXTS[lang]["industry.too_few"]
     place = "middle"
-    # Quartiles that are all the value say nothing of being above or below.
-    if not found.low == found.value == found.high:
+    # A value at the middle is neither above nor below, although a quartile can be the same.
+    if found.value != found.middle:
         if found.value >= found.high:
             place = "above"
         elif found.value <= found.low:
